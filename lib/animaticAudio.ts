@@ -2,17 +2,25 @@
 // All Web Audio soundtracks connect cleanly to both speakers and MediaStreamAudioDestinationNode for WebM export!
 
 export type AnimaticAtmosphere = "none" | "rain" | "golden" | "mist" | "snow";
-export type AnimaticScorePreset = "none" | "rain_piano" | "morning_warm" | "cinematic_pad";
+export type AnimaticScorePreset =
+  | "none"
+  | "studio_showcase"
+  | "horror_drone"
+  | "rain_piano"
+  | "morning_warm"
+  | "cinematic_pad";
 
 export const ANIMATIC_ATMOSPHERES: Array<{ value: AnimaticAtmosphere; label: string }> = [
   { value: "none", label: "Polos" },
-  { value: "rain", label: "Hujan Anime" },
+  { value: "rain", label: "Hujan Malam" },
   { value: "golden", label: "Cahaya Emas" },
-  { value: "mist", label: "Kabut Senja" },
+  { value: "mist", label: "Kabut Pekat" },
   { value: "snow", label: "Salju Halus" },
 ];
 
 export const ANIMATIC_SCORES: Array<{ value: AnimaticScorePreset; label: string; hint: string }> = [
+  { value: "studio_showcase", label: "Studio Showcase + Tick (0 Kredit)", hint: "Pad studio hangat + tick transisi (persis demo_generated)" },
+  { value: "horror_drone", label: "Horor Tengah Malam (0 Kredit)", hint: "Drone sub-bass, dengung neon, detak jantung & hujan malam" },
   { value: "rain_piano", label: "Hujan & Piano Senja (0 Kredit)", hint: "Suara hujan lembut + piano anime senja" },
   { value: "morning_warm", label: "Pagi Hangat Akustik (0 Kredit)", hint: "Arpeggio hangat + semilir angin pagi" },
   { value: "cinematic_pad", label: "Sinematik Emosional (0 Kredit)", hint: "String pad sinematik tenang" },
@@ -204,12 +212,12 @@ export function startBuiltInAnimaticScore(
   const stoppables: Array<{ stop: () => void }> = [];
 
   // 1. Optional gentle stereo rain/breeze noise loop
-  if (preset === "rain_piano" || preset === "morning_warm") {
+  if (preset === "rain_piano" || preset === "morning_warm" || preset === "horror_drone") {
     const sr = audioCtx.sampleRate;
     const loopSec = 4;
     const len = sr * loopSec;
     const noiseBuf = audioCtx.createBuffer(2, len, sr);
-    const rng = seededRandom(preset === "rain_piano" ? 1337 : 9001);
+    const rng = seededRandom(preset === "horror_drone" ? 6661 : preset === "rain_piano" ? 1337 : 9001);
     for (let ch = 0; ch < 2; ch++) {
       const data = noiseBuf.getChannelData(ch);
       let b0 = 0;
@@ -220,7 +228,8 @@ export function startBuiltInAnimaticScore(
         b0 = 0.96 * b0 + w * 0.055;
         b1 = 0.84 * b1 + w * 0.14;
         b2 = 0.58 * b2 + w * 0.22;
-        data[i] = (b0 * 0.45 + b1 * 0.35 + b2 * 0.15) * (preset === "rain_piano" ? 0.24 : 0.09);
+        const level = preset === "horror_drone" ? 0.22 : preset === "rain_piano" ? 0.24 : 0.09;
+        data[i] = (b0 * 0.45 + b1 * 0.35 + b2 * 0.15) * level;
       }
     }
     const noiseSrc = audioCtx.createBufferSource();
@@ -229,14 +238,14 @@ export function startBuiltInAnimaticScore(
 
     const hp = audioCtx.createBiquadFilter();
     hp.type = "highpass";
-    hp.frequency.value = preset === "rain_piano" ? 280 : 420;
+    hp.frequency.value = preset === "horror_drone" ? 360 : preset === "rain_piano" ? 280 : 420;
 
     const lp = audioCtx.createBiquadFilter();
     lp.type = "lowpass";
-    lp.frequency.value = preset === "rain_piano" ? 2400 : 1200;
+    lp.frequency.value = preset === "horror_drone" ? 1900 : preset === "rain_piano" ? 2400 : 1200;
 
     const ambGain = audioCtx.createGain();
-    ambGain.gain.value = preset === "rain_piano" ? 0.58 : 0.32;
+    ambGain.gain.value = preset === "horror_drone" ? 0.52 : preset === "rain_piano" ? 0.58 : 0.32;
 
     noiseSrc.connect(hp);
     hp.connect(lp);
@@ -245,6 +254,148 @@ export function startBuiltInAnimaticScore(
     noiseSrc.start(now);
     noiseSrc.stop(now + totalDurSec + 0.15);
     stoppables.push(noiseSrc);
+  }
+
+  // 1a. Studio Showcase pad (exact match to img2vid-engine demo_generated.mp4 audio)
+  if (preset === "studio_showcase") {
+    const notes: Array<[number, number]> = [
+      [110.0, 0.18],
+      [164.81, 0.13],
+      [220.0, 0.1],
+      [277.18, 0.05],
+    ];
+    for (const [freq, gainVal] of notes) {
+      const osc = audioCtx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now);
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(gainVal * 0.72, now);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(now);
+      osc.stop(now + totalDurSec + 0.12);
+      stoppables.push(osc);
+    }
+    return {
+      setVolume: (vol: number) => {
+        const clamped = Math.max(0.02, Math.min(1, vol));
+        volGain.gain.setTargetAtTime(clamped, audioCtx.currentTime, 0.06);
+      },
+      stop: () => {
+        for (const s of stoppables) {
+          try {
+            s.stop();
+          } catch {
+            // already stopped
+          }
+        }
+        try {
+          master.disconnect();
+          volGain.disconnect();
+        } catch {
+          // ignore
+        }
+      },
+    };
+  }
+
+  // 1b. Dedicated Horror Tengah Malam soundscape: beating sub-bass drone, fluorescent hum, heartbeat & eerie shimmer
+  if (preset === "horror_drone") {
+    const droneLp = audioCtx.createBiquadFilter();
+    droneLp.type = "lowpass";
+    droneLp.frequency.value = 340;
+    droneLp.connect(master);
+
+    const droneSpecs: Array<{ freq: number; type: OscillatorType; gain: number }> = [
+      { freq: 48.0, type: "sine", gain: 0.24 },
+      { freq: 50.3, type: "sine", gain: 0.18 },
+      { freq: 72.1, type: "triangle", gain: 0.09 },
+      { freq: 100.0, type: "sawtooth", gain: 0.028 }, // fluorescent ballast buzz
+    ];
+    for (const d of droneSpecs) {
+      const osc = audioCtx.createOscillator();
+      osc.type = d.type;
+      osc.frequency.setValueAtTime(d.freq, now);
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(d.gain, now);
+      osc.connect(g);
+      g.connect(droneLp);
+      osc.start(now);
+      osc.stop(now + totalDurSec + 0.15);
+      stoppables.push(osc);
+    }
+
+    // Rhythmic tense heartbeat ("lub-dub") accelerating mildly across the timeline
+    let beatCursor = 0.85;
+    while (beatCursor < totalDurSec - 0.5) {
+      const progress = beatCursor / Math.max(1, totalDurSec);
+      const interval = Math.max(0.72, 1.35 - progress * 0.45);
+      for (const [offset, fStart, peak] of [
+        [0, 68, 0.26],
+        [0.2, 56, 0.18],
+      ] as const) {
+        const t0 = now + beatCursor + offset;
+        if (t0 >= now + totalDurSec) break;
+        const osc = audioCtx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(fStart, t0);
+        osc.frequency.exponentialRampToValueAtTime(30, t0 + 0.16);
+        const g = audioCtx.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime(peak, t0 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0004, t0 + 0.18);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(t0);
+        osc.stop(t0 + 0.2);
+        stoppables.push(osc);
+      }
+      beatCursor += interval;
+    }
+
+    // Sparse dissonant cold metallic shimmer swells
+    const eerieNotes = [554.37, 587.33, 466.16, 493.88];
+    for (let k = 0; k < Math.ceil(totalDurSec / 5.2); k++) {
+      const t0 = now + 1.6 + k * 5.2;
+      if (t0 >= now + totalDurSec - 0.8) break;
+      const dur = Math.min(3.8, now + totalDurSec - t0);
+      const osc = audioCtx.createOscillator();
+      osc.type = "sine";
+      const baseF = eerieNotes[k % eerieNotes.length];
+      osc.frequency.setValueAtTime(baseF, t0);
+      osc.frequency.linearRampToValueAtTime(baseF * 0.975, t0 + dur);
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.032, t0 + dur * 0.45);
+      g.gain.exponentialRampToValueAtTime(0.0003, t0 + dur);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.05);
+      stoppables.push(osc);
+    }
+
+    return {
+      setVolume: (vol: number) => {
+        const clamped = Math.max(0.02, Math.min(1, vol));
+        volGain.gain.setTargetAtTime(clamped, audioCtx.currentTime, 0.06);
+      },
+      stop: () => {
+        for (const s of stoppables) {
+          try {
+            s.stop();
+          } catch {
+            // already stopped
+          }
+        }
+        try {
+          master.disconnect();
+          volGain.disconnect();
+        } catch {
+          // ignore
+        }
+      },
+    };
   }
 
   // 2. Chord progression synth (electric piano / acoustic chime / warm string pad)

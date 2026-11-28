@@ -43,10 +43,10 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8" />
-  <title>nmcGen Motion Renderer</title>
+  <title>nmcGen 2.5D Living Cinema Renderer</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { overflow: hidden; background: #0a0c10; font-family: "Segoe UI", system-ui, sans-serif; }
+    html, body { overflow: hidden; background: #06080b; font-family: "Segoe UI", system-ui, sans-serif; }
     #frame { display: block; }
   </style>
 </head>
@@ -64,6 +64,94 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
     const u = clamp(t, 0, 1);
     return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
   };
+  const wrap01 = (v) => {
+    const r = v % 1;
+    return r < 0 ? r + 1 : r;
+  };
+  function seededRandom(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  }
+
+  const RAIN_PARTICLES = (() => {
+    const rng = seededRandom(202611);
+    return Array.from({ length: 112 }, () => {
+      const depth = 0.55 + rng() * 0.95;
+      return { x0: rng(), y0: rng(), vx: -0.055 * depth, vy: 0.96 * depth, size: 16 + rng() * 26 * depth, alpha: 0.16 + rng() * 0.28, phase: rng() * Math.PI * 2 };
+    });
+  })();
+  const GOLDEN_PARTICLES = (() => {
+    const rng = seededRandom(88421);
+    return Array.from({ length: 48 }, () => ({ x0: rng(), y0: rng(), vx: (rng() - 0.5) * 0.025, vy: -(0.022 + rng() * 0.045), size: 2.2 + rng() * 6.5, alpha: 0.22 + rng() * 0.45, phase: rng() * Math.PI * 2 }));
+  })();
+  const SNOW_PARTICLES = (() => {
+    const rng = seededRandom(55109);
+    return Array.from({ length: 72 }, () => ({ x0: rng(), y0: rng(), vx: (rng() - 0.5) * 0.035, vy: 0.08 + rng() * 0.14, size: 1.5 + rng() * 3.8, alpha: 0.35 + rng() * 0.5, phase: rng() * Math.PI * 2 }));
+  })();
+
+  function drawAtmosphere(ctx, w, h, elapsedSec, preset) {
+    if (!preset || preset === "none") return;
+    ctx.save();
+    if (preset === "rain") {
+      ctx.lineCap = "round";
+      for (const p of RAIN_PARTICLES) {
+        const x = wrap01(p.x0 + p.vx * elapsedSec) * w;
+        const y = wrap01(p.y0 + p.vy * elapsedSec) * h;
+        const len = (p.size / 540) * h;
+        ctx.strokeStyle = `rgba(196, 222, 245, ${p.alpha.toFixed(3)})`;
+        ctx.lineWidth = Math.max(1, h / 580);
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x - len * 0.15, y + len);
+        ctx.stroke();
+      }
+      const topGrad = ctx.createLinearGradient(0, 0, 0, h * 0.26);
+      topGrad.addColorStop(0, "rgba(10, 20, 32, 0.24)");
+      topGrad.addColorStop(1, "rgba(10, 20, 32, 0)");
+      ctx.fillStyle = topGrad;
+      ctx.fillRect(0, 0, w, h * 0.26);
+    } else if (preset === "golden") {
+      for (const p of GOLDEN_PARTICLES) {
+        const x = wrap01(p.x0 + p.vx * elapsedSec + Math.sin(elapsedSec * 0.8 + p.phase) * 0.012) * w;
+        const y = wrap01(p.y0 + p.vy * elapsedSec) * h;
+        const pulse = 0.6 + 0.4 * Math.sin(elapsedSec * 1.9 + p.phase);
+        const r = (p.size / 540) * h;
+        const grad = ctx.createRadialGradient(x, y, 0, x, y, r * 2.2);
+        grad.addColorStop(0, `rgba(255, 226, 152, ${(p.alpha * pulse).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(255, 198, 96, 0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(x, y, r * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (preset === "mist") {
+      for (let layer = 0; layer < 4; layer++) {
+        const drift = wrap01(elapsedSec * (0.018 + layer * 0.007) + layer * 0.27);
+        const cx = (drift * 1.4 - 0.2) * w;
+        const cy = h * (0.68 + (layer % 2) * 0.16);
+        const rx = w * (0.48 + layer * 0.08);
+        const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rx);
+        grad.addColorStop(0, "rgba(198, 214, 224, 0.15)");
+        grad.addColorStop(1, "rgba(198, 214, 224, 0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, h * 0.35, w, h * 0.65);
+      }
+    } else if (preset === "snow") {
+      for (const p of SNOW_PARTICLES) {
+        const x = wrap01(p.x0 + p.vx * elapsedSec + Math.sin(elapsedSec * 1.3 + p.phase) * 0.018) * w;
+        const y = wrap01(p.y0 + p.vy * elapsedSec) * h;
+        const r = (p.size / 540) * h;
+        ctx.fillStyle = `rgba(242, 248, 255, ${p.alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
 
   function compileSlides(rawSlides) {
     const out = [];
@@ -85,10 +173,12 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
         fit: s.fit || "cover",
         motion: s.motion || "zoom-in",
         motionAmount: clamp(Number(s.motionAmount ?? 0.11), 0, 0.35),
-        transition: i === 0 ? "cut" : (s.transition || "crossfade"),
+        transition: i === 0 ? "cut" : (s.transition || "match-dissolve"),
         transitionSec: tr,
         tag: s.tag || "",
         caption: s.caption || "",
+        subCaption: s.subCaption || "",
+        pins: Array.isArray(s.pins) ? s.pins : [],
       });
     }
     return { slides: out, totalDuration: cursor };
@@ -129,7 +219,7 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
     return { inTransition: false, transType: "none", transT: 1, from: null, to: { slide: slides[0], progress: 0 }, primary: slides[0], primaryProgress: 0 };
   }
 
-  function motionTransform(motion, amount, progress) {
+  function baseMotionTransform(motion, amount, progress) {
     const u = clamp(progress, 0, 1);
     const a = clamp(amount, 0, 0.35);
     switch (motion) {
@@ -144,18 +234,283 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
     }
   }
 
+  function computeCinemaCamera(slide, progress, elapsedSec, cinemaLook, depthParallax) {
+    const u = clamp(progress, 0, 1);
+    const uSmooth = lerp(u, easeInOutCubic(u), 0.35);
+    const base = baseMotionTransform(slide.motion, slide.motionAmount, uSmooth);
+    const seed = slide.index * 2.17 + 0.65;
+    const handheld = cinemaLook === "horror" ? 1.15 : cinemaLook === "cinema" ? 0.78 : 0.25;
+    const breathX = (Math.sin(elapsedSec * 1.18 + seed) * 0.007 + Math.sin(elapsedSec * 2.63 + seed * 1.7) * 0.0028) * handheld;
+    const breathY = (Math.cos(elapsedSec * 0.92 + seed * 1.3) * 0.006 + Math.sin(elapsedSec * 2.15 + seed) * 0.0024) * handheld;
+    const breathRot = (Math.sin(elapsedSec * 0.84 + seed * 0.7) * 0.005 + Math.cos(elapsedSec * 1.88 + seed) * 0.0018) * handheld;
+
+    let pulseScale = 0;
+    let flicker = 1.0;
+    let chroma = cinemaLook === "horror" ? 0.0022 : cinemaLook === "cinema" ? 0.0009 : 0.0;
+    if (cinemaLook === "horror") {
+      const beatCycle = (elapsedSec * 0.88) % 1.0;
+      const lub = Math.exp(-Math.pow((beatCycle - 0.14) / 0.045, 2));
+      const dub = 0.65 * Math.exp(-Math.pow((beatCycle - 0.31) / 0.055, 2));
+      pulseScale = (lub + dub) * 0.011;
+      chroma += (lub + dub) * 0.0018;
+
+      const f1 = Math.sin(elapsedSec * 23.7 + seed * 3.1);
+      const f2 = Math.sin(elapsedSec * 57.3 + seed * 1.9);
+      const gate = Math.sin(elapsedSec * 1.65 + seed) * Math.sin(elapsedSec * 0.73 + 0.8);
+      if (gate > 0.52 && f1 * f2 > 0.35) {
+        flicker = 0.76 + 0.14 * Math.abs(f1);
+        chroma += 0.0022;
+      } else {
+        flicker = 0.97 + 0.03 * Math.sin(elapsedSec * 11.4 + seed);
+      }
+    }
+
+    const focusBlur = (1 - smoothstep(0.0, 0.18, u)) * (cinemaLook === "clean" ? 0.0025 : 0.006);
+    const dirSign = slide.index % 2 === 0 ? 1 : -1;
+    const orbitX = Math.sin((u - 0.5) * Math.PI * 1.15) * 0.022 * dirSign;
+    const orbitY = Math.cos((u - 0.5) * Math.PI * 0.9) * 0.012 * -dirSign;
+    const pScale = depthParallax ? 1.0 : 0.0;
+    const overscan = depthParallax ? 1.055 : 1.02;
+
+    return {
+      scale: base.scale * overscan + pulseScale,
+      tx: base.tx + breathX,
+      ty: base.ty + breathY,
+      rot: base.rot + breathRot,
+      parallaxX: (orbitX + base.tx * 0.42 + breathX * 1.7) * pScale,
+      parallaxY: (orbitY + base.ty * 0.36 + breathY * 1.5) * pScale,
+      focusBlur,
+      flicker,
+      chroma,
+    };
+  }
+
+  function createParallaxEngine() {
+    const glCanvas = document.createElement("canvas");
+    const gl = glCanvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true });
+    if (!gl) return null;
+    const vsSrc = `#version 300 es
+precision highp float;
+const vec2 POS[4] = vec2[4](vec2(-1.0,-1.0),vec2(1.0,-1.0),vec2(-1.0,1.0),vec2(1.0,1.0));
+out vec2 vUv;
+void main(){ vec2 p = POS[gl_VertexID]; vUv = vec2(p.x*0.5+0.5, 0.5-p.y*0.5); gl_Position = vec4(p,0.0,1.0); }`;
+    const fsSrc = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform vec2 uScaleAspect;
+uniform vec2 uPan;
+uniform vec2 uParallax;
+uniform float uZoom;
+uniform float uRot;
+uniform float uCanvasAspect;
+uniform float uFocusBlur;
+uniform float uWhipBlur;
+uniform float uChroma;
+uniform float uFlicker;
+uniform float uTime;
+uniform int uLook;
+in vec2 vUv;
+out vec4 outColor;
+
+float luma(vec3 c){ return dot(c, vec3(0.299,0.587,0.114)); }
+float hash12(vec2 p){ vec3 p3=fract(vec3(p.xyx)*0.1031); p3+=dot(p3,p3.yzx+33.33); return fract((p3.x+p3.y)*p3.z); }
+float estimateDepth(vec2 uv){
+  float c0=luma(texture(uTex,uv).rgb);
+  float c1=luma(texture(uTex,clamp(uv+vec2(0.028,0.0),0.002,0.998)).rgb);
+  float c2=luma(texture(uTex,clamp(uv+vec2(-0.028,0.0),0.002,0.998)).rgb);
+  float c3=luma(texture(uTex,clamp(uv+vec2(0.0,0.028),0.002,0.998)).rgb);
+  float c4=luma(texture(uTex,clamp(uv+vec2(0.0,-0.028),0.002,0.998)).rgb);
+  float sm=(c0*2.0+c1+c2+c3+c4)/6.0;
+  float edge=(abs(c1-c2)+abs(c3-c4))*0.5;
+  float ground=smoothstep(0.08,0.96,uv.y);
+  vec2 sub=(uv-vec2(0.5,0.56))*vec2(1.42,1.12);
+  float subject=exp(-dot(sub,sub)*1.85);
+  float relief=smoothstep(0.10,0.85,sm)*0.30+clamp(edge*2.0,0.0,0.24);
+  return clamp(ground*0.40+subject*0.40+relief*0.28,0.0,1.0);
+}
+vec3 sampleSoft(vec2 uv, float blurR, float whipR, float chromaAmt){
+  if (whipR > 0.001){
+    vec3 acc = vec3(0.0);
+    for (int i=-3; i<=3; i++){
+      float fi = float(i)/3.0;
+      vec2 suv = clamp(uv + vec2(fi*whipR, 0.0), 0.002, 0.998);
+      acc.r += texture(uTex, clamp(suv + vec2(chromaAmt*2.2, 0.0), 0.002, 0.998)).r;
+      acc.g += texture(uTex, suv).g;
+      acc.b += texture(uTex, clamp(suv - vec2(chromaAmt*2.2, 0.0), 0.002, 0.998)).b;
+    }
+    return acc / 7.0;
+  }
+  vec2 cOff = (uv - 0.5) * chromaAmt * 2.2;
+  vec3 base = vec3(
+    texture(uTex, clamp(uv + cOff, 0.002, 0.998)).r,
+    texture(uTex, uv).g,
+    texture(uTex, clamp(uv - cOff, 0.002, 0.998)).b
+  );
+  if (blurR <= 0.0006) return base;
+  vec3 acc = base * 2.0;
+  const vec2 DIRS[6] = vec2[6](vec2(1.0,0.0),vec2(-1.0,0.0),vec2(0.5,0.866),vec2(-0.5,0.866),vec2(0.5,-0.866),vec2(-0.5,-0.866));
+  for (int i=0; i<6; i++) acc += texture(uTex, clamp(uv + DIRS[i]*blurR, 0.002, 0.998)).rgb;
+  return acc / 8.0;
+}
+void main(){
+  vec2 p = vUv - 0.5;
+  p.x *= uCanvasAspect;
+  float cs = cos(-uRot), sn = sin(-uRot);
+  p = vec2(p.x*cs - p.y*sn, p.x*sn + p.y*cs);
+  p.x /= uCanvasAspect;
+  p = p / max(0.25, uZoom) - uPan;
+  vec2 baseUv = clamp(p * uScaleAspect + 0.5, 0.002, 0.998);
+  float depth = estimateDepth(baseUv);
+  vec2 pUv = clamp(baseUv - uParallax * (depth - 0.38), 0.002, 0.998);
+  vec3 col = sampleSoft(pUv, uFocusBlur, uWhipBlur, uChroma);
+  if (uLook == 2){
+    float lampZone = smoothstep(0.95, 0.05, vUv.y);
+    col *= mix(1.0, uFlicker, 0.38 + 0.62 * lampZone);
+    col *= 0.92 + 0.08 * sin(vUv.x * 2.5 + uTime * 0.62 + vUv.y * 0.9);
+    float l = luma(col);
+    vec3 coldTint = vec3(-0.014, 0.010, 0.009) * (1.0 - smoothstep(0.15, 0.72, l));
+    col = clamp(pow(max(col, 0.0), vec3(1.04)) + coldTint, 0.0, 1.0);
+    vec2 dv = (vUv - 0.5) * vec2(1.18, 1.06);
+    col *= mix(0.46, 1.04, 1.0 - smoothstep(0.32, 0.88, length(dv)));
+    col = clamp(col + (hash12(gl_FragCoord.xy + fract(uTime * 29.7) * 513.0) - 0.5) * 0.052, 0.0, 1.0);
+  } else if (uLook == 1){
+    col = clamp(pow(max(col, 0.0), vec3(1.02)) * 1.02, 0.0, 1.0);
+    vec2 dv = (vUv - 0.5) * vec2(1.12, 1.02);
+    col *= mix(0.68, 1.03, 1.0 - smoothstep(0.38, 0.92, length(dv)));
+    col = clamp(col + (hash12(gl_FragCoord.xy + fract(uTime * 24.0) * 409.0) - 0.5) * 0.026, 0.0, 1.0);
+  }
+  outColor = vec4(col, 1.0);
+}`;
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) return null;
+      return sh;
+    }
+    const vs = compile(gl.VERTEX_SHADER, vsSrc);
+    const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) return null;
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+    const loc = {};
+    for (const n of ["uTex","uScaleAspect","uPan","uParallax","uZoom","uRot","uCanvasAspect","uFocusBlur","uWhipBlur","uChroma","uFlicker","uTime","uLook"]) {
+      loc[n] = gl.getUniformLocation(prog, n);
+    }
+    const texMap = new Map();
+    return {
+      render(im, W, H, cam, lookStr, elapsedSec, whipBlur) {
+        if (glCanvas.width !== W || glCanvas.height !== H) { glCanvas.width = W; glCanvas.height = H; }
+        let tex = texMap.get(im);
+        if (!tex) {
+          tex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
+          texMap.set(im, tex);
+        }
+        const ia = im.naturalWidth / Math.max(1, im.naturalHeight);
+        const ca = W / Math.max(1, H);
+        const sx = ia > ca ? ca / ia : 1.0;
+        const sy = ia > ca ? 1.0 : ia / ca;
+        const lookInt = lookStr === "horror" ? 2 : lookStr === "cinema" ? 1 : 0;
+        gl.viewport(0, 0, W, H);
+        gl.useProgram(prog);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.uniform1i(loc.uTex, 0);
+        gl.uniform2f(loc.uScaleAspect, sx, sy);
+        gl.uniform2f(loc.uPan, cam.tx, cam.ty);
+        gl.uniform2f(loc.uParallax, cam.parallaxX, cam.parallaxY);
+        gl.uniform1f(loc.uZoom, cam.scale);
+        gl.uniform1f(loc.uRot, cam.rot);
+        gl.uniform1f(loc.uCanvasAspect, ca);
+        gl.uniform1f(loc.uFocusBlur, cam.focusBlur);
+        gl.uniform1f(loc.uWhipBlur, whipBlur || 0);
+        gl.uniform1f(loc.uChroma, cam.chroma);
+        gl.uniform1f(loc.uFlicker, cam.flicker);
+        gl.uniform1f(loc.uTime, elapsedSec);
+        gl.uniform1i(loc.uLook, lookInt);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        return glCanvas;
+      }
+    };
+  }
+
   function fitRect(iw, ih, W, H, mode) {
     const ia = iw / Math.max(1, ih);
     const ca = W / Math.max(1, H);
     let w, h;
     if (mode === "contain-blur") {
-      if (ia > ca) { w = W * 0.92; h = w / ia; } else { h = H * 0.72; w = h * ia; }
+      if (ia > ca) { w = W * 0.92; h = w / ia; } else { h = H * 0.68; w = h * ia; }
     } else if (ia > ca) {
       h = H; w = h * ia;
     } else {
       w = W; h = w / ia;
     }
     return { x: (W - w) * 0.5, y: (H - h) * 0.5, w, h };
+  }
+
+  function drawPin(c, pin, W, H, accent, textPrimary, textSecondary, alpha) {
+    if (alpha <= 0.02) return;
+    const scale = Math.min(W, H) / 1080;
+    const ax = clamp(Number(pin.x ?? 0.5), 0.05, 0.95) * W;
+    const ay = clamp(Number(pin.y ?? 0.5), 0.14, 0.84) * H;
+    const alignRight = pin.side === "right" || (pin.side !== "left" && ax > W * 0.5);
+    const boxW = Math.round(350 * scale);
+    const boxH = Math.round(80 * scale);
+    const margin = Math.round(44 * scale);
+    const rx = alignRight ? W - margin - boxW : margin;
+    const ry = clamp(ay - boxH * 0.5, H * 0.2, H * 0.74 - boxH);
+    const cy = ry + boxH * 0.5;
+    let targetX, targetY;
+    if (ax < rx) { targetX = rx; targetY = cy; }
+    else if (ax > rx + boxW) { targetX = rx + boxW; targetY = cy; }
+    else { targetX = clamp(ax, rx + 20 * scale, rx + boxW - 20 * scale); targetY = ay < ry ? ry : ry + boxH; }
+
+    c.save();
+    c.globalAlpha = alpha;
+    const midX = (ax + targetX) * 0.5;
+    c.strokeStyle = accent;
+    c.lineWidth = Math.max(1.5, 2 * scale);
+    c.beginPath(); c.moveTo(ax, ay); c.lineTo(midX, targetY); c.lineTo(targetX, targetY); c.stroke();
+
+    c.fillStyle = accent;
+    c.beginPath(); c.arc(ax, ay, 5 * scale, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = "rgba(255,255,255,0.82)";
+    c.lineWidth = 1.5 * scale;
+    c.beginPath(); c.arc(ax, ay, 10 * scale, 0, Math.PI * 2); c.stroke();
+
+    c.fillStyle = "rgba(12,16,23,0.88)";
+    c.beginPath(); c.roundRect(rx, ry, boxW, boxH, 10 * scale); c.fill();
+    c.strokeStyle = "rgba(200,210,225,0.24)";
+    c.lineWidth = 1.4 * scale;
+    c.stroke();
+
+    const num = String(pin.num ?? "01");
+    c.fillStyle = accent;
+    c.beginPath(); c.roundRect(rx + 12 * scale, ry + 13 * scale, 34 * scale, 24 * scale, 5 * scale); c.fill();
+    c.font = `700 ${Math.round(15 * scale)}px "Consolas", monospace`;
+    c.fillStyle = "#090B10";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.fillText(num, rx + 29 * scale, ry + 25 * scale);
+
+    c.textAlign = "left";
+    c.font = `700 ${Math.round(19 * scale)}px "Bahnschrift", "Segoe UI", sans-serif`;
+    c.fillStyle = textPrimary;
+    c.fillText(pin.title || "", rx + 56 * scale, ry + 25 * scale, boxW - 68 * scale);
+
+    c.font = `500 ${Math.round(15 * scale)}px "Consolas", monospace`;
+    c.fillStyle = textSecondary;
+    c.fillText(pin.detail || "", rx + 14 * scale, ry + 57 * scale, boxW - 28 * scale);
+    c.restore();
   }
 
   function loadImg(url) {
@@ -176,6 +531,16 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
       const theme = spec.theme || {};
       const accent = theme.accent || "#E87D35";
       const bg = theme.background || "#0A0C10";
+      const textPrimary = theme.textPrimary || "#F4F6F9";
+      const textSecondary = theme.textSecondary || "#B8C2D0";
+      const cinemaLook = theme.cinemaLook || "showcase";
+      const depthParallax = cinemaLook !== "showcase" && theme.depthParallax !== false;
+      const atmosphere = theme.atmosphere || "none";
+      const showHeader = theme.showHeader !== undefined ? theme.showHeader === true : (cinemaLook === "showcase" || Boolean(theme.header));
+      const showPins = theme.showPins !== undefined ? theme.showPins === true : cinemaLook === "showcase";
+      const showTitleCard = theme.showTitleCard === true && cinemaLook !== "showcase";
+      const header = theme.header || (showHeader ? { eyebrow: "NMCGEN STUDIO · MOTION STORYBOARD", title: spec.projectName || "nmcGen" } : null);
+      const projectName = spec.projectName || "nmcGen";
 
       document.documentElement.style.width = W + "px";
       document.documentElement.style.height = H + "px";
@@ -193,13 +558,14 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
       offFrom.width = W; offFrom.height = H;
       const offTo = document.createElement("canvas");
       offTo.width = W; offTo.height = H;
+      const glEngine = createParallaxEngine();
 
       const imgs = new Map();
       await Promise.all(tl.slides.map(async (s) => {
         if (!imgs.has(s.imageUrl)) imgs.set(s.imageUrl, await loadImg(s.imageUrl));
       }));
 
-      function drawSlide(c, s, prog) {
+      function drawSlide(c, s, prog, t, whipBlur = 0) {
         c.save();
         c.clearRect(0, 0, W, H);
         c.fillStyle = bg;
@@ -208,7 +574,56 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
         if (!im) { c.restore(); return; }
         c.imageSmoothingEnabled = true;
         c.imageSmoothingQuality = "high";
-        const m = motionTransform(s.motion, s.motionAmount, prog);
+
+        if (cinemaLook === "showcase") {
+          const m = baseMotionTransform(s.motion, s.motionAmount, prog);
+          if (s.fit === "contain-blur") {
+            const bgr = fitRect(im.naturalWidth, im.naturalHeight, W, H, "cover");
+            c.save();
+            c.filter = "blur(36px) brightness(0.38)";
+            c.translate(W * 0.5, H * 0.5);
+            c.scale(1.14, 1.14);
+            c.drawImage(im, bgr.x - W * 0.5, bgr.y - H * 0.5, bgr.w, bgr.h);
+            c.restore();
+
+            const fgr = fitRect(im.naturalWidth, im.naturalHeight, W, H, "contain-blur");
+            c.save();
+            c.translate(W * 0.5 + m.tx * W, H * 0.5 + m.ty * H);
+            c.rotate(m.rot);
+            c.scale(m.scale, m.scale);
+            c.shadowColor = "rgba(0,0,0,0.55)";
+            c.shadowBlur = Math.round(Math.min(W, H) * 0.03);
+            c.shadowOffsetY = Math.round(Math.min(W, H) * 0.013);
+            c.beginPath();
+            c.roundRect(fgr.x - W * 0.5, fgr.y - H * 0.5, fgr.w, fgr.h, Math.round(Math.min(W, H) * 0.015));
+            c.fillStyle = "#11151d";
+            c.fill();
+            c.shadowColor = "transparent";
+            c.clip();
+            c.drawImage(im, fgr.x - W * 0.5, fgr.y - H * 0.5, fgr.w, fgr.h);
+            c.restore();
+          } else {
+            const r = fitRect(im.naturalWidth, im.naturalHeight, W, H, "cover");
+            c.save();
+            c.translate(W * 0.5 + m.tx * W, H * 0.5 + m.ty * H);
+            c.rotate(m.rot);
+            c.scale(m.scale, m.scale);
+            c.drawImage(im, r.x - W * 0.5, r.y - H * 0.5, r.w, r.h);
+            c.restore();
+          }
+          c.restore();
+          return;
+        }
+
+        const cam = computeCinemaCamera(s, prog, t, cinemaLook, depthParallax);
+
+        if (s.fit === "cover" && glEngine) {
+          const glc = glEngine.render(im, W, H, cam, cinemaLook, t, whipBlur);
+          c.drawImage(glc, 0, 0, W, H);
+          c.restore();
+          return;
+        }
+
         if (s.fit === "contain-blur") {
           const bgr = fitRect(im.naturalWidth, im.naturalHeight, W, H, "cover");
           c.save();
@@ -220,9 +635,9 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
 
           const fgr = fitRect(im.naturalWidth, im.naturalHeight, W, H, "contain-blur");
           c.save();
-          c.translate(W * 0.5 + m.tx * W, H * 0.5 + m.ty * H);
-          c.rotate(m.rot);
-          c.scale(m.scale, m.scale);
+          c.translate(W * 0.5 + cam.tx * W, H * 0.5 + cam.ty * H);
+          c.rotate(cam.rot);
+          c.scale(cam.scale, cam.scale);
           c.shadowColor = "rgba(0,0,0,0.55)";
           c.shadowBlur = Math.round(Math.min(W, H) * 0.03);
           c.shadowOffsetY = Math.round(Math.min(W, H) * 0.012);
@@ -237,9 +652,9 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
         } else {
           const r = fitRect(im.naturalWidth, im.naturalHeight, W, H, "cover");
           c.save();
-          c.translate(W * 0.5 + m.tx * W, H * 0.5 + m.ty * H);
-          c.rotate(m.rot);
-          c.scale(m.scale, m.scale);
+          c.translate(W * 0.5 + cam.tx * W, H * 0.5 + cam.ty * H);
+          c.rotate(cam.rot);
+          c.scale(cam.scale, cam.scale);
           c.drawImage(im, r.x - W * 0.5, r.y - H * 0.5, r.w, r.h);
           c.restore();
         }
@@ -250,14 +665,33 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
         const t = clamp(tRaw, 0, tl.totalDuration);
         const st = sampleAt(tl, t);
         if (!st.inTransition || !st.from) {
-          drawSlide(ctx, st.to.slide, st.to.progress);
+          drawSlide(ctx, st.to.slide, st.to.progress, t, 0);
         } else {
-          drawSlide(offFrom.getContext("2d"), st.from.slide, st.from.progress);
-          drawSlide(offTo.getContext("2d"), st.to.slide, st.to.progress);
           const u = st.transT;
+          const whipAmt = st.transType === "whip-pan" ? Math.sin(u * Math.PI) * 0.042 : 0;
+          drawSlide(offFrom.getContext("2d"), st.from.slide, st.from.progress, t, whipAmt);
+          drawSlide(offTo.getContext("2d"), st.to.slide, st.to.progress, t, whipAmt);
           ctx.save();
           ctx.clearRect(0, 0, W, H);
-          if (st.transType === "slide-left") {
+          ctx.fillStyle = "#040507";
+          ctx.fillRect(0, 0, W, H);
+          if (st.transType === "dip-black") {
+            if (u < 0.46) {
+              ctx.globalAlpha = 1 - smoothstep(0.0, 0.46, u);
+              ctx.drawImage(offFrom, 0, 0);
+            } else if (u > 0.54) {
+              ctx.globalAlpha = smoothstep(0.54, 1.0, u);
+              ctx.drawImage(offTo, 0, 0);
+            }
+          } else if (st.transType === "whip-pan") {
+            const shift = easeInOutCubic(u);
+            const stretch = 1 + Math.sin(u * Math.PI) * 0.07;
+            ctx.save(); ctx.translate(W * 0.5 - shift * W, H * 0.5); ctx.scale(stretch, 1); ctx.drawImage(offFrom, -W * 0.5, -H * 0.5); ctx.restore();
+            ctx.save(); ctx.translate(W * 0.5 + (1 - shift) * W, H * 0.5); ctx.scale(stretch, 1); ctx.drawImage(offTo, -W * 0.5, -H * 0.5); ctx.restore();
+          } else if (st.transType === "match-dissolve") {
+            ctx.save(); ctx.globalAlpha = 1 - u; ctx.translate(W * 0.5, H * 0.5); ctx.scale(1 + u * 0.045, 1 + u * 0.045); ctx.drawImage(offFrom, -W * 0.5, -H * 0.5); ctx.restore();
+            ctx.save(); ctx.globalAlpha = u; ctx.translate(W * 0.5, H * 0.5); ctx.scale(1.045 - u * 0.045, 1.045 - u * 0.045); ctx.drawImage(offTo, -W * 0.5, -H * 0.5); ctx.restore();
+          } else if (st.transType === "slide-left") {
             ctx.drawImage(offFrom, -u * W, 0);
             ctx.drawImage(offTo, (1 - u) * W, 0);
           } else if (st.transType === "slide-up") {
@@ -280,86 +714,212 @@ EMBEDDED_RENDERER_HTML = r"""<!doctype html>
           ctx.restore();
         }
 
+        drawAtmosphere(ctx, W, H, t, atmosphere);
+
         const scale = Math.min(W, H) / 1080;
         const slide = st.primary;
-        const showBadge = theme.showBadge !== false;
+        const showBadge = theme.showBadge === true;
         const showSub = theme.showSubtitles !== false;
-        const showProg = theme.showProgress !== false;
+        const showProg = theme.showProgress !== undefined ? theme.showProgress === true : cinemaLook === "showcase";
 
-        if (showBadge || showProg) {
-          const topH = Math.round(150 * scale);
+        if (showHeader && (header || slide.tag || showProg)) {
+          const topH = Math.round(280 * scale);
           const tg = ctx.createLinearGradient(0, 0, 0, topH);
-          tg.addColorStop(0, "rgba(7,9,13,0.84)");
+          tg.addColorStop(0, "rgba(7,9,13,0.92)");
+          tg.addColorStop(0.7, "rgba(7,9,13,0.48)");
           tg.addColorStop(1, "rgba(7,9,13,0)");
           ctx.fillStyle = tg;
           ctx.fillRect(0, 0, W, topH);
-        }
 
-        if (showProg && tl.totalDuration > 0) {
-          const padX = Math.round(36 * scale);
-          const barY = Math.round(22 * scale);
-          const barW = W - padX * 2;
-          const barH = Math.max(3, Math.round(4 * scale));
-          ctx.fillStyle = "rgba(255,255,255,0.18)";
-          ctx.beginPath(); ctx.roundRect(padX, barY, barW, barH, barH / 2); ctx.fill();
-          ctx.fillStyle = accent;
-          ctx.beginPath(); ctx.roundRect(padX, barY, barW * clamp(t / tl.totalDuration, 0, 1), barH, barH / 2); ctx.fill();
-        }
-
-        if (showBadge && slide.tag) {
           ctx.save();
-          const fs = Math.max(13, Math.round(20 * scale));
-          ctx.font = `700 ${fs}px "Bahnschrift", "Segoe UI", system-ui, sans-serif`;
-          const padX = Math.round(16 * scale);
-          const bw = Math.min(W - Math.round(72 * scale), ctx.measureText(slide.tag).width + padX * 2);
-          const bh = Math.round(40 * scale);
-          const bx = Math.round(36 * scale);
-          const by = Math.round(40 * scale);
-          ctx.fillStyle = "rgba(11,14,20,0.78)";
-          ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, Math.round(8 * scale)); ctx.fill();
-          ctx.strokeStyle = "rgba(255,255,255,0.14)";
-          ctx.lineWidth = Math.max(1, 1.2 * scale);
-          ctx.stroke();
-          ctx.fillStyle = "#F4F6F9";
-          ctx.textAlign = "left";
+          ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText(slide.tag, bx + padX, by + bh * 0.52, bw - padX * 2);
+          let headerY = Math.round(74 * scale);
+          if (header && header.eyebrow) {
+            ctx.font = `600 ${Math.round(19 * scale)}px "Bahnschrift", "Segoe UI", sans-serif`;
+            ctx.fillStyle = accent;
+            ctx.fillText(header.eyebrow, W * 0.5, headerY, W * 0.88);
+            headerY += Math.round(44 * scale);
+          }
+          if (header && header.title) {
+            ctx.font = `700 ${Math.round(44 * scale)}px "Bahnschrift", "Segoe UI", sans-serif`;
+            ctx.fillStyle = textPrimary;
+            ctx.fillText(header.title, W * 0.5, headerY, W * 0.88);
+            headerY += Math.round(46 * scale);
+          }
+          if (slide.tag) {
+            ctx.font = `600 ${Math.round(18 * scale)}px "Consolas", monospace`;
+            ctx.fillStyle = textSecondary;
+            ctx.fillText(slide.tag, W * 0.5, headerY, W * 0.88);
+            headerY += Math.round(24 * scale);
+          }
+          if (showProg && tl.totalDuration > 0) {
+            const barW = Math.round(Math.min(W * 0.42, 440 * scale));
+            const barX = (W - barW) * 0.5;
+            ctx.fillStyle = "rgba(255,255,255,0.16)";
+            ctx.beginPath(); ctx.roundRect(barX, headerY, barW, Math.max(3, Math.round(3 * scale)), 2); ctx.fill();
+            ctx.fillStyle = accent;
+            ctx.beginPath(); ctx.roundRect(barX, headerY, barW * clamp(t / tl.totalDuration, 0, 1), Math.max(3, Math.round(3 * scale)), 2); ctx.fill();
+          }
           ctx.restore();
+        } else {
+          if (showBadge || showProg) {
+            const topH = Math.round(150 * scale);
+            const tg = ctx.createLinearGradient(0, 0, 0, topH);
+            tg.addColorStop(0, "rgba(7,9,13,0.84)");
+            tg.addColorStop(1, "rgba(7,9,13,0)");
+            ctx.fillStyle = tg;
+            ctx.fillRect(0, 0, W, topH);
+          }
+          if (showProg && tl.totalDuration > 0) {
+            const padX = Math.round(36 * scale);
+            const barY = Math.round(22 * scale);
+            const barW = W - padX * 2;
+            const barH = Math.max(3, Math.round(4 * scale));
+            ctx.fillStyle = "rgba(255,255,255,0.18)";
+            ctx.beginPath(); ctx.roundRect(padX, barY, barW, barH, barH / 2); ctx.fill();
+            ctx.fillStyle = accent;
+            ctx.beginPath(); ctx.roundRect(padX, barY, barW * clamp(t / tl.totalDuration, 0, 1), barH, barH / 2); ctx.fill();
+          }
+          if (showBadge && slide.tag) {
+            ctx.save();
+            const fs = Math.max(13, Math.round(20 * scale));
+            ctx.font = `700 ${fs}px "Bahnschrift", "Segoe UI", system-ui, sans-serif`;
+            const padX = Math.round(16 * scale);
+            const bw = Math.min(W - Math.round(72 * scale), ctx.measureText(slide.tag).width + padX * 2);
+            const bh = Math.round(40 * scale);
+            const bx = Math.round(36 * scale);
+            const by = Math.round(40 * scale);
+            ctx.fillStyle = "rgba(11,14,20,0.78)";
+            ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, Math.round(8 * scale)); ctx.fill();
+            ctx.strokeStyle = "rgba(255,255,255,0.14)";
+            ctx.lineWidth = Math.max(1, 1.2 * scale);
+            ctx.stroke();
+            ctx.fillStyle = textPrimary;
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(slide.tag, bx + padX, by + bh * 0.52, bw - padX * 2);
+            ctx.restore();
+          }
         }
 
-        if (showSub && slide.caption) {
+        if (showPins && slide.pins && slide.pins.length > 0) {
+          const pinIn = smoothstep(0.14, 0.28, st.primaryProgress);
+          const pinOut = 1 - smoothstep(0.82, 0.94, st.primaryProgress);
+          const pinAlpha = clamp(pinIn * pinOut, 0, 1);
+          for (const pin of slide.pins) {
+            drawPin(ctx, pin, W, H, accent, textPrimary, textSecondary, pinAlpha);
+          }
+        }
+
+        if (showSub && (slide.caption || slide.subCaption)) {
           const a = clamp(smoothstep(0.05, 0.16, st.primaryProgress) * (1 - smoothstep(0.88, 0.98, st.primaryProgress)), 0, 1);
           if (a > 0.02) {
-            const botH = Math.round(300 * scale);
+            const botH = Math.round(360 * scale);
             const bgGrad = ctx.createLinearGradient(0, H - botH, 0, H);
             bgGrad.addColorStop(0, "rgba(7,9,13,0)");
-            bgGrad.addColorStop(0.45, "rgba(7,9,13,0.72)");
+            bgGrad.addColorStop(0.32, "rgba(7,9,13,0.72)");
             bgGrad.addColorStop(1, "rgba(7,9,13,0.94)");
             ctx.fillStyle = bgGrad;
             ctx.fillRect(0, H - botH, W, botH);
 
             ctx.save();
             ctx.globalAlpha = a;
-            const fs = Math.max(16, Math.round(34 * scale));
+            const fs = Math.max(16, Math.round(31 * scale));
             ctx.font = `600 ${fs}px "Segoe UI", system-ui, sans-serif`;
             const maxW = W * 0.84;
-            const words = slide.caption.split(/\s+/);
-            const lines = [];
-            let cur = "";
-            for (const w of words) {
-              const test = cur ? cur + " " + w : w;
-              if (ctx.measureText(test).width > maxW && cur) { lines.push(cur); cur = w; } else cur = test;
-            }
-            if (cur) lines.push(cur);
-            const lh = Math.round(fs * 1.36);
-            const startY = H - Math.round(68 * scale) - lines.length * lh + lh * 0.5;
+            const wrapLines = (txt, maxL) => {
+              if (!txt) return [];
+              const words = txt.split(/\s+/);
+              const out = [];
+              let cur = "";
+              for (const w of words) {
+                const cand = cur ? cur + " " + w : w;
+                if (ctx.measureText(cand).width > maxW && cur) {
+                  out.push(cur); cur = w;
+                  if (out.length >= maxL - 1) break;
+                } else cur = cand;
+              }
+              if (cur && out.length < maxL) out.push(cur);
+              return out;
+            };
+            const capLines = wrapLines(slide.caption, 2);
+            const subFs = Math.max(13, Math.round(21 * scale));
+            ctx.font = `500 ${subFs}px "Segoe UI", system-ui, sans-serif`;
+            const subLines = showHeader && slide.subCaption ? wrapLines(slide.subCaption, 1) : [];
+
+            const lh = Math.round(fs * 1.32);
+            const slh = Math.round(subFs * 1.32);
+            const totalH = capLines.length * lh + (subLines.length > 0 ? Math.round(10 * scale) + subLines.length * slh : 0);
+            let y = H - Math.round(82 * scale) - totalH + lh * 0.5;
+
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            ctx.shadowColor = "rgba(0,0,0,0.75)";
+            ctx.shadowColor = "rgba(0,0,0,0.82)";
             ctx.shadowBlur = Math.round(10 * scale);
-            ctx.fillStyle = "#F4F6F9";
-            lines.forEach((ln, idx) => ctx.fillText(ln, W * 0.5, startY + idx * lh));
+            ctx.font = `600 ${fs}px "Segoe UI", system-ui, sans-serif`;
+            ctx.fillStyle = textPrimary;
+            for (const ln of capLines) { ctx.fillText(ln, W * 0.5, y); y += lh; }
+            if (subLines.length > 0) {
+              y += Math.round(6 * scale);
+              ctx.font = `500 ${subFs}px "Segoe UI", system-ui, sans-serif`;
+              ctx.fillStyle = textSecondary;
+              for (const ln of subLines) { ctx.fillText(ln, W * 0.5, y); y += slh; }
+            }
             ctx.restore();
+          }
+        }
+
+        if (showTitleCard && tl.totalDuration >= 3.0 && t < 3.0) {
+          let cardAlpha = 1;
+          if (t < 0.7) cardAlpha = smoothstep(0.1, 0.7, t);
+          else if (t > 2.2) cardAlpha = 1 - smoothstep(2.2, 3.0, t);
+          if (cardAlpha > 0.01) {
+            ctx.save();
+            ctx.globalAlpha = cardAlpha;
+            const bandGrad = ctx.createLinearGradient(0, H * 0.27, 0, H * 0.66);
+            bandGrad.addColorStop(0, "rgba(4,6,10,0)");
+            bandGrad.addColorStop(0.5, "rgba(4,6,10,0.72)");
+            bandGrad.addColorStop(1, "rgba(4,6,10,0)");
+            ctx.fillStyle = bandGrad;
+            ctx.fillRect(0, H * 0.27, W, H * 0.39);
+
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            const kickerSize = Math.max(14, Math.round(Math.min(W, H) * 0.022));
+            ctx.font = `700 ${kickerSize}px "Bahnschrift", "Segoe UI", sans-serif`;
+            ctx.fillStyle = cinemaLook === "horror" ? "#a9c7bf" : "#f2be6b";
+            ctx.shadowColor = "rgba(0,0,0,0.9)";
+            ctx.shadowBlur = 14;
+            ctx.fillText(cinemaLook === "horror" ? "CERITA HOROR PENDEK" : "NMCGEN CINEMA FILM", W * 0.5, H * 0.42);
+
+            const titleSize = Math.max(28, Math.round(Math.min(W, H) * 0.064));
+            ctx.font = `700 ${titleSize}px Georgia, "Times New Roman", serif`;
+            ctx.fillStyle = "#FFFFFF";
+            const titleWords = projectName.trim().split(/\s+/);
+            const titleLines = [];
+            let tLine = "";
+            for (const wd of titleWords) {
+              const cand = tLine ? tLine + " " + wd : wd;
+              if (ctx.measureText(cand).width > W * 0.82 && tLine) { titleLines.push(tLine); tLine = wd; } else tLine = cand;
+            }
+            if (tLine) titleLines.push(tLine);
+            const lineStep = Math.round(titleSize * 1.18);
+            titleLines.slice(0, 2).forEach((ln, li) => ctx.fillText(ln, W * 0.5, H * 0.50 + li * lineStep));
+            ctx.restore();
+          }
+        }
+
+        // Film fade-in / fade-out (only for non-showcase cinema modes; showcase starts crisp like demo_generated)
+        if (cinemaLook !== "showcase") {
+          const fadeIn = Math.min(0.55, tl.totalDuration * 0.12);
+          const fadeOut = Math.min(0.9, tl.totalDuration * 0.16);
+          let blackA = 0;
+          if (t < fadeIn) blackA = 1 - t / fadeIn;
+          else if (tl.totalDuration - t < fadeOut) blackA = 1 - (tl.totalDuration - t) / fadeOut;
+          if (blackA > 0.005) {
+            ctx.fillStyle = `rgba(3,4,6,${clamp(blackA, 0, 1).toFixed(3)})`;
+            ctx.fillRect(0, 0, W, H);
           }
         }
         return true;
@@ -397,35 +957,138 @@ def _smoothstep_np(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
-def synth_ambient_wav(total_sec: float, transition_times: list[float], out_wav: Path, volume: float = 0.85) -> Path:
+def _smooth_noise_band(n: int, seed: int, kernel_len: int = 18) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    white = rng.standard_normal(n)
+    kernel = np.ones(kernel_len, dtype=np.float64) / kernel_len
+    low = np.convolve(white, kernel, mode="same")
+    # Subtract ultra-low rumble so rain hiss stays clean
+    very_low = np.convolve(white, np.ones(kernel_len * 6, dtype=np.float64) / (kernel_len * 6), mode="same")
+    return low - very_low
+
+
+def synth_ambient_wav(
+    total_sec: float,
+    transition_times: list[float],
+    out_wav: Path,
+    volume: float = 0.85,
+    score_preset: str = "cinematic_pad",
+) -> Path:
     sr = 48000
     n = max(1, int(round(total_sec * sr)))
     t = np.arange(n, dtype=np.float64) / sr
-    lfo = 0.88 + 0.12 * np.sin(2.0 * np.pi * 0.22 * t)
-    pad = (
-        0.18 * np.sin(2.0 * np.pi * 110.0 * t)
-        + 0.13 * np.sin(2.0 * np.pi * 164.81 * t)
-        + 0.10 * np.sin(2.0 * np.pi * 220.0 * t)
-        + 0.05 * np.sin(2.0 * np.pi * 277.18 * t)
-    ) * lfo
-    left = pad * (1.0 + 0.04 * np.sin(2.0 * np.pi * 0.3 * t))
-    right = pad * (1.0 - 0.04 * np.sin(2.0 * np.pi * 0.3 * t))
 
-    for ts in transition_times:
-        if ts <= 0.05 or ts >= total_sec - 0.05:
-            continue
-        idx = int(ts * sr)
-        dur = int(0.18 * sr)
-        end = min(n, idx + dur)
-        if end <= idx:
-            continue
-        tau = np.arange(end - idx, dtype=np.float64) / sr
-        tick = 0.11 * np.sin(2.0 * np.pi * 1320.0 * tau) * np.exp(-tau * 70.0)
-        swell = 0.08 * np.sin(2.0 * np.pi * (220.0 + 180.0 * tau) * tau) * np.sin(np.pi * tau / 0.18)
-        left[idx:end] += tick + swell
-        right[idx:end] += tick + swell
+    if score_preset == "horror_drone":
+        # Dark midnight Indonesian horror score: beating sub-bass drone, neon buzz, rain, heartbeat & scissor stingers
+        swell = 0.78 + 0.22 * np.sin(2.0 * np.pi * 0.14 * t)
+        drone = (
+            0.26 * np.sin(2.0 * np.pi * 48.0 * t)
+            + 0.19 * np.sin(2.0 * np.pi * 50.28 * t)
+            + 0.08 * np.sin(2.0 * np.pi * 72.1 * t)
+        ) * swell
 
-    env = _smoothstep_np(0.0, 0.4, t) * (1.0 - _smoothstep_np(max(0.0, total_sec - 0.8), total_sec, t))
+        # Erratic 100 Hz fluorescent ballast buzz
+        buzz_mod = 0.6 + 0.4 * np.clip(np.sin(2.0 * np.pi * 0.9 * t) * np.sin(2.0 * np.pi * 7.3 * t) + 0.5, 0.0, 1.0)
+        buzz = (0.022 * np.sin(2.0 * np.pi * 100.0 * t) + 0.011 * np.sin(2.0 * np.pi * 200.0 * t)) * buzz_mod
+
+        rain_l = _smooth_noise_band(n, 6661, 14) * 0.14
+        rain_r = _smooth_noise_band(n, 6662, 14) * 0.14
+
+        left = drone * (1.0 + 0.06 * np.sin(2.0 * np.pi * 0.21 * t)) + buzz + rain_l
+        right = drone * (1.0 - 0.06 * np.sin(2.0 * np.pi * 0.21 * t)) + buzz * 0.85 + rain_r
+
+        # Rhythmic tense heartbeat ("lub-dub") accelerating mildly toward climax
+        beat_cursor = 0.85
+        while beat_cursor < total_sec - 0.4:
+            prog = beat_cursor / max(1.0, total_sec)
+            interval = max(0.70, 1.32 - prog * 0.42)
+            for offset, f0, f1, amp in ((0.0, 68.0, 30.0, 0.28), (0.20, 56.0, 28.0, 0.19)):
+                idx = int((beat_cursor + offset) * sr)
+                dur = int(0.18 * sr)
+                end = min(n, idx + dur)
+                if end <= idx:
+                    continue
+                tau = np.arange(end - idx, dtype=np.float64) / sr
+                phase = 2.0 * np.pi * (f0 * tau + 0.5 * (f1 - f0) / 0.18 * tau * tau)
+                thump = amp * np.sin(phase) * np.exp(-tau * 18.0) * _smoothstep_np(0.0, 0.015, tau)
+                left[idx:end] += thump
+                right[idx:end] += thump
+            beat_cursor += interval
+
+        # Sparse cold dissonant harmonic shimmer
+        eerie_notes = [554.37, 587.33, 466.16, 493.88]
+        for k in range(int(total_sec / 5.0) + 1):
+            t0 = 1.4 + k * 5.0
+            if t0 >= total_sec - 0.6:
+                break
+            idx = int(t0 * sr)
+            dur_s = min(3.6, total_sec - t0)
+            end = min(n, idx + int(dur_s * sr))
+            if end <= idx:
+                continue
+            tau = np.arange(end - idx, dtype=np.float64) / sr
+            f_base = eerie_notes[k % len(eerie_notes)]
+            shimmer = 0.032 * np.sin(2.0 * np.pi * f_base * (1.0 - 0.02 * tau / dur_s) * tau) * np.sin(np.pi * tau / dur_s)
+            left[idx:end] += shimmer * (0.7 if k % 2 == 0 else 1.0)
+            right[idx:end] += shimmer * (1.0 if k % 2 == 0 else 0.7)
+
+        # Horror transition hits: low sub-boom + crisp metallic scissor-snip resonance
+        rng_snip = np.random.default_rng(7719)
+        for ti, ts in enumerate(transition_times):
+            if ts <= 0.05 or ts >= total_sec - 0.05:
+                continue
+            idx = int(ts * sr)
+            dur = int(0.45 * sr)
+            end = min(n, idx + dur)
+            if end <= idx:
+                continue
+            tau = np.arange(end - idx, dtype=np.float64) / sr
+            boom_phase = 2.0 * np.pi * (86.0 * tau - 0.5 * (52.0 / 0.45) * tau * tau)
+            boom = 0.24 * np.sin(boom_phase) * np.exp(-tau * 6.5) * _smoothstep_np(0.0, 0.012, tau)
+            snip = (
+                0.08 * np.sin(2.0 * np.pi * 3150.0 * tau)
+                + 0.055 * np.sin(2.0 * np.pi * 4780.0 * tau)
+                + 0.05 * rng_snip.standard_normal(end - idx)
+            ) * np.exp(-tau * 42.0)
+            pan_l = 1.0 if ti % 2 == 0 else 0.78
+            pan_r = 0.78 if ti % 2 == 0 else 1.0
+            left[idx:end] += boom + snip * pan_l
+            right[idx:end] += boom + snip * pan_r
+    else:
+        lfo = 0.88 + 0.12 * np.sin(2.0 * np.pi * 0.22 * t)
+        if score_preset == "morning_warm":
+            freqs = (130.81, 196.0, 246.94, 329.63)
+        elif score_preset == "rain_piano":
+            freqs = (174.61, 220.0, 261.63, 329.63)
+        else:
+            freqs = (110.0, 164.81, 220.0, 277.18)
+        pad = (
+            0.18 * np.sin(2.0 * np.pi * freqs[0] * t)
+            + 0.13 * np.sin(2.0 * np.pi * freqs[1] * t)
+            + 0.10 * np.sin(2.0 * np.pi * freqs[2] * t)
+            + 0.05 * np.sin(2.0 * np.pi * freqs[3] * t)
+        ) * lfo
+        left = pad * (1.0 + 0.04 * np.sin(2.0 * np.pi * 0.3 * t))
+        right = pad * (1.0 - 0.04 * np.sin(2.0 * np.pi * 0.3 * t))
+        if score_preset == "rain_piano":
+            left += _smooth_noise_band(n, 1337, 16) * 0.11
+            right += _smooth_noise_band(n, 1338, 16) * 0.11
+
+        for ts in transition_times:
+            if ts <= 0.05 or ts >= total_sec - 0.05:
+                continue
+            idx = int(ts * sr)
+            dur = int(0.18 * sr)
+            end = min(n, idx + dur)
+            if end <= idx:
+                continue
+            tau = np.arange(end - idx, dtype=np.float64) / sr
+            tick = 0.09 * np.sin(2.0 * np.pi * 1320.0 * tau) * np.exp(-tau * 70.0)
+            swell = 0.07 * np.sin(2.0 * np.pi * (220.0 + 180.0 * tau) * tau) * np.sin(np.pi * tau / 0.18)
+            left[idx:end] += tick + swell
+            right[idx:end] += tick + swell
+
+    env = _smoothstep_np(0.0, 0.45, t) * (1.0 - _smoothstep_np(max(0.0, total_sec - 0.9), total_sec, t))
     left *= env
     right *= env
 
@@ -596,7 +1259,16 @@ async def render_mp4(spec_path: Path, out_path: Path, audio_override: Path | Non
             src = audio_override if audio_override else (base_dir / audio_cfg["file"]).resolve()
             wav_path = prepare_external_audio(src, total_sec, tmp_dir / "audio.wav", float(audio_cfg.get("volume", 0.85)))
         elif audio_mode == "synth":
-            wav_path = synth_ambient_wav(total_sec, trans_times, tmp_dir / "audio.wav", float(audio_cfg.get("volume", 0.85)))
+            look_val = (spec.get("theme") or {}).get("cinemaLook") or "showcase"
+            default_preset = "studio_showcase" if look_val == "showcase" else ("horror_drone" if look_val == "horror" else "cinematic_pad")
+            score_preset = str(audio_cfg.get("scorePreset") or default_preset)
+            wav_path = synth_ambient_wav(
+                total_sec,
+                trans_times,
+                tmp_dir / "audio.wav",
+                float(audio_cfg.get("volume", 0.85)),
+                score_preset=score_preset,
+            )
 
         async with Cdp(ws_url) as cdp:
             await cdp.call("Page.enable")
@@ -621,7 +1293,12 @@ async def render_mp4(spec_path: Path, out_path: Path, audio_override: Path | Non
             ff_cmd = ["ffmpeg", "-y", "-loglevel", "warning", "-f", "image2pipe", "-vcodec", "mjpeg", "-framerate", str(fps), "-i", "-"]
             if wav_path is not None:
                 ff_cmd += ["-i", str(wav_path)]
-            ff_cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+            ff_cmd += [
+                "-vf", "format=yuv420p",
+                "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
+                "-maxrate", "14M", "-bufsize", "28M",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            ]
             if wav_path is not None:
                 ff_cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
             ff_cmd.append(str(out_path))
@@ -673,7 +1350,7 @@ def main() -> None:
     parser.add_argument("--spec", required=True, type=Path, help="Path ke storyboard.json")
     parser.add_argument("--out", required=True, type=Path, help="Path output MP4")
     parser.add_argument("--audio", type=Path, default=None, help="Opsional: file audio eksternal (mp3/wav)")
-    parser.add_argument("--crf", type=int, default=17, help="Kualitas H.264 CRF (default 17)")
+    parser.add_argument("--crf", type=int, default=19, help="Kualitas H.264 CRF (default 19)")
     parser.add_argument("--cpu", action="store_true", help="Gunakan SwiftShader CPU jika GPU D3D11 bermasalah")
     parser.add_argument("--json", action="store_true", help="Cetak output JSON bersih di stdout")
     args = parser.parse_args()

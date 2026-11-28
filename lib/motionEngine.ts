@@ -1,5 +1,6 @@
 // Deterministic image-to-video motion, transition, Canvas2D rendering, and local CDP export pack for nmcGen.
 import type { AspectRatio, NmcProject, StoryFrame, StorySegment } from "./types.ts";
+import type { AnimaticAtmosphere, AnimaticScorePreset } from "./animaticAudio.ts";
 import {
   ensureStoryboard,
   getSelectedFrameImage,
@@ -24,16 +25,45 @@ export type ResolvedMotion = Exclude<MotionPreset, "auto">;
 
 export type TransitionPreset =
   | "auto"
+  | "dip-black"
+  | "whip-pan"
+  | "match-dissolve"
   | "crossfade"
+  | "zoom-cut"
+  | "cut"
   | "slide-left"
   | "slide-up"
-  | "zoom-cut"
-  | "wipe-right"
-  | "cut";
+  | "wipe-right";
 
 export type ResolvedTransition = Exclude<TransitionPreset, "auto">;
-export type MotionFitMode = "cover" | "contain-blur";
+export type MotionFitMode = "auto" | "cover" | "contain-blur";
+export type ResolvedFitMode = Exclude<MotionFitMode, "auto">;
 export type MotionAudioMode = "synth" | "bgm" | "none";
+export type CinemaLook = "showcase" | "horror" | "cinema" | "clean";
+
+export interface MotionCalloutPin {
+  x: number;
+  y: number;
+  num: string;
+  title: string;
+  detail: string;
+  side?: "left" | "right";
+}
+
+export const CINEMA_LOOK_OPTIONS: Array<{ value: CinemaLook; label: string }> = [
+  { value: "showcase", label: "Showcase Motion (Gaya demo_generated)" },
+  { value: "cinema", label: "Film Sinematik 2.5D (Handheld + Parallax)" },
+  { value: "horror", label: "Horor / Thriller 2.5D (Flicker + Grain)" },
+  { value: "clean", label: "Bersih (Natural Tanpa Overlay)" },
+];
+
+export function detectCinemaLook(text: string): CinemaLook {
+  const lower = (text || "").toLowerCase();
+  if (/\b(horor|horror|hantu|setan|kubur|pocong|kuntilanak|cukur|tengah\s+malam|tengah\s+malem|mistis|seram|teror|arwah|gaib|berdarah)\b/.test(lower)) {
+    return "horror";
+  }
+  return "cinema";
+}
 
 export interface MotionRenderOptions {
   segmentId?: string | null;
@@ -46,6 +76,15 @@ export interface MotionRenderOptions {
   showBadge: boolean;
   showSubtitles: boolean;
   showProgress: boolean;
+  showHeader?: boolean;
+  showPins?: boolean;
+  showTitleCard?: boolean;
+  headerEyebrow?: string;
+  headerTitle?: string;
+  cinemaLook?: CinemaLook;
+  depthParallax?: boolean;
+  atmosphere?: AnimaticAtmosphere;
+  scorePreset?: AnimaticScorePreset;
   fps?: number;
   audioMode?: MotionAudioMode;
   audioVolume?: number;
@@ -62,10 +101,12 @@ export interface MotionSlide {
   title: string;
   tag: string;
   caption: string;
+  subCaption: string;
+  pins: MotionCalloutPin[];
   duration: number;
   start: number;
   end: number;
-  fit: MotionFitMode;
+  fit: ResolvedFitMode;
   motion: ResolvedMotion;
   motionAmount: number;
   transition: ResolvedTransition;
@@ -118,13 +159,16 @@ export const MOTION_PRESET_OPTIONS: Array<{ value: MotionPreset; label: string }
 ];
 
 export const TRANSITION_PRESET_OPTIONS: Array<{ value: TransitionPreset; label: string }> = [
-  { value: "auto", label: "Otomatis (Halus + Ganti Segmen)" },
+  { value: "auto", label: "Otomatis (Ikuti Gaya Video)" },
+  { value: "slide-left", label: "Slide Kiri (Showcase)" },
+  { value: "wipe-right", label: "Wipe Garis Aksen (Showcase)" },
+  { value: "zoom-cut", label: "Zoom Cut (Showcase)" },
+  { value: "slide-up", label: "Slide Naik (Showcase)" },
   { value: "crossfade", label: "Crossfade Halus" },
-  { value: "slide-left", label: "Slide Kiri" },
-  { value: "slide-up", label: "Slide Naik" },
-  { value: "wipe-right", label: "Wipe Garis Aksen" },
-  { value: "zoom-cut", label: "Zoom Cut" },
-  { value: "cut", label: "Potong Langsung (Cut)" },
+  { value: "dip-black", label: "Dip ke Hitam (Film)" },
+  { value: "whip-pan", label: "Whip-Pan Blur (Film)" },
+  { value: "match-dissolve", label: "Match Dissolve (Film)" },
+  { value: "cut", label: "Potong Langsung (Hard Cut)" },
 ];
 
 export function clamp(v: number, min = 0, max = 1): number {
@@ -165,17 +209,58 @@ export function pickAutoTransition(
   prevFrame: StoryFrame | null,
   curFrame: StoryFrame,
   index: number,
+  cinemaLook: CinemaLook = "showcase",
 ): ResolvedTransition {
   if (!prevFrame || index === 0) return "cut";
+  if (cinemaLook === "showcase") {
+    // Exact img2vid-engine demo_generated.mp4 dynamic transition cycle
+    const showcaseCycle: ResolvedTransition[] = ["slide-left", "wipe-right", "zoom-cut", "slide-up"];
+    return showcaseCycle[(index - 1) % showcaseCycle.length];
+  }
   const sameSegment = Boolean(prevFrame.segmentId && prevFrame.segmentId === curFrame.segmentId);
+  if (sameSegment && curFrame.shotSize === "ECU") {
+    return "cut";
+  }
   if (sameSegment && curFrame.sameLocationAsPrev) {
-    return "crossfade";
+    return "match-dissolve";
   }
   if (sameSegment) {
-    return index % 2 === 0 ? "crossfade" : "zoom-cut";
+    return index % 2 === 0 ? "match-dissolve" : "whip-pan";
   }
-  const sceneCuts: ResolvedTransition[] = ["slide-left", "wipe-right", "zoom-cut", "slide-up"];
-  return sceneCuts[index % sceneCuts.length];
+  return index % 3 === 0 ? "whip-pan" : "dip-black";
+}
+
+function buildAutoPinsForFrame(
+  frame: StoryFrame,
+  index: number,
+  assetNamesById: Map<string, string>,
+): MotionCalloutPin[] {
+  const num = String(index + 1).padStart(2, "0");
+  const cleanTitle = (frame.title || `Panel ${index + 1}`).trim().toUpperCase().slice(0, 22);
+  const linkedNames = (frame.assetIds || [])
+    .map((id) => assetNamesById.get(id))
+    .filter((n): n is string => Boolean(n));
+  const detailBase = linkedNames.length > 0 ? linkedNames.slice(0, 2).join(" · ") : `${frame.shotSize} · ${frame.cameraAngle}`;
+  const detail = `${detailBase} (${frame.shotSize})`.slice(0, 32);
+
+  // Alternate clean anchor coordinates across the focal zone so callout cards never collide with header or subtitles
+  const anchors: Array<{ x: number; y: number; side: "left" | "right" }> = [
+    { x: 0.54, y: 0.48, side: "right" },
+    { x: 0.44, y: 0.54, side: "left" },
+    { x: 0.58, y: 0.52, side: "right" },
+    { x: 0.42, y: 0.46, side: "left" },
+  ];
+  const anchor = anchors[index % anchors.length];
+  return [
+    {
+      x: anchor.x,
+      y: anchor.y,
+      num,
+      title: cleanTitle,
+      detail,
+      side: anchor.side,
+    },
+  ];
 }
 
 export function buildMotionTimeline(project: NmcProject, opts: MotionRenderOptions): MotionTimeline {
@@ -188,11 +273,17 @@ export function buildMotionTimeline(project: NmcProject, opts: MotionRenderOptio
     return true;
   });
 
+  const assetNamesById = new Map<string, string>();
+  for (const a of sb.assets || []) {
+    if (a.id && a.name) assetNamesById.set(a.id, a.name.trim());
+  }
+
   const { width, height } = fullHdDimsForAspect(sb.aspectRatio);
   const fps = opts.fps ?? 30;
   const dur = clamp(Number(opts.secPerPanel) || 3.5, 1.2, 12.0);
   const rawTrans = clamp(Number(opts.transitionSec) || 0.55, 0, dur * 0.45);
   const motionAmt = clamp(Number(opts.motionAmount) || 0.11, 0, 0.3);
+  const look: CinemaLook = opts.cinemaLook ?? "showcase";
 
   const slides: MotionSlide[] = [];
   let cursor = 0;
@@ -211,13 +302,25 @@ export function buildMotionTimeline(project: NmcProject, opts: MotionRenderOptio
       i === 0
         ? "cut"
         : opts.transitionPreset === "auto"
-          ? pickAutoTransition(prev, frame, i)
+          ? pickAutoTransition(prev, frame, i, look)
           : opts.transitionPreset;
+
+    const resolvedFit: ResolvedFitMode =
+      opts.fitMode === "auto"
+        ? look === "showcase" && i % 3 === 2
+          ? "contain-blur"
+          : "cover"
+        : opts.fitMode;
 
     const transSec = i === 0 || transition === "cut" ? 0 : Math.min(rawTrans, dur * 0.45);
     const start = i === 0 ? 0 : cursor - transSec;
     const end = start + dur;
     cursor = end;
+
+    const rawDialogue = (frame.dialogue || "").trim();
+    const rawSummary = (frame.sceneSummary || "").trim();
+    const caption = rawDialogue || rawSummary;
+    const subCaption = rawDialogue && rawSummary ? rawSummary : "";
 
     slides.push({
       index: i,
@@ -228,12 +331,14 @@ export function buildMotionTimeline(project: NmcProject, opts: MotionRenderOptio
       imageUrl: imgUrl,
       fileName: `images/panel_${String(i + 1).padStart(3, "0")}.${dec?.ext || "jpg"}`,
       title: frame.title || `Panel ${pNum}`,
-      tag: `SEGMEN ${String(segIdx).padStart(2, "0")} · PANEL ${pNum}${frame.title ? `: ${frame.title.toUpperCase()}` : ""}`,
-      caption: (frame.dialogue || "").trim(),
+      tag: `SLIDE ${String(i + 1).padStart(2, "0")} · ${(frame.title || `PANEL ${pNum}`).toUpperCase()}`,
+      caption,
+      subCaption,
+      pins: opts.showPins === false ? [] : buildAutoPinsForFrame(frame, i, assetNamesById),
       duration: dur,
       start,
       end,
-      fit: opts.fitMode,
+      fit: resolvedFit,
       motion,
       motionAmount: motionAmt,
       transition,
@@ -336,7 +441,7 @@ export function computeFitRect(
   imgH: number,
   canvasW: number,
   canvasH: number,
-  mode: MotionFitMode = "cover",
+  mode: ResolvedFitMode = "cover",
 ): FitRect {
   const imgAspect = imgW / Math.max(1, imgH);
   const canvasAspect = canvasW / Math.max(1, canvasH);
@@ -348,7 +453,7 @@ export function computeFitRect(
       w = canvasW * 0.92;
       h = w / imgAspect;
     } else {
-      h = canvasH * 0.72;
+      h = canvasH * 0.68;
       w = h * imgAspect;
     }
   } else if (imgAspect > canvasAspect) {
@@ -367,6 +472,469 @@ export function computeFitRect(
   };
 }
 
+export interface CinemaCameraState extends MotionTransform {
+  parallaxX: number;
+  parallaxY: number;
+  focusBlur: number;
+  flicker: number;
+  chroma: number;
+}
+
+export function computeCinemaCameraMotion(params: {
+  motion: ResolvedMotion;
+  amount: number;
+  progress: number;
+  elapsedSec: number;
+  slideIndex: number;
+  cinemaLook: CinemaLook;
+  depthParallax: boolean;
+}): CinemaCameraState {
+  const { motion, amount, progress, elapsedSec, slideIndex, cinemaLook, depthParallax } = params;
+  const u = clamp(progress, 0, 1);
+  const uSmooth = lerp(u, easeInOutCubic(u), 0.35);
+  const base = computeMotionTransform(motion, amount, uSmooth);
+
+  const seed = slideIndex * 2.17 + 0.65;
+  const handheld = cinemaLook === "horror" ? 1.15 : cinemaLook === "cinema" ? 0.78 : 0.25;
+  const breathX =
+    (Math.sin(elapsedSec * 1.18 + seed) * 0.007 + Math.sin(elapsedSec * 2.63 + seed * 1.7) * 0.0028) * handheld;
+  const breathY =
+    (Math.cos(elapsedSec * 0.92 + seed * 1.3) * 0.006 + Math.sin(elapsedSec * 2.15 + seed) * 0.0024) * handheld;
+  const breathRot =
+    (Math.sin(elapsedSec * 0.84 + seed * 0.7) * 0.005 + Math.cos(elapsedSec * 1.88 + seed) * 0.0018) * handheld;
+
+  // Heartbeat subtle scale pulse on horror shots
+  let pulseScale = 0;
+  let flicker = 1.0;
+  let chroma = cinemaLook === "horror" ? 0.0022 : cinemaLook === "cinema" ? 0.0009 : 0.0;
+
+  if (cinemaLook === "horror") {
+    const beatCycle = (elapsedSec * 0.88) % 1.0;
+    const lub = Math.exp(-Math.pow((beatCycle - 0.14) / 0.045, 2));
+    const dub = 0.65 * Math.exp(-Math.pow((beatCycle - 0.31) / 0.055, 2));
+    pulseScale = (lub + dub) * 0.011;
+    chroma += (lub + dub) * 0.0018;
+
+    // Realistic irregular fluorescent ballast flicker (steady ~1.0 with crisp occasional dips)
+    const f1 = Math.sin(elapsedSec * 23.7 + seed * 3.1);
+    const f2 = Math.sin(elapsedSec * 57.3 + seed * 1.9);
+    const gate = Math.sin(elapsedSec * 1.65 + seed) * Math.sin(elapsedSec * 0.73 + 0.8);
+    if (gate > 0.52 && f1 * f2 > 0.35) {
+      flicker = 0.76 + 0.14 * Math.abs(f1);
+      chroma += 0.0022;
+    } else {
+      flicker = 0.97 + 0.03 * Math.sin(elapsedSec * 11.4 + seed);
+    }
+  }
+
+  // Lens rack-focus pull on shot entry (soft -> razor sharp over first 18% of shot)
+  const focusBlur = (1 - smoothstep(0.0, 0.18, u)) * (cinemaLook === "clean" ? 0.0025 : 0.006);
+
+  // 2.5D depth parallax camera displacement driven by dolly + gentle orbital sweep + handheld sway
+  const dirSign = slideIndex % 2 === 0 ? 1 : -1;
+  const orbitX = Math.sin((u - 0.5) * Math.PI * 1.15) * 0.022 * dirSign;
+  const orbitY = Math.cos((u - 0.5) * Math.PI * 0.9) * 0.012 * -dirSign;
+  const parallaxScale = depthParallax ? 1.0 : 0.0;
+  const parallaxX = (orbitX + base.tx * 0.42 + breathX * 1.7) * parallaxScale;
+  const parallaxY = (orbitY + base.ty * 0.36 + breathY * 1.5) * parallaxScale;
+
+  // Extra overscan prevents parallax UV displacement or micro-roll from exposing edge borders
+  const overscan = depthParallax ? 1.055 : 1.02;
+
+  return {
+    scale: base.scale * overscan + pulseScale,
+    tx: base.tx + breathX,
+    ty: base.ty + breathY,
+    rotRad: base.rotRad + breathRot,
+    parallaxX,
+    parallaxY,
+    focusBlur,
+    flicker,
+    chroma,
+  };
+}
+
+const PARALLAX_VERT_SRC = `#version 300 es
+precision highp float;
+const vec2 POS[4] = vec2[4](
+  vec2(-1.0, -1.0),
+  vec2( 1.0, -1.0),
+  vec2(-1.0,  1.0),
+  vec2( 1.0,  1.0)
+);
+out vec2 vUv;
+void main() {
+  vec2 p = POS[gl_VertexID];
+  vUv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+
+const PARALLAX_FRAG_SRC = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform vec2 uScaleAspect;
+uniform vec2 uPan;
+uniform vec2 uParallax;
+uniform float uZoom;
+uniform float uRot;
+uniform float uCanvasAspect;
+uniform float uFocusBlur;
+uniform float uWhipBlur;
+uniform float uChroma;
+uniform float uFlicker;
+uniform float uTime;
+uniform int uLook;
+in vec2 vUv;
+out vec4 outColor;
+
+float luma(vec3 c) {
+  return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+// Smooth procedural depth field: ground-plane perspective + foreground subject dome + blurred luminance salience
+float estimateDepth(vec2 uv) {
+  float c0 = luma(texture(uTex, uv).rgb);
+  float c1 = luma(texture(uTex, clamp(uv + vec2( 0.028,  0.000), 0.002, 0.998)).rgb);
+  float c2 = luma(texture(uTex, clamp(uv + vec2(-0.028,  0.000), 0.002, 0.998)).rgb);
+  float c3 = luma(texture(uTex, clamp(uv + vec2( 0.000,  0.028), 0.002, 0.998)).rgb);
+  float c4 = luma(texture(uTex, clamp(uv + vec2( 0.000, -0.028), 0.002, 0.998)).rgb);
+  float smoothLum = (c0 * 2.0 + c1 + c2 + c3 + c4) / 6.0;
+  float edge = (abs(c1 - c2) + abs(c3 - c4)) * 0.5;
+  float ground = smoothstep(0.08, 0.96, uv.y);
+  vec2 sub = (uv - vec2(0.5, 0.56)) * vec2(1.42, 1.12);
+  float subject = exp(-dot(sub, sub) * 1.85);
+  float relief = smoothstep(0.10, 0.85, smoothLum) * 0.30 + clamp(edge * 2.0, 0.0, 0.24);
+  return clamp(ground * 0.40 + subject * 0.40 + relief * 0.28, 0.0, 1.0);
+}
+
+vec3 sampleSoft(vec2 uv, float blurR, float whipR, float chromaAmt) {
+  if (whipR > 0.001) {
+    vec3 acc = vec3(0.0);
+    for (int i = -3; i <= 3; i++) {
+      float fi = float(i) / 3.0;
+      vec2 suv = clamp(uv + vec2(fi * whipR, 0.0), 0.002, 0.998);
+      acc.r += texture(uTex, clamp(suv + vec2(chromaAmt * 2.2, 0.0), 0.002, 0.998)).r;
+      acc.g += texture(uTex, suv).g;
+      acc.b += texture(uTex, clamp(suv - vec2(chromaAmt * 2.2, 0.0), 0.002, 0.998)).b;
+    }
+    return acc / 7.0;
+  }
+
+  vec2 rad = uv - 0.5;
+  vec2 cOff = rad * chromaAmt * 2.2;
+  vec3 base;
+  base.r = texture(uTex, clamp(uv + cOff, 0.002, 0.998)).r;
+  base.g = texture(uTex, uv).g;
+  base.b = texture(uTex, clamp(uv - cOff, 0.002, 0.998)).b;
+
+  if (blurR <= 0.0006) return base;
+  vec3 acc = base * 2.0;
+  const vec2 DIRS[6] = vec2[6](
+    vec2( 1.0,  0.0),
+    vec2(-1.0,  0.0),
+    vec2( 0.5,  0.866),
+    vec2(-0.5,  0.866),
+    vec2( 0.5, -0.866),
+    vec2(-0.5, -0.866)
+  );
+  for (int i = 0; i < 6; i++) {
+    acc += texture(uTex, clamp(uv + DIRS[i] * blurR, 0.002, 0.998)).rgb;
+  }
+  return acc / 8.0;
+}
+
+void main() {
+  vec2 p = vUv - 0.5;
+  p.x *= uCanvasAspect;
+  float cs = cos(-uRot);
+  float sn = sin(-uRot);
+  p = vec2(p.x * cs - p.y * sn, p.x * sn + p.y * cs);
+  p.x /= uCanvasAspect;
+  p = p / max(0.25, uZoom) - uPan;
+  vec2 baseUv = clamp(p * uScaleAspect + 0.5, 0.002, 0.998);
+
+  float depth = estimateDepth(baseUv);
+  vec2 pUv = clamp(baseUv - uParallax * (depth - 0.38), 0.002, 0.998);
+
+  vec3 col = sampleSoft(pUv, uFocusBlur, uWhipBlur, uChroma);
+
+  if (uLook == 2) {
+    // Horror grade: overhead fluorescent flicker + creeping shadow sweep + deep vignette + 35mm grain
+    float lampZone = smoothstep(0.95, 0.05, vUv.y);
+    col *= mix(1.0, uFlicker, 0.38 + 0.62 * lampZone);
+
+    float sweep = 0.92 + 0.08 * sin(vUv.x * 2.5 + uTime * 0.62 + vUv.y * 0.9);
+    col *= sweep;
+
+    // Cold Indonesian horror teal-green shadow mood while keeping highlights natural
+    float l = luma(col);
+    vec3 coldTint = vec3(-0.014, 0.010, 0.009) * (1.0 - smoothstep(0.15, 0.72, l));
+    col = clamp(pow(max(col, 0.0), vec3(1.04)) + coldTint, 0.0, 1.0);
+
+    vec2 dv = (vUv - 0.5) * vec2(1.18, 1.06);
+    float vig = 1.0 - smoothstep(0.32, 0.88, length(dv));
+    col *= mix(0.46, 1.04, vig);
+
+    float g = (hash12(gl_FragCoord.xy + fract(uTime * 29.7) * 513.0) - 0.5) * 0.052;
+    col = clamp(col + g, 0.0, 1.0);
+  } else if (uLook == 1) {
+    // Cinema 35mm grade: gentle film contrast, subtle vignette & organic grain
+    col = clamp(pow(max(col, 0.0), vec3(1.02)) * 1.02, 0.0, 1.0);
+    vec2 dv = (vUv - 0.5) * vec2(1.12, 1.02);
+    float vig = 1.0 - smoothstep(0.38, 0.92, length(dv));
+    col *= mix(0.68, 1.03, vig);
+    float g = (hash12(gl_FragCoord.xy + fract(uTime * 24.0) * 409.0) - 0.5) * 0.026;
+    col = clamp(col + g, 0.0, 1.0);
+  }
+
+  outColor = vec4(col, 1.0);
+}
+`;
+
+export interface ParallaxRenderParams {
+  cam: CinemaCameraState;
+  cinemaLook: CinemaLook;
+  elapsedSec: number;
+  whipBlur?: number;
+}
+
+export class WebGL2ParallaxRenderer {
+  private canvas: HTMLCanvasElement;
+  private gl: WebGL2RenderingContext | null = null;
+  private prog: WebGLProgram | null = null;
+  private uniforms: Record<string, WebGLUniformLocation | null> = {};
+  private texCache = new WeakMap<HTMLImageElement, WebGLTexture>();
+  private textures: WebGLTexture[] = [];
+
+  constructor() {
+    this.canvas = document.createElement("canvas");
+    try {
+      const gl = this.canvas.getContext("webgl2", {
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: true,
+        powerPreference: "high-performance",
+      });
+      if (!gl) return;
+      const vs = this.compile(gl, gl.VERTEX_SHADER, PARALLAX_VERT_SRC);
+      const fs = this.compile(gl, gl.FRAGMENT_SHADER, PARALLAX_FRAG_SRC);
+      if (!vs || !fs) return;
+      const prog = gl.createProgram();
+      if (!prog) return;
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        gl.deleteProgram(prog);
+        return;
+      }
+      this.gl = gl;
+      this.prog = prog;
+      for (const name of [
+        "uTex",
+        "uScaleAspect",
+        "uPan",
+        "uParallax",
+        "uZoom",
+        "uRot",
+        "uCanvasAspect",
+        "uFocusBlur",
+        "uWhipBlur",
+        "uChroma",
+        "uFlicker",
+        "uTime",
+        "uLook",
+      ]) {
+        this.uniforms[name] = gl.getUniformLocation(prog, name);
+      }
+    } catch {
+      this.gl = null;
+    }
+  }
+
+  private compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
+    const s = gl.createShader(type);
+    if (!s) return null;
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      gl.deleteShader(s);
+      return null;
+    }
+    return s;
+  }
+
+  get available(): boolean {
+    return Boolean(this.gl && this.prog);
+  }
+
+  private getTexture(img: HTMLImageElement): WebGLTexture | null {
+    const gl = this.gl;
+    if (!gl) return null;
+    const cached = this.texCache.get(img);
+    if (cached) return cached;
+    const tex = gl.createTexture();
+    if (!tex) return null;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    this.texCache.set(img, tex);
+    this.textures.push(tex);
+    return tex;
+  }
+
+  renderSlide(img: HTMLImageElement, W: number, H: number, p: ParallaxRenderParams): HTMLCanvasElement | null {
+    const gl = this.gl;
+    if (!gl || !this.prog) return null;
+    if (this.canvas.width !== W || this.canvas.height !== H) {
+      this.canvas.width = W;
+      this.canvas.height = H;
+    }
+    const tex = this.getTexture(img);
+    if (!tex) return null;
+
+    const imgAspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+    const canvasAspect = W / Math.max(1, H);
+    const sx = imgAspect > canvasAspect ? canvasAspect / imgAspect : 1.0;
+    const sy = imgAspect > canvasAspect ? 1.0 : imgAspect / canvasAspect;
+    const lookInt = p.cinemaLook === "horror" ? 2 : p.cinemaLook === "cinema" ? 1 : 0;
+
+    gl.viewport(0, 0, W, H);
+    gl.useProgram(this.prog);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(this.uniforms.uTex, 0);
+    gl.uniform2f(this.uniforms.uScaleAspect, sx, sy);
+    gl.uniform2f(this.uniforms.uPan, p.cam.tx, p.cam.ty);
+    gl.uniform2f(this.uniforms.uParallax, p.cam.parallaxX, p.cam.parallaxY);
+    gl.uniform1f(this.uniforms.uZoom, p.cam.scale);
+    gl.uniform1f(this.uniforms.uRot, p.cam.rotRad);
+    gl.uniform1f(this.uniforms.uCanvasAspect, canvasAspect);
+    gl.uniform1f(this.uniforms.uFocusBlur, p.cam.focusBlur);
+    gl.uniform1f(this.uniforms.uWhipBlur, p.whipBlur ?? 0);
+    gl.uniform1f(this.uniforms.uChroma, p.cam.chroma);
+    gl.uniform1f(this.uniforms.uFlicker, p.cam.flicker);
+    gl.uniform1f(this.uniforms.uTime, p.elapsedSec);
+    gl.uniform1i(this.uniforms.uLook, lookInt);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return this.canvas;
+  }
+
+  dispose(): void {
+    const gl = this.gl;
+    if (gl) {
+      for (const tex of this.textures) gl.deleteTexture(tex);
+      if (this.prog) gl.deleteProgram(this.prog);
+    }
+    this.textures = [];
+    this.gl = null;
+    this.prog = null;
+  }
+}
+
+function drawCalloutPin(
+  ctx: CanvasRenderingContext2D,
+  pin: MotionCalloutPin,
+  W: number,
+  H: number,
+  accent: string,
+  textPrimary: string,
+  textSecondary: string,
+  alpha: number,
+): void {
+  if (alpha <= 0.02) return;
+  const scale = Math.min(W, H) / 1080;
+  const ax = clamp(Number(pin.x ?? 0.5), 0.05, 0.95) * W;
+  const ay = clamp(Number(pin.y ?? 0.5), 0.14, 0.84) * H;
+  const alignRight = pin.side === "right" || (pin.side !== "left" && ax > W * 0.5);
+  const boxW = Math.round(350 * scale);
+  const boxH = Math.round(80 * scale);
+  const margin = Math.round(44 * scale);
+  const rx = alignRight ? W - margin - boxW : margin;
+  const ry = clamp(ay - boxH * 0.5, H * 0.2, H * 0.74 - boxH);
+  const cy = ry + boxH * 0.5;
+
+  let targetX: number;
+  let targetY: number;
+  if (ax < rx) {
+    targetX = rx;
+    targetY = cy;
+  } else if (ax > rx + boxW) {
+    targetX = rx + boxW;
+    targetY = cy;
+  } else {
+    targetX = clamp(ax, rx + 20 * scale, rx + boxW - 20 * scale);
+    targetY = ay < ry ? ry : ry + boxH;
+  }
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  const midX = (ax + targetX) * 0.5;
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = Math.max(1.5, 2 * scale);
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(midX, targetY);
+  ctx.lineTo(targetX, targetY);
+  ctx.stroke();
+
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(ax, ay, 5 * scale, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.82)";
+  ctx.lineWidth = 1.5 * scale;
+  ctx.beginPath();
+  ctx.arc(ax, ay, 10 * scale, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = "rgba(12, 16, 23, 0.88)";
+  ctx.beginPath();
+  ctx.roundRect(rx, ry, boxW, boxH, 10 * scale);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(200, 210, 225, 0.24)";
+  ctx.lineWidth = 1.4 * scale;
+  ctx.stroke();
+
+  const num = String(pin.num ?? "01");
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.roundRect(rx + 12 * scale, ry + 13 * scale, 34 * scale, 24 * scale, 5 * scale);
+  ctx.fill();
+
+  ctx.font = `700 ${Math.round(15 * scale)}px "Consolas", monospace`;
+  ctx.fillStyle = "#090B10";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(num, rx + 29 * scale, ry + 25 * scale);
+
+  ctx.textAlign = "left";
+  ctx.font = `700 ${Math.round(19 * scale)}px "Bahnschrift", "Segoe UI", sans-serif`;
+  ctx.fillStyle = textPrimary;
+  ctx.fillText(pin.title || "", rx + 56 * scale, ry + 25 * scale, boxW - 68 * scale);
+
+  ctx.font = `500 ${Math.round(15 * scale)}px "Consolas", monospace`;
+  ctx.fillStyle = textSecondary;
+  ctx.fillText(pin.detail || "", rx + 14 * scale, ry + 57 * scale, boxW - 28 * scale);
+
+  ctx.restore();
+}
+
 function drawSingleSlideCanvas(
   ctx: CanvasRenderingContext2D,
   slide: MotionSlide,
@@ -374,10 +942,15 @@ function drawSingleSlideCanvas(
   img: HTMLImageElement | null,
   W: number,
   H: number,
+  elapsedSec: number,
+  cinemaLook: CinemaLook,
+  depthParallax: boolean,
+  parallaxRenderer?: WebGL2ParallaxRenderer | null,
+  whipBlur = 0,
 ): void {
   ctx.save();
   ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = "#0a0c10";
+  ctx.fillStyle = "#0A0C10";
   ctx.fillRect(0, 0, W, H);
   if (!img || !img.naturalWidth || !img.naturalHeight) {
     ctx.restore();
@@ -386,7 +959,71 @@ function drawSingleSlideCanvas(
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
-  const motion = computeMotionTransform(slide.motion, slide.motionAmount, progress);
+
+  // Showcase mode matches img2vid-engine demo_generated.mp4 pixel-for-pixel: crisp distortion-free Ken Burns
+  if (cinemaLook === "showcase") {
+    const m = computeMotionTransform(slide.motion, slide.motionAmount, progress);
+    if (slide.fit === "contain-blur") {
+      const bgRect = computeFitRect(img.naturalWidth, img.naturalHeight, W, H, "cover");
+      ctx.save();
+      ctx.filter = "blur(36px) brightness(0.38)";
+      ctx.translate(W * 0.5, H * 0.5);
+      ctx.scale(1.14, 1.14);
+      ctx.drawImage(img, bgRect.x - W * 0.5, bgRect.y - H * 0.5, bgRect.w, bgRect.h);
+      ctx.restore();
+
+      const fgRect = computeFitRect(img.naturalWidth, img.naturalHeight, W, H, "contain-blur");
+      ctx.save();
+      ctx.translate(W * 0.5 + m.tx * W, H * 0.5 + m.ty * H);
+      ctx.rotate(m.rotRad);
+      ctx.scale(m.scale, m.scale);
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+      ctx.shadowBlur = Math.round(Math.min(W, H) * 0.03);
+      ctx.shadowOffsetY = Math.round(Math.min(W, H) * 0.013);
+      ctx.beginPath();
+      ctx.roundRect(fgRect.x - W * 0.5, fgRect.y - H * 0.5, fgRect.w, fgRect.h, Math.round(Math.min(W, H) * 0.015));
+      ctx.fillStyle = "#11151d";
+      ctx.fill();
+      ctx.shadowColor = "transparent";
+      ctx.clip();
+      ctx.drawImage(img, fgRect.x - W * 0.5, fgRect.y - H * 0.5, fgRect.w, fgRect.h);
+      ctx.restore();
+    } else {
+      const rect = computeFitRect(img.naturalWidth, img.naturalHeight, W, H, "cover");
+      ctx.save();
+      ctx.translate(W * 0.5 + m.tx * W, H * 0.5 + m.ty * H);
+      ctx.rotate(m.rotRad);
+      ctx.scale(m.scale, m.scale);
+      ctx.drawImage(img, rect.x - W * 0.5, rect.y - H * 0.5, rect.w, rect.h);
+      ctx.restore();
+    }
+    ctx.restore();
+    return;
+  }
+
+  const cam = computeCinemaCameraMotion({
+    motion: slide.motion,
+    amount: slide.motionAmount,
+    progress,
+    elapsedSec,
+    slideIndex: slide.index,
+    cinemaLook,
+    depthParallax,
+  });
+
+  if (slide.fit === "cover" && parallaxRenderer?.available) {
+    const glCanvas = parallaxRenderer.renderSlide(img, W, H, {
+      cam,
+      cinemaLook,
+      elapsedSec,
+      whipBlur,
+    });
+    if (glCanvas) {
+      ctx.drawImage(glCanvas, 0, 0, W, H);
+      ctx.restore();
+      return;
+    }
+  }
 
   if (slide.fit === "contain-blur") {
     const bgRect = computeFitRect(img.naturalWidth, img.naturalHeight, W, H, "cover");
@@ -399,9 +1036,9 @@ function drawSingleSlideCanvas(
 
     const fgRect = computeFitRect(img.naturalWidth, img.naturalHeight, W, H, "contain-blur");
     ctx.save();
-    ctx.translate(W * 0.5 + motion.tx * W, H * 0.5 + motion.ty * H);
-    ctx.rotate(motion.rotRad);
-    ctx.scale(motion.scale, motion.scale);
+    ctx.translate(W * 0.5 + cam.tx * W, H * 0.5 + cam.ty * H);
+    ctx.rotate(cam.rotRad);
+    ctx.scale(cam.scale, cam.scale);
     ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
     ctx.shadowBlur = Math.round(Math.min(W, H) * 0.03);
     ctx.shadowOffsetY = Math.round(Math.min(W, H) * 0.012);
@@ -416,11 +1053,27 @@ function drawSingleSlideCanvas(
   } else {
     const rect = computeFitRect(img.naturalWidth, img.naturalHeight, W, H, "cover");
     ctx.save();
-    ctx.translate(W * 0.5 + motion.tx * W, H * 0.5 + motion.ty * H);
-    ctx.rotate(motion.rotRad);
-    ctx.scale(motion.scale, motion.scale);
+    if (cam.focusBlur > 0.001) {
+      ctx.filter = `blur(${(cam.focusBlur * Math.min(W, H) * 0.55).toFixed(1)}px)`;
+    }
+    ctx.translate(W * 0.5 + cam.tx * W, H * 0.5 + cam.ty * H);
+    ctx.rotate(cam.rotRad);
+    ctx.scale(cam.scale, cam.scale);
     ctx.drawImage(img, rect.x - W * 0.5, rect.y - H * 0.5, rect.w, rect.h);
     ctx.restore();
+  }
+
+  // Fallback software vignette & horror fluorescent flicker when WebGL2 is unavailable
+  if (cinemaLook !== "clean") {
+    const vig = ctx.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.28, W * 0.5, H * 0.5, Math.max(W, H) * 0.72);
+    vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+    vig.addColorStop(1, cinemaLook === "horror" ? "rgba(2, 6, 8, 0.58)" : "rgba(4, 6, 10, 0.34)");
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, W, H);
+    if (cinemaLook === "horror" && cam.flicker < 0.96) {
+      ctx.fillStyle = `rgba(3, 6, 7, ${((1 - cam.flicker) * 0.85).toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+    }
   }
 
   ctx.restore();
@@ -436,14 +1089,33 @@ export function drawMotionFrame(params: {
   showBadge: boolean;
   showSubtitles: boolean;
   showProgress: boolean;
+  showHeader?: boolean;
+  showPins?: boolean;
+  header?: { eyebrow: string; title: string } | null;
+  cinemaLook?: CinemaLook;
+  depthParallax?: boolean;
+  parallaxRenderer?: WebGL2ParallaxRenderer | null;
   accentColor?: string;
 }): void {
-  const { ctx, offFrom, offTo, imageMap, timeline, elapsedSec, showBadge, showSubtitles, showProgress } = params;
+  const {
+    ctx,
+    offFrom,
+    offTo,
+    imageMap,
+    timeline,
+    elapsedSec,
+    showBadge,
+    showSubtitles,
+    showProgress,
+    parallaxRenderer,
+  } = params;
+  const cinemaLook: CinemaLook = params.cinemaLook ?? "showcase";
+  const depthParallax = cinemaLook !== "showcase" && params.depthParallax !== false;
   const accent = params.accentColor || "#E87D35";
   const W = ctx.canvas.width;
   const H = ctx.canvas.height;
 
-  ctx.fillStyle = "#0a0c10";
+  ctx.fillStyle = "#0A0C10";
   ctx.fillRect(0, 0, W, H);
 
   const sample = sampleMotionTimeline(timeline, elapsedSec);
@@ -451,7 +1123,18 @@ export function drawMotionFrame(params: {
 
   if (!sample.inTransition || !sample.from) {
     const img = imageMap.get(sample.to.slide.frameId) ?? null;
-    drawSingleSlideCanvas(ctx, sample.to.slide, sample.to.progress, img, W, H);
+    drawSingleSlideCanvas(
+      ctx,
+      sample.to.slide,
+      sample.to.progress,
+      img,
+      W,
+      H,
+      elapsedSec,
+      cinemaLook,
+      depthParallax,
+      parallaxRenderer,
+    );
   } else {
     if (offFrom.width !== W || offFrom.height !== H) {
       offFrom.width = W;
@@ -464,12 +1147,83 @@ export function drawMotionFrame(params: {
     const fromCtx = offFrom.getContext("2d");
     const toCtx = offTo.getContext("2d");
     if (fromCtx && toCtx) {
-      drawSingleSlideCanvas(fromCtx, sample.from.slide, sample.from.progress, imageMap.get(sample.from.slide.frameId) ?? null, W, H);
-      drawSingleSlideCanvas(toCtx, sample.to.slide, sample.to.progress, imageMap.get(sample.to.slide.frameId) ?? null, W, H);
       const u = sample.transT;
+      const whipAmt = sample.transType === "whip-pan" ? Math.sin(u * Math.PI) * 0.042 : 0;
+      drawSingleSlideCanvas(
+        fromCtx,
+        sample.from.slide,
+        sample.from.progress,
+        imageMap.get(sample.from.slide.frameId) ?? null,
+        W,
+        H,
+        elapsedSec,
+        cinemaLook,
+        depthParallax,
+        parallaxRenderer,
+        whipAmt,
+      );
+      drawSingleSlideCanvas(
+        toCtx,
+        sample.to.slide,
+        sample.to.progress,
+        imageMap.get(sample.to.slide.frameId) ?? null,
+        W,
+        H,
+        elapsedSec,
+        cinemaLook,
+        depthParallax,
+        parallaxRenderer,
+        whipAmt,
+      );
       ctx.save();
       ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = "#0A0C10";
+      ctx.fillRect(0, 0, W, H);
       switch (sample.transType) {
+        case "dip-black": {
+          if (u < 0.46) {
+            ctx.globalAlpha = 1 - smoothstep(0.0, 0.46, u);
+            ctx.drawImage(offFrom, 0, 0);
+          } else if (u > 0.54) {
+            ctx.globalAlpha = smoothstep(0.54, 1.0, u);
+            ctx.drawImage(offTo, 0, 0);
+          }
+          break;
+        }
+        case "whip-pan": {
+          const shift = easeInOutCubic(u);
+          const stretch = 1 + Math.sin(u * Math.PI) * 0.07;
+          ctx.save();
+          ctx.translate(W * 0.5 - shift * W, H * 0.5);
+          ctx.scale(stretch, 1);
+          ctx.drawImage(offFrom, -W * 0.5, -H * 0.5);
+          ctx.restore();
+
+          ctx.save();
+          ctx.translate(W * 0.5 + (1 - shift) * W, H * 0.5);
+          ctx.scale(stretch, 1);
+          ctx.drawImage(offTo, -W * 0.5, -H * 0.5);
+          ctx.restore();
+          break;
+        }
+        case "match-dissolve": {
+          const sFrom = 1 + u * 0.045;
+          ctx.save();
+          ctx.globalAlpha = 1 - u;
+          ctx.translate(W * 0.5, H * 0.5);
+          ctx.scale(sFrom, sFrom);
+          ctx.drawImage(offFrom, -W * 0.5, -H * 0.5);
+          ctx.restore();
+
+          const sTo = 1.045 - u * 0.045;
+          ctx.save();
+          ctx.globalAlpha = u;
+          ctx.translate(W * 0.5, H * 0.5);
+          ctx.scale(sTo, sTo);
+          ctx.drawImage(offTo, -W * 0.5, -H * 0.5);
+          ctx.restore();
+          break;
+        }
         case "slide-left":
           ctx.drawImage(offFrom, -u * W, 0);
           ctx.drawImage(offTo, (1 - u) * W, 0);
@@ -522,100 +1276,185 @@ export function drawMotionFrame(params: {
 
   const scale = Math.min(W, H) / 1080;
   const slide = sample.primary;
+  const useEditorial = params.showHeader ?? cinemaLook === "showcase";
+  const showPins = params.showPins ?? cinemaLook === "showcase";
+  const header = params.header;
 
-  if (showBadge || showProgress) {
-    const topH = Math.round(150 * scale);
+  // Editorial top header & centered progress line (exact img2vid-engine demo_generated.mp4 overlay)
+  if (useEditorial && (header?.title || header?.eyebrow || slide.tag || showProgress)) {
+    const topH = Math.round(280 * scale);
     const topGrad = ctx.createLinearGradient(0, 0, 0, topH);
-    topGrad.addColorStop(0, "rgba(7, 9, 13, 0.84)");
+    topGrad.addColorStop(0, "rgba(7, 9, 13, 0.92)");
+    topGrad.addColorStop(0.7, "rgba(7, 9, 13, 0.48)");
     topGrad.addColorStop(1, "rgba(7, 9, 13, 0)");
     ctx.fillStyle = topGrad;
     ctx.fillRect(0, 0, W, topH);
-  }
 
-  if (showProgress && timeline.totalDuration > 0) {
-    const padX = Math.round(36 * scale);
-    const barY = Math.round(22 * scale);
-    const barW = W - padX * 2;
-    const barH = Math.max(3, Math.round(4 * scale));
-    ctx.fillStyle = "rgba(255, 255, 255, 0.18)";
-    ctx.beginPath();
-    ctx.roundRect(padX, barY, barW, barH, barH / 2);
-    ctx.fill();
-    ctx.fillStyle = accent;
-    ctx.beginPath();
-    ctx.roundRect(padX, barY, barW * clamp(elapsedSec / timeline.totalDuration, 0, 1), barH, barH / 2);
-    ctx.fill();
-  }
-
-  if (showBadge) {
     ctx.save();
-    const fontSize = Math.max(13, Math.round(20 * scale));
-    ctx.font = `700 ${fontSize}px "Bahnschrift", "Segoe UI", system-ui, sans-serif`;
-    const text = slide.tag;
-    const padX = Math.round(16 * scale);
-    const bw = Math.min(W - Math.round(72 * scale), ctx.measureText(text).width + padX * 2);
-    const bh = Math.round(40 * scale);
-    const bx = Math.round(36 * scale);
-    const by = Math.round(40 * scale);
-    ctx.fillStyle = "rgba(11, 14, 20, 0.78)";
-    ctx.beginPath();
-    ctx.roundRect(bx, by, bw, bh, Math.round(8 * scale));
-    ctx.fill();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
-    ctx.lineWidth = Math.max(1, 1.2 * scale);
-    ctx.stroke();
-    ctx.fillStyle = "#F4F6F9";
-    ctx.textAlign = "left";
+    ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(text, bx + padX, by + bh * 0.52, bw - padX * 2);
+    let headerY = Math.round(74 * scale);
+
+    if (header?.eyebrow) {
+      ctx.font = `600 ${Math.round(19 * scale)}px "Bahnschrift", "Segoe UI", sans-serif`;
+      ctx.fillStyle = accent;
+      ctx.fillText(header.eyebrow, W * 0.5, headerY, W * 0.88);
+      headerY += Math.round(44 * scale);
+    }
+    if (header?.title) {
+      ctx.font = `700 ${Math.round(44 * scale)}px "Bahnschrift", "Segoe UI", sans-serif`;
+      ctx.fillStyle = "#F4F6F9";
+      ctx.fillText(header.title, W * 0.5, headerY, W * 0.88);
+      headerY += Math.round(46 * scale);
+    }
+    if (slide.tag) {
+      ctx.font = `600 ${Math.round(18 * scale)}px "Consolas", monospace`;
+      ctx.fillStyle = "#B8C2D0";
+      ctx.fillText(slide.tag, W * 0.5, headerY, W * 0.88);
+      headerY += Math.round(24 * scale);
+    }
+    if (showProgress && timeline.totalDuration > 0) {
+      const barW = Math.round(Math.min(W * 0.42, 440 * scale));
+      const barX = (W - barW) * 0.5;
+      const barH = Math.max(3, Math.round(3 * scale));
+      ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.beginPath();
+      ctx.roundRect(barX, headerY, barW, barH, 2);
+      ctx.fill();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.roundRect(barX, headerY, barW * clamp(elapsedSec / timeline.totalDuration, 0, 1), barH, 2);
+      ctx.fill();
+    }
     ctx.restore();
+  } else {
+    if (showBadge || showProgress) {
+      const topH = Math.round(150 * scale);
+      const topGrad = ctx.createLinearGradient(0, 0, 0, topH);
+      topGrad.addColorStop(0, "rgba(7, 9, 13, 0.84)");
+      topGrad.addColorStop(1, "rgba(7, 9, 13, 0)");
+      ctx.fillStyle = topGrad;
+      ctx.fillRect(0, 0, W, topH);
+    }
+    if (showProgress && timeline.totalDuration > 0) {
+      const padX = Math.round(36 * scale);
+      const barY = Math.round(22 * scale);
+      const barW = W - padX * 2;
+      const barH = Math.max(3, Math.round(4 * scale));
+      ctx.fillStyle = "rgba(255, 255, 255, 0.18)";
+      ctx.beginPath();
+      ctx.roundRect(padX, barY, barW, barH, barH / 2);
+      ctx.fill();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.roundRect(padX, barY, barW * clamp(elapsedSec / timeline.totalDuration, 0, 1), barH, barH / 2);
+      ctx.fill();
+    }
+    if (showBadge) {
+      ctx.save();
+      const fontSize = Math.max(13, Math.round(20 * scale));
+      ctx.font = `700 ${fontSize}px "Bahnschrift", "Segoe UI", system-ui, sans-serif`;
+      const text = slide.tag;
+      const padX = Math.round(16 * scale);
+      const bw = Math.min(W - Math.round(72 * scale), ctx.measureText(text).width + padX * 2);
+      const bh = Math.round(40 * scale);
+      const bx = Math.round(36 * scale);
+      const by = Math.round(40 * scale);
+      ctx.fillStyle = "rgba(11, 14, 20, 0.78)";
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, Math.round(8 * scale));
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+      ctx.lineWidth = Math.max(1, 1.2 * scale);
+      ctx.stroke();
+      ctx.fillStyle = "#F4F6F9";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, bx + padX, by + bh * 0.52, bw - padX * 2);
+      ctx.restore();
+    }
   }
 
-  if (showSubtitles && slide.caption) {
+  // Anchored callout pins (exact img2vid-engine demo_generated.mp4 style)
+  if (showPins && slide.pins.length > 0) {
+    const pinIn = smoothstep(0.14, 0.28, sample.primaryProgress);
+    const pinOut = 1 - smoothstep(0.82, 0.94, sample.primaryProgress);
+    const pinAlpha = clamp(pinIn * pinOut, 0, 1);
+    for (const pin of slide.pins) {
+      drawCalloutPin(ctx, pin, W, H, accent, "#F4F6F9", "#B8C2D0", pinAlpha);
+    }
+  }
+
+  if (showSubtitles && (slide.caption || slide.subCaption)) {
     const capAlpha = clamp(
       smoothstep(0.05, 0.16, sample.primaryProgress) * (1 - smoothstep(0.88, 0.98, sample.primaryProgress)),
       0,
       1,
     );
     if (capAlpha > 0.02) {
-      const botH = Math.round(300 * scale);
+      const botH = Math.round(360 * scale);
       const botGrad = ctx.createLinearGradient(0, H - botH, 0, H);
       botGrad.addColorStop(0, "rgba(7, 9, 13, 0)");
-      botGrad.addColorStop(0.45, "rgba(7, 9, 13, 0.72)");
+      botGrad.addColorStop(0.32, "rgba(7, 9, 13, 0.72)");
       botGrad.addColorStop(1, "rgba(7, 9, 13, 0.94)");
       ctx.fillStyle = botGrad;
       ctx.fillRect(0, H - botH, W, botH);
 
       ctx.save();
       ctx.globalAlpha = capAlpha;
-      const fontSize = Math.max(16, Math.round(34 * scale));
+      const fontSize = Math.max(16, Math.round(31 * scale));
       ctx.font = `600 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
       const maxWidth = W * 0.84;
-      const words = slide.caption.split(/\s+/);
-      const wrapped: string[] = [];
-      let line = "";
-      for (const word of words) {
-        const test = line ? `${line} ${word}` : word;
-        if (ctx.measureText(test).width > maxWidth && line) {
-          wrapped.push(line);
-          line = word;
-        } else {
-          line = test;
-        }
-      }
-      if (line) wrapped.push(line);
 
-      const lineH = Math.round(fontSize * 1.36);
-      const totalH = wrapped.length * lineH;
-      const startY = H - Math.round(68 * scale) - totalH + lineH * 0.5;
+      const wrapText = (txt: string, maxLines: number): string[] => {
+        if (!txt) return [];
+        const words = txt.split(/\s+/);
+        const out: string[] = [];
+        let cur = "";
+        for (const wd of words) {
+          const cand = cur ? `${cur} ${wd}` : wd;
+          if (ctx.measureText(cand).width > maxWidth && cur) {
+            out.push(cur);
+            cur = wd;
+            if (out.length >= maxLines - 1) break;
+          } else {
+            cur = cand;
+          }
+        }
+        if (cur && out.length < maxLines) out.push(cur);
+        return out;
+      };
+
+      const capLines = wrapText(slide.caption, 2);
+      const subFontSize = Math.max(13, Math.round(21 * scale));
+      ctx.font = `500 ${subFontSize}px "Segoe UI", system-ui, sans-serif`;
+      const subLines = useEditorial && slide.subCaption ? wrapText(slide.subCaption, 1) : [];
+
+      const lineH = Math.round(fontSize * 1.32);
+      const subLineH = Math.round(subFontSize * 1.32);
+      const totalH = capLines.length * lineH + (subLines.length > 0 ? Math.round(10 * scale) + subLines.length * subLineH : 0);
+      let y = H - Math.round(82 * scale) - totalH + lineH * 0.5;
+
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
+      ctx.shadowColor = "rgba(0, 0, 0, 0.82)";
       ctx.shadowBlur = Math.round(10 * scale);
+      ctx.font = `600 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
       ctx.fillStyle = "#F4F6F9";
-      wrapped.forEach((ln, li) => {
-        ctx.fillText(ln, W * 0.5, startY + li * lineH);
-      });
+      for (const ln of capLines) {
+        ctx.fillText(ln, W * 0.5, y);
+        y += lineH;
+      }
+
+      if (subLines.length > 0) {
+        y += Math.round(6 * scale);
+        ctx.font = `500 ${subFontSize}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillStyle = "#B8C2D0";
+        for (const ln of subLines) {
+          ctx.fillText(ln, W * 0.5, y);
+          y += subLineH;
+        }
+      }
       ctx.restore();
     }
   }
@@ -634,9 +1473,17 @@ export interface LocalCdpSpecPayload {
     showBadge: boolean;
     showSubtitles: boolean;
     showProgress: boolean;
+    showHeader: boolean;
+    showPins: boolean;
+    showTitleCard: boolean;
+    header: { eyebrow: string; title: string } | null;
+    cinemaLook: CinemaLook;
+    depthParallax: boolean;
+    atmosphere: AnimaticAtmosphere;
   };
   audio: {
     mode: "synth" | "file" | "none";
+    scorePreset: AnimaticScorePreset;
     file: string | null;
     volume: number;
     fadeInSec: number;
@@ -645,13 +1492,15 @@ export interface LocalCdpSpecPayload {
   slides: Array<{
     image: string;
     duration: number;
-    fit: MotionFitMode;
+    fit: ResolvedFitMode;
     motion: ResolvedMotion;
     motionAmount: number;
     transition: ResolvedTransition;
     transitionSec: number;
     tag: string;
     caption: string;
+    subCaption: string;
+    pins: MotionCalloutPin[];
   }>;
 }
 
@@ -669,6 +1518,13 @@ export function buildLocalCdpStoryboardSpec(
         : opts.audioMode === "bgm"
           ? "synth"
           : "synth";
+  const cinemaLook: CinemaLook = opts.cinemaLook ?? "showcase";
+  const scorePreset: AnimaticScorePreset =
+    opts.scorePreset ?? (cinemaLook === "showcase" ? "studio_showcase" : cinemaLook === "horror" ? "horror_drone" : "cinematic_pad");
+  const showHeader = opts.showHeader ?? cinemaLook === "showcase";
+  const showPins = opts.showPins ?? cinemaLook === "showcase";
+  const eyebrow = (opts.headerEyebrow || "NMCGEN STUDIO · MOTION STORYBOARD").trim();
+  const title = (opts.headerTitle || project.name || "nmcGen").trim();
 
   return {
     projectName: project.name || "nmcgen",
@@ -683,13 +1539,21 @@ export function buildLocalCdpStoryboardSpec(
       showBadge: opts.showBadge,
       showSubtitles: opts.showSubtitles,
       showProgress: opts.showProgress,
+      showHeader,
+      showPins,
+      showTitleCard: opts.showTitleCard ?? cinemaLook !== "showcase",
+      header: showHeader ? { eyebrow, title } : null,
+      cinemaLook,
+      depthParallax: cinemaLook !== "showcase" && opts.depthParallax !== false,
+      atmosphere: opts.atmosphere ?? "none",
     },
     audio: {
       mode: audioMode,
+      scorePreset,
       file: audioFileRel,
       volume: clamp(opts.audioVolume ?? 0.85, 0.05, 1.2),
-      fadeInSec: 0.4,
-      fadeOutSec: 0.8,
+      fadeInSec: 0.35,
+      fadeOutSec: 0.7,
     },
     slides: timeline.slides.map((s) => ({
       image: s.fileName,
@@ -701,6 +1565,8 @@ export function buildLocalCdpStoryboardSpec(
       transitionSec: s.transitionSec,
       tag: s.tag,
       caption: s.caption,
+      subCaption: s.subCaption,
+      pins: showPins ? s.pins : [],
     })),
   };
 }

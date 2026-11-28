@@ -42,11 +42,14 @@ import {
   buildLocalCdpStoryboardSpec,
   buildLocalMotionRenderPackZip,
   buildMotionTimeline,
+  CINEMA_LOOK_OPTIONS,
   drawMotionFrame,
   MOTION_PRESET_OPTIONS,
   pickBrowserVideoMime,
   sampleMotionTimeline,
   TRANSITION_PRESET_OPTIONS,
+  WebGL2ParallaxRenderer,
+  type CinemaLook,
   type MotionFitMode,
   type MotionPreset,
   type TransitionPreset,
@@ -238,7 +241,7 @@ export default function AnimateStep({
   const [secPerPanel, setSecPerPanel] = useState(3.5);
   const [motionPreset, setMotionPreset] = useState<MotionPreset>("auto");
   const [transitionPreset, setTransitionPreset] = useState<TransitionPreset>("auto");
-  const [fitMode, setFitMode] = useState<MotionFitMode>("cover");
+  const [fitMode, setFitMode] = useState<MotionFitMode>("auto");
   const [animElapsedSec, setAnimElapsedSec] = useState(0);
   const [animProgress, setAnimProgress] = useState(0);
   const [localMp4Busy, setLocalMp4Busy] = useState(false);
@@ -246,35 +249,39 @@ export default function AnimateStep({
   const [localMp4Blob, setLocalMp4Blob] = useState<Blob | null>(null);
   const [localMp4Meta, setLocalMp4Meta] = useState("");
   const [localPackBusy, setLocalPackBusy] = useState(false);
-  const [animAtmosphere, setAnimAtmosphere] = useState<AnimaticAtmosphere>(() => {
-    const text = `${project.name} ${sb.scriptText || ""}`.toLowerCase();
-    if (/\b(hujan|gerimis|badai|rain|drizzle)\b/.test(text)) return "rain";
-    if (/\b(salju|snow|winter)\b/.test(text)) return "snow";
-    if (/\b(kabut|subuh|embun|mist|fog)\b/.test(text)) return "mist";
-    if (/\b(senja|pagi|matahari|fajar|sore|golden|sunset|sunrise)\b/.test(text)) return "golden";
-    return "none";
-  });
-  const [animScore, setAnimScore] = useState<AnimaticScorePreset>(() => {
-    const text = `${project.name} ${sb.scriptText || ""}`.toLowerCase();
-    if (/\b(hujan|gerimis|badai|rain|drizzle)\b/.test(text)) return "rain_piano";
-    if (/\b(pagi|subuh|fajar|senja|kopi|morning|sunrise)\b/.test(text)) return "morning_warm";
-    return "cinematic_pad";
-  });
-  const [showTitleCard, setShowTitleCard] = useState(true);
+  const [cinemaLook, setCinemaLook] = useState<CinemaLook>("showcase");
+  const [animAtmosphere, setAnimAtmosphere] = useState<AnimaticAtmosphere>("none");
+  const [depthParallax, setDepthParallax] = useState(false);
+  const [animScore, setAnimScore] = useState<AnimaticScorePreset>("studio_showcase");
+  const [showHeader, setShowHeader] = useState(true);
+  const [showPins, setShowPins] = useState(true);
+  const [showTitleCard, setShowTitleCard] = useState(false);
   const [showPanelBadge, setShowPanelBadge] = useState(false);
+  const [showProgressBar, setShowProgressBar] = useState(true);
   const [speakDialogue, setSpeakDialogue] = useState(false);
   const [bgmUrl, setBgmUrl] = useState("");
   const [bgmName, setBgmName] = useState("");
   const [bgmVolume, setBgmVolume] = useState(0.55);
   const animRafRef = useRef<number | null>(null);
   const animImageMapRef = useRef<Map<string, HTMLImageElement | null>>(new Map());
+  const parallaxRef = useRef<WebGL2ParallaxRenderer | null>(null);
 
   const animAtmosphereRef = useRef<AnimaticAtmosphere>(animAtmosphere);
   animAtmosphereRef.current = animAtmosphere;
+  const cinemaLookRef = useRef<CinemaLook>(cinemaLook);
+  cinemaLookRef.current = cinemaLook;
+  const depthParallaxRef = useRef<boolean>(depthParallax);
+  depthParallaxRef.current = depthParallax;
+  const showHeaderRef = useRef<boolean>(showHeader);
+  showHeaderRef.current = showHeader;
+  const showPinsRef = useRef<boolean>(showPins);
+  showPinsRef.current = showPins;
   const showTitleCardRef = useRef<boolean>(showTitleCard);
   showTitleCardRef.current = showTitleCard;
   const showPanelBadgeRef = useRef<boolean>(showPanelBadge);
   showPanelBadgeRef.current = showPanelBadge;
+  const showProgressBarRef = useRef<boolean>(showProgressBar);
+  showProgressBarRef.current = showProgressBar;
   const speakDialogueRef = useRef<boolean>(speakDialogue);
   speakDialogueRef.current = speakDialogue;
 
@@ -345,6 +352,10 @@ export default function AnimateStep({
       if (animAudioCtxRef.current) {
         void animAudioCtxRef.current.close().catch(() => {});
         animAudioCtxRef.current = null;
+      }
+      if (parallaxRef.current) {
+        parallaxRef.current.dispose();
+        parallaxRef.current = null;
       }
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         try {
@@ -1398,19 +1409,46 @@ export default function AnimateStep({
     () => ({
       segmentId: motionSegmentId === "all" ? null : motionSegmentId,
       secPerPanel,
-      transitionSec: Math.min(0.55, secPerPanel * 0.22),
+      transitionSec: Math.min(0.55, secPerPanel * 0.24),
       motionPreset,
       motionAmount: 0.11,
       transitionPreset,
       fitMode,
       showBadge: showPanelBadge,
       showSubtitles: true,
-      showProgress: true,
+      showProgress: showProgressBar,
+      showHeader,
+      showPins,
+      showTitleCard,
+      headerEyebrow: "NMCGEN STUDIO · MOTION STORYBOARD",
+      headerTitle: project.name || "nmcGen",
+      cinemaLook,
+      depthParallax,
+      atmosphere: animAtmosphere,
+      scorePreset: animScore,
       fps: 30,
       audioMode: bgmName ? ("bgm" as const) : animScore === "none" ? ("none" as const) : ("synth" as const),
       audioVolume: bgmVolume,
     }),
-    [motionSegmentId, secPerPanel, motionPreset, transitionPreset, fitMode, showPanelBadge, bgmName, animScore, bgmVolume],
+    [
+      motionSegmentId,
+      secPerPanel,
+      motionPreset,
+      transitionPreset,
+      fitMode,
+      showPanelBadge,
+      showProgressBar,
+      showHeader,
+      showPins,
+      showTitleCard,
+      project.name,
+      cinemaLook,
+      depthParallax,
+      animAtmosphere,
+      animScore,
+      bgmName,
+      bgmVolume,
+    ],
   );
 
   const motionTimeline = useMemo(
@@ -1428,6 +1466,13 @@ export default function AnimateStep({
     if (!offFromRef.current) offFromRef.current = document.createElement("canvas");
     if (!offToRef.current) offToRef.current = document.createElement("canvas");
     return { offFrom: offFromRef.current, offTo: offToRef.current };
+  };
+
+  const ensureParallaxRenderer = () => {
+    if (!parallaxRef.current && typeof document !== "undefined") {
+      parallaxRef.current = new WebGL2ParallaxRenderer();
+    }
+    return parallaxRef.current;
   };
 
   const handleUploadBgm = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1493,7 +1538,15 @@ export default function AnimateStep({
       elapsedSec,
       showBadge: showPanelBadgeRef.current,
       showSubtitles: true,
-      showProgress: true,
+      showProgress: showProgressBarRef.current,
+      showHeader: showHeaderRef.current,
+      showPins: showPinsRef.current,
+      header: showHeaderRef.current
+        ? { eyebrow: "NMCGEN STUDIO · MOTION STORYBOARD", title: project.name || "nmcGen" }
+        : null,
+      cinemaLook: cinemaLookRef.current,
+      depthParallax: depthParallaxRef.current,
+      parallaxRenderer: cinemaLookRef.current === "showcase" ? null : ensureParallaxRenderer(),
     });
 
     const totalDur = motionTimeline.totalDuration;
@@ -1551,15 +1604,17 @@ export default function AnimateStep({
       }
     }
 
-    // Smooth film fade-in / fade-out
-    const fadeInDur = Math.min(0.6, totalDur * 0.14);
-    const fadeOutDur = Math.min(0.85, totalDur * 0.18);
-    let blackAlpha = 0;
-    if (t < fadeInDur) blackAlpha = 1 - t / fadeInDur;
-    else if (totalDur - t < fadeOutDur) blackAlpha = 1 - (totalDur - t) / fadeOutDur;
-    if (blackAlpha > 0.005) {
-      ctx.fillStyle = `rgba(4, 6, 10, ${Math.max(0, Math.min(1, blackAlpha)).toFixed(3)})`;
-      ctx.fillRect(0, 0, w, h);
+    // Smooth film fade-in / fade-out (skipped in crisp Showcase mode to match demo_generated.mp4)
+    if (cinemaLookRef.current !== "showcase") {
+      const fadeInDur = Math.min(0.6, totalDur * 0.14);
+      const fadeOutDur = Math.min(0.85, totalDur * 0.18);
+      let blackAlpha = 0;
+      if (t < fadeInDur) blackAlpha = 1 - t / fadeInDur;
+      else if (totalDur - t < fadeOutDur) blackAlpha = 1 - (totalDur - t) / fadeOutDur;
+      if (blackAlpha > 0.005) {
+        ctx.fillStyle = `rgba(4, 6, 10, ${Math.max(0, Math.min(1, blackAlpha)).toFixed(3)})`;
+        ctx.fillRect(0, 0, w, h);
+      }
     }
   };
 
@@ -1574,14 +1629,14 @@ export default function AnimateStep({
       const previewSec =
         animElapsedSec > 0
           ? Math.min(animElapsedSec, Math.max(0, motionTimeline.totalDuration - 0.01))
-          : Math.min(motionTimeline.totalDuration * 0.35, showTitleCard ? 1.45 : 1.0);
+          : Math.min(motionTimeline.totalDuration * 0.35, 1.15);
       drawAnimaticFrame(ctx, canvasRef.current.width, canvasRef.current.height, previewSec, imgMap);
     });
     return () => {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engineTab, motionTimeline, sb.aspectRatio, animAtmosphere, showTitleCard, showPanelBadge]);
+  }, [engineTab, motionTimeline, sb.aspectRatio, animAtmosphere, cinemaLook, depthParallax, showHeader, showPins, showTitleCard, showPanelBadge, showProgressBar]);
 
   const stopAnimatic = () => {
     if (animRafRef.current) {
@@ -2941,8 +2996,8 @@ export default function AnimateStep({
                     {motionTimeline.totalDuration.toFixed(1)} dtk · {canvasW}×{canvasH})
                   </h3>
                   <p className="fieldHint">
-                    Render langsung dari panel gambar storyboard dengan gerak kamera Ken Burns, transisi halus, efek
-                    atmosfer, musik bawaan, dan ekspor 1080p tanpa Veo atau Google Flow.
+                    Render langsung dari panel gambar storyboard bergaya Showcase Motion (header editorial, pin callout,
+                    transisi slide/wipe/zoom, kartu blur, audio studio) atau mode Sinematik 2.5D tanpa Veo/Flow.
                   </p>
                 </div>
 
@@ -3036,6 +3091,41 @@ export default function AnimateStep({
                 </label>
 
                 <label className="inlineControl">
+                  <span className="fieldLabel">Gaya Video:</span>
+                  <select
+                    className="select inputSm"
+                    value={cinemaLook}
+                    disabled={animPlaying || animRecording || localMp4Busy}
+                    onChange={(e) => {
+                      const next = e.target.value as CinemaLook;
+                      setCinemaLook(next);
+                      if (next === "showcase") {
+                        setShowHeader(true);
+                        setShowPins(true);
+                        setShowProgressBar(true);
+                        setShowTitleCard(false);
+                        setDepthParallax(false);
+                        setAnimAtmosphere("none");
+                        setAnimScore("studio_showcase");
+                      } else {
+                        setShowHeader(false);
+                        setShowPins(false);
+                        setShowProgressBar(false);
+                        setShowTitleCard(true);
+                        setDepthParallax(true);
+                        if (next === "horror") setAnimScore("horror_drone");
+                      }
+                    }}
+                  >
+                    {CINEMA_LOOK_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="inlineControl">
                   <span className="fieldLabel">Bingkai:</span>
                   <select
                     className="select inputSm"
@@ -3043,6 +3133,7 @@ export default function AnimateStep({
                     disabled={animPlaying || animRecording || localMp4Busy}
                     onChange={(e) => setFitMode(e.target.value as MotionFitMode)}
                   >
+                    <option value="auto">Otomatis (Cover + Kartu Blur)</option>
                     <option value="cover">Penuh (Cover)</option>
                     <option value="contain-blur">Utuh + Blur Latar</option>
                   </select>
@@ -3233,6 +3324,36 @@ export default function AnimateStep({
                         <label className="inlineControl" style={{ cursor: "pointer" }}>
                           <input
                             type="checkbox"
+                            checked={showHeader}
+                            disabled={animRecording || localMp4Busy}
+                            onChange={(e) => setShowHeader(e.target.checked)}
+                          />
+                          <span>Header Editorial Atas</span>
+                        </label>
+
+                        <label className="inlineControl" style={{ cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
+                            checked={showPins}
+                            disabled={animRecording || localMp4Busy}
+                            onChange={(e) => setShowPins(e.target.checked)}
+                          />
+                          <span>Pin Callout Otomatis</span>
+                        </label>
+
+                        <label className="inlineControl" style={{ cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
+                            checked={depthParallax}
+                            disabled={animRecording || localMp4Busy || cinemaLook === "showcase"}
+                            onChange={(e) => setDepthParallax(e.target.checked)}
+                          />
+                          <span>2.5D Depth Parallax</span>
+                        </label>
+
+                        <label className="inlineControl" style={{ cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
                             checked={showTitleCard}
                             disabled={animRecording || localMp4Busy}
                             onChange={(e) => setShowTitleCard(e.target.checked)}
@@ -3243,11 +3364,11 @@ export default function AnimateStep({
                         <label className="inlineControl" style={{ cursor: "pointer" }}>
                           <input
                             type="checkbox"
-                            checked={showPanelBadge}
+                            checked={showProgressBar}
                             disabled={animRecording || localMp4Busy}
-                            onChange={(e) => setShowPanelBadge(e.target.checked)}
+                            onChange={(e) => setShowProgressBar(e.target.checked)}
                           />
-                          <span>Label Nomor Panel</span>
+                          <span>Bar Progres</span>
                         </label>
 
                         <label
