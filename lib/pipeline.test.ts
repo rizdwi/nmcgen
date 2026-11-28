@@ -25,19 +25,16 @@ import { buildZip } from "./zip.ts";
 import {
   buildCandidateChain,
   classifyAndRankModels,
-  CLOUDFLARE_FREE_IMAGE_MODELS,
   CLOUDFLARE_FREE_TEXT_MODELS,
-  cloudflareImageDims,
   detectBase64ImageMime,
   detectProviderKindFromKey,
   extractWorkersAiText,
-  isCloudflareFluxSchnellModel,
-  isCloudflareMultipartImageModel,
   isImagenModel,
   openAiImageSizeForModel,
   parseCloudflareRestCredentials,
   shouldSwitchModel,
 } from "./modelRouter.ts";
+import { DEFAULT_EXTENSION_IMAGE_ID, defaultProfiles } from "./presets.ts";
 import { mergeProjects, projectToSupabaseRow, packProjectForCloud, unpackProjectFromCloud } from "./supabaseSync.ts";
 import {
   assetAspectFor,
@@ -354,7 +351,7 @@ assert.equal(
 assert.equal(shouldSwitchModel(429, "RESOURCE_EXHAUSTED"), true);
 assert.equal(shouldSwitchModel(401, "API_KEY_INVALID"), false);
 
-// 11. Cloudflare Workers AI model routing, schema helpers, and response extraction
+// 11. Cloudflare Workers AI text-only routing + GeminiWebExtension image profile
 const cfDiscovered = classifyAndRankModels("CloudflareAI", [
   { id: "@cf/meta/llama-guard-3-8b" },
   { id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
@@ -362,24 +359,16 @@ const cfDiscovered = classifyAndRankModels("CloudflareAI", [
   { id: "@cf/aisingapore/gemma-sea-lion-v4-27b-it" },
   { id: "@cf/black-forest-labs/flux-1-schnell" },
   { id: "@cf/black-forest-labs/flux-2-klein-4b" },
-  { id: "@cf/black-forest-labs/flux-2-klein-9b" },
   { id: "@cf/leonardo/phoenix-1.0" },
 ]);
 assert.equal(cfDiscovered.textModels[0], CLOUDFLARE_FREE_TEXT_MODELS[0]);
 assert.equal(cfDiscovered.textModels.includes("@cf/meta/llama-guard-3-8b"), false);
-assert.deepEqual(cfDiscovered.imageModels, [
-  "@cf/black-forest-labs/flux-2-klein-4b",
-  "@cf/black-forest-labs/flux-2-klein-9b",
-  "@cf/black-forest-labs/flux-1-schnell",
-  "@cf/leonardo/phoenix-1.0",
-]);
-assert.equal(isCloudflareMultipartImageModel("@cf/black-forest-labs/flux-2-klein-4b"), true);
-assert.equal(isCloudflareMultipartImageModel("@cf/black-forest-labs/flux-1-schnell"), false);
-assert.equal(isCloudflareFluxSchnellModel("@cf/black-forest-labs/flux-1-schnell"), true);
-assert.deepEqual(cloudflareImageDims("16:9"), { width: 1024, height: 576 });
-assert.deepEqual(cloudflareImageDims("9:16"), { width: 576, height: 1024 });
-assert.deepEqual(cloudflareImageDims("3:4"), { width: 640, height: 832 });
-assert.deepEqual(cloudflareImageDims("1:1"), { width: 768, height: 768 });
+assert.deepEqual(cfDiscovered.imageModels, [], "Cloudflare Workers AI image models must be disabled");
+
+const extDiscovered = classifyAndRankModels("GeminiWebExtension", []);
+assert.deepEqual(extDiscovered.imageModels, ["gemini-web"]);
+assert.ok(defaultProfiles().some((p) => p.id === DEFAULT_EXTENSION_IMAGE_ID && p.kind === "GeminiWebExtension"));
+
 assert.equal(detectBase64ImageMime("/9j/4AAQSkZJRg"), "image/jpeg");
 assert.equal(detectBase64ImageMime("iVBORw0KGgoAAA"), "image/png");
 assert.equal(extractWorkersAiText({ response: "Halo dunia" }), "Halo dunia");
@@ -545,6 +534,23 @@ assert.ok(composedF2.prompt.includes("image 0 shows character Dimas"), "Must use
 assert.ok(composedF2.prompt.includes("image 1 shows object Amplop Biru"), "Must use 0-based FLUX.2 index image 1");
 assert.ok(composedF2.prompt.includes("image 2 shows the previous shot's lighting"), "Must reference previous frame as image 2");
 assert.equal(/photorealistic/i.test(composedF2.prompt), false, "Must obey Anime visualStyle without hardcoded photorealistic");
+
+// Gemini Web Extension mode: strictly excludes unapproved assets & emits natural references + script excerpt
+const mixedAssets = [
+  accAssets[0],
+  { ...accAssets[1], approved: false },
+  accAssets[2],
+];
+const naturalComposed = composeStoryboardFramePrompt(
+  parsedF2.frame,
+  { visualStyle: VISUAL_STYLE_PRESETS[1].prompt, assets: mixedAssets },
+  parsedF1.frame,
+  { approvedOnly: true, refStyle: "natural" },
+);
+assert.ok(naturalComposed.prompt.includes("Reference image 1 shows character Dimas"));
+assert.ok(naturalComposed.prompt.includes("Script context:"));
+assert.equal(naturalComposed.prompt.includes("image 0"), false);
+assert.equal(naturalComposed.refs.some((r) => r.label === accAssets[1].name), false, "Unapproved assets must be skipped when approvedOnly=true");
 
 const editPrompt = buildQuickEditPrompt({
   mode: "frame",
@@ -991,6 +997,8 @@ assert.ok(panelZipAscii.includes("FLOW_PANELS_PROMPT.md"));
 // 18. Cinema Animatic atmosphere & built-in soundtrack presets
 assert.ok(ANIMATIC_ATMOSPHERES.some((a) => a.value === "rain"));
 assert.ok(ANIMATIC_ATMOSPHERES.some((a) => a.value === "golden"));
+assert.ok(ANIMATIC_SCORES.some((s) => s.value === "studio_showcase"));
+assert.ok(ANIMATIC_SCORES.some((s) => s.value === "horror_drone"));
 assert.ok(ANIMATIC_SCORES.some((s) => s.value === "rain_piano"));
 assert.ok(ANIMATIC_SCORES.some((s) => s.value === "morning_warm"));
 
@@ -1097,9 +1105,44 @@ assert.equal(
 // When previousFrame IS safe to use (MS -> MS same character), prompt explicitly warns against cloning pose/layout
 assert.ok(composedF2.prompt.includes("never copy its layout or pose"));
 
-// 19. Local Motion Engine (Zero Veo/Flow deterministic Canvas2D + Chrome CDP/FFmpeg MP4 pipeline)
+// 20. Local Showcase Motion (demo_generated style) + 2.5D Cinema Motion Engine
 assert.deepEqual(fullHdDimsForAspect("9:16"), { width: 1080, height: 1920 });
 assert.deepEqual(fullHdDimsForAspect("16:9"), { width: 1920, height: 1080 });
+
+const showcaseOpts = {
+  segmentId: null,
+  secPerPanel: 3.0,
+  transitionSec: 0.6,
+  motionPreset: "auto" as const,
+  motionAmount: 0.11,
+  transitionPreset: "auto" as const,
+  fitMode: "auto" as const,
+  showBadge: false,
+  showSubtitles: true,
+  showProgress: true,
+  showHeader: true,
+  showPins: true,
+  cinemaLook: "showcase" as const,
+  scorePreset: "studio_showcase" as const,
+  fps: 30,
+  audioMode: "synth" as const,
+  audioVolume: 0.85,
+};
+
+const showcaseTl = buildMotionTimeline(renderedSegmented, showcaseOpts);
+assert.equal(showcaseTl.slides.length, 3);
+assert.equal(showcaseTl.slides[0].transition, "cut");
+assert.equal(showcaseTl.slides[1].transition, "slide-left");
+assert.equal(showcaseTl.slides[2].transition, "wipe-right");
+assert.equal(showcaseTl.slides[2].fit, "contain-blur");
+assert.equal(showcaseTl.slides[0].pins.length, 1);
+
+const showcaseSpec = buildLocalCdpStoryboardSpec(renderedSegmented, showcaseTl, showcaseOpts, null);
+assert.equal(showcaseSpec.theme.cinemaLook, "showcase");
+assert.equal(showcaseSpec.theme.showHeader, true);
+assert.equal(showcaseSpec.theme.showPins, true);
+assert.equal(showcaseSpec.audio.scorePreset, "studio_showcase");
+assert.ok(showcaseSpec.slides[0].pins.length === 1);
 
 const motionOpts = {
   segmentId: null,
@@ -1109,9 +1152,16 @@ const motionOpts = {
   motionAmount: 0.12,
   transitionPreset: "auto" as const,
   fitMode: "cover" as const,
-  showBadge: true,
+  showBadge: false,
   showSubtitles: true,
-  showProgress: true,
+  showProgress: false,
+  showHeader: false,
+  showPins: false,
+  showTitleCard: true,
+  cinemaLook: "horror" as const,
+  depthParallax: true,
+  atmosphere: "rain" as const,
+  scorePreset: "horror_drone" as const,
   fps: 30,
   audioMode: "synth" as const,
   audioVolume: 0.8,
@@ -1122,8 +1172,11 @@ assert.equal(fullMotionTl.slides.length, 3);
 assert.equal(fullMotionTl.width, 1920);
 assert.equal(fullMotionTl.height, 1080);
 assert.equal(fullMotionTl.slides[0].transition, "cut");
-assert.equal(fullMotionTl.slides[1].transition, "crossfade");
-assert.notEqual(fullMotionTl.slides[2].transition, "crossfade");
+assert.equal(fullMotionTl.slides[1].transition, "match-dissolve");
+assert.ok(
+  fullMotionTl.slides[2].transition === "dip-black" || fullMotionTl.slides[2].transition === "whip-pan",
+  "Segment switches in horror mode must use filmic dip-black or whip-pan",
+);
 assert.ok(Math.abs(fullMotionTl.totalDuration - (3.0 + 3.0 - 0.6 + 3.0 - 0.6)) < 1e-6);
 
 const seg1OnlyTl = buildMotionTimeline(renderedSegmented, { ...motionOpts, segmentId: seg1Target.id });
@@ -1142,6 +1195,12 @@ assert.ok(fitBlur.w <= 1080 && fitBlur.h <= 1920);
 const cdpSpec = buildLocalCdpStoryboardSpec(renderedSegmented, fullMotionTl, motionOpts, null);
 assert.equal(cdpSpec.slides.length, 3);
 assert.equal(cdpSpec.audio.mode, "synth");
+assert.equal(cdpSpec.audio.scorePreset, "horror_drone");
+assert.equal(cdpSpec.theme.cinemaLook, "horror");
+assert.equal(cdpSpec.theme.depthParallax, true);
+assert.equal(cdpSpec.theme.atmosphere, "rain");
+assert.equal(cdpSpec.theme.showProgress, false);
+assert.equal(cdpSpec.theme.showBadge, false);
 
 const localPackZip = buildLocalMotionRenderPackZip({
   project: renderedSegmented,

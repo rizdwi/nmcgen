@@ -12,6 +12,7 @@ export const uid = () =>
     ? crypto.randomUUID()
     : `id_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
+export const DEFAULT_EXTENSION_IMAGE_ID = "default-gemini-web-extension";
 export const DEFAULT_CLOUDFLARE_ID = "default-cloudflare-ai";
 export const DEFAULT_GEMINI_ID = "default-gemini";
 export const DEFAULT_OPENAI_ID = "default-openai";
@@ -94,8 +95,18 @@ export function matchVisualStylePreset(styleText: string): string {
 
 export const defaultProfiles = (): ProviderProfile[] => [
   {
+    id: DEFAULT_EXTENSION_IMAGE_ID,
+    name: "Gemini Web Extension (Chrome)",
+    kind: "GeminiWebExtension",
+    baseUrl: "chrome-extension://gemini-image-bridge",
+    textModel: "",
+    imageModel: "gemini-web",
+    timeoutSecs: 180,
+    autoModel: false,
+  },
+  {
     id: DEFAULT_CLOUDFLARE_ID,
-    name: "Cloudflare Workers AI",
+    name: "Cloudflare Workers AI (Teks)",
     kind: "CloudflareAI",
     baseUrl: "https://api.cloudflare.com/client/v4",
     textModel: "",

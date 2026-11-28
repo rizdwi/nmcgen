@@ -289,7 +289,7 @@ export interface NmcProject {
   storyboard?: StoryboardData;
 }
 
-export type ProviderKind = "CloudflareAI" | "Gemini" | "OpenAI" | "Anthropic" | "OpenAICompatible";
+export type ProviderKind = "GeminiWebExtension" | "CloudflareAI" | "Gemini" | "OpenAI" | "Anthropic" | "OpenAICompatible";
 
 export interface ProviderProfile {
   id: string;

@@ -18,7 +18,6 @@ const EXCLUDED_MODEL_RE =
 
 const GEMINI_IMAGE_RE = /(nano-banana|imagen|-image\b|image-generation|image-preview|image-lite)/i;
 const OPENAI_IMAGE_RE = /(gpt-image|dall-e|flux|sdxl|stable-diffusion|ideogram|recraft|imagen|[-/]image\b|^image-)/i;
-const CLOUDFLARE_IMAGE_RE = /(flux-|leonardo\/|stable-diffusion|dreamshaper|sdxl)/i;
 
 export const CLOUDFLARE_FREE_TEXT_MODELS = [
   "@cf/google/gemma-4-26b-a4b-it",
@@ -30,36 +29,12 @@ export const CLOUDFLARE_FREE_TEXT_MODELS = [
   "@cf/mistralai/mistral-small-3.1-24b-instruct",
 ];
 
-export const CLOUDFLARE_FREE_IMAGE_MODELS = [
-  "@cf/black-forest-labs/flux-2-klein-4b",
-  "@cf/black-forest-labs/flux-2-klein-9b",
-  "@cf/black-forest-labs/flux-2-dev",
-  "@cf/black-forest-labs/flux-1-schnell",
-  "@cf/leonardo/phoenix-1.0",
-  "@cf/leonardo/lucid-origin",
-];
-
 export function normalizeModelId(id: string): string {
   return id.trim().replace(/^models\//i, "");
 }
 
 export function isImagenModel(modelId: string): boolean {
   return /^imagen[-_]/i.test(normalizeModelId(modelId));
-}
-
-export function isCloudflareMultipartImageModel(modelId: string): boolean {
-  return /flux-2-/i.test(normalizeModelId(modelId));
-}
-
-export function isCloudflareFluxSchnellModel(modelId: string): boolean {
-  return /flux-1-schnell/i.test(normalizeModelId(modelId));
-}
-
-export function cloudflareImageDims(aspectRatio: "9:16" | "16:9" | "3:4" | "1:1"): { width: number; height: number } {
-  if (aspectRatio === "9:16") return { width: 576, height: 1024 };
-  if (aspectRatio === "3:4") return { width: 640, height: 832 };
-  if (aspectRatio === "1:1") return { width: 768, height: 768 };
-  return { width: 1024, height: 576 };
 }
 
 export function detectBase64ImageMime(base64: string): string {
@@ -224,22 +199,19 @@ function scoreCloudflareText(id: string): number {
   return 500 + versionTuple(low);
 }
 
-function scoreCloudflareImage(id: string): number {
-  const low = id.toLowerCase();
-  const preferredIdx = CLOUDFLARE_FREE_IMAGE_MODELS.findIndex((m) => m.toLowerCase() === low);
-  if (preferredIdx !== -1) return 1000 - preferredIdx * 20;
-  if (low.includes("flux-2")) return 880;
-  if (low.includes("flux-1")) return 860;
-  if (low.includes("phoenix")) return 820;
-  if (low.includes("lucid-origin")) return 800;
-  if (low.includes("stable-diffusion")) return 740;
-  return 600 + versionTuple(low);
-}
-
 export function classifyAndRankModels(
   kind: ProviderKind,
   rawModels: RawProviderModel[],
 ): DiscoveredModels {
+  if (kind === "GeminiWebExtension") {
+    return {
+      textModels: [],
+      imageModels: ["gemini-web"],
+      totalCount: 1,
+      fetchedAt: Date.now(),
+    };
+  }
+
   const textSet = new Set<string>();
   const imageSet = new Set<string>();
   const seen = new Set<string>();
@@ -271,9 +243,8 @@ export function classifyAndRankModels(
     }
 
     if (kind === "CloudflareAI") {
-      if (CLOUDFLARE_IMAGE_RE.test(id)) {
-        imageSet.add(id);
-      } else if (/^@(?:cf|hf)\//i.test(id)) {
+      // Cloudflare Workers AI is used strictly for text generation; images are handled by GeminiWebExtension.
+      if (/^@(?:cf|hf)\//i.test(id) && !/(flux-|leonardo\/|stable-diffusion|dreamshaper|sdxl)/i.test(id)) {
         textSet.add(id);
       }
       continue;
@@ -308,7 +279,6 @@ export function classifyAndRankModels(
   });
 
   const imageModels = [...imageSet].sort((a, b) => {
-    if (kind === "CloudflareAI") return scoreCloudflareImage(b) - scoreCloudflareImage(a) || a.localeCompare(b);
     if (kind === "Gemini") return scoreGeminiImage(b) - scoreGeminiImage(a) || a.localeCompare(b);
     return scoreOpenAiImage(b) - scoreOpenAiImage(a) || a.localeCompare(b);
   });

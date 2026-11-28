@@ -2,7 +2,7 @@
 import React, { useEffect, useState } from "react";
 import type { NmcSettings, ProviderProfile, RuntimeStatus } from "@/lib/types";
 import { detectProviderKindFromKey } from "@/lib/modelRouter";
-import { DEFAULT_CLOUDFLARE_ID } from "@/lib/presets";
+import { DEFAULT_CLOUDFLARE_ID, DEFAULT_EXTENSION_IMAGE_ID } from "@/lib/presets";
 import { callAi, getKeyHint, setApiKey } from "@/lib/storage";
 import { CloseIcon } from "./Icons";
 
@@ -25,8 +25,11 @@ function profileModelBadge(p: ProviderProfile): string {
   if (!auto && (p.textModel || p.imageModel)) {
     return [p.textModel, p.imageModel].filter(Boolean).join(" / ");
   }
+  if (p.kind === "GeminiWebExtension") {
+    return "ekstensi Chrome, tanpa API key";
+  }
   if (p.kind === "CloudflareAI") {
-    return "binding Worker, tanpa API key";
+    return "teks saja, binding Worker";
   }
   return "otomatis dari API key";
 }
@@ -164,25 +167,30 @@ export default function SettingsModal({
   const textModels = activeProfile.discoveredTextModels ?? [];
   const imageModels = activeProfile.discoveredImageModels ?? [];
   const isAuto = activeProfile.autoModel !== false;
+  const isExtensionImg = activeProfile.kind === "GeminiWebExtension";
   const isCloudflare = activeProfile.kind === "CloudflareAI";
   const cfBindingActive = Boolean(runtime?.workersAiBinding);
   const cfProfile = settings.profiles.find((p) => p.id === DEFAULT_CLOUDFLARE_ID || p.kind === "CloudflareAI");
-  const usingCloudflareForBoth =
+  const extImgProfile = settings.profiles.find(
+    (p) => p.id === DEFAULT_EXTENSION_IMAGE_ID || p.kind === "GeminiWebExtension",
+  );
+  const usingDefaultZeroKey =
     Boolean(cfProfile) &&
+    Boolean(extImgProfile) &&
     settings.textProfileId === cfProfile?.id &&
-    settings.imageProfileId === cfProfile?.id;
+    settings.imageProfileId === extImgProfile?.id;
 
-  const handleActivateCloudflare = async () => {
-    if (!cfProfile) return;
-    setActiveId(cfProfile.id);
+  const handleActivateDefaultZeroKey = async () => {
+    if (!cfProfile || !extImgProfile) return;
+    setActiveId(extImgProfile.id);
     setKeyDraft("");
     setAutoSwitchedHint("");
     onUpdateSettings((prev) => ({
       ...prev,
       textProfileId: cfProfile.id,
-      imageProfileId: cfProfile.id,
+      imageProfileId: extImgProfile.id,
     }));
-    await runDiscover(cfProfile);
+    await runDiscover(extImgProfile);
   };
 
   return (
@@ -195,7 +203,7 @@ export default function SettingsModal({
     >
       <div className="modalDialog" onClick={(e) => e.stopPropagation()}>
         <div className="modalHeader">
-          <h2 id="settings-title">Pengaturan AI (Cloudflare Workers AI)</h2>
+          <h2 id="settings-title">Pengaturan AI &amp; Ekstensi Gambar</h2>
           <button type="button" className="btn btnGhost btnIcon" aria-label="Tutup pengaturan" onClick={onClose}>
             <CloseIcon size={16} />
           </button>
@@ -205,18 +213,20 @@ export default function SettingsModal({
           {/* API Key & Auto Model Discovery */}
           <form className="sectionBox" onSubmit={handleSaveAndDetect}>
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <h3>Koneksi API Key &amp; Deteksi Model Otomatis</h3>
-              <span className="metaTag" data-tone={isAuto ? "ok" : undefined}>
-                {isAuto ? "Fallback Otomatis Aktif" : "Mode Manual"}
+              <h3>Koneksi Provider &amp; Cek Ekstensi</h3>
+              <span className="metaTag" data-tone={isExtensionImg || isAuto ? "ok" : undefined}>
+                {isExtensionImg ? "Tanpa API Key (Browser)" : isAuto ? "Fallback Otomatis Aktif" : "Mode Manual"}
               </span>
             </div>
 
             <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
-              {isCloudflare
-                ? cfBindingActive
-                  ? "Cloudflare Workers AI terhubung langsung melalui binding Worker. Teks dan gambar berjalan tanpa API key, dengan fallback otomatis antar model Workers AI."
-                  : "Cloudflare Workers AI memakai binding Worker saat berjalan di Cloudflare. Untuk mode lokal Node.js, isi ACCOUNT_ID:API_TOKEN di bawah atau jalankan via npm run dev:vinext."
-                : "Masukkan API key lalu klik Simpan & Deteksi. Sistem langsung mengenali seluruh model teks dan gambar yang didukung akun Anda, lalu otomatis berpindah ke model lain bila terkena limit."}
+              {isExtensionImg
+                ? "Gambar aset dan storyboard langsung dijalankan lewat ekstensi Chrome Gemini Web Image Bridge menggunakan tab gemini.google.com yang sudah login, tanpa API key Google."
+                : isCloudflare
+                  ? cfBindingActive
+                    ? "Cloudflare Workers AI terhubung langsung melalui binding Worker untuk generasi teks (naskah, ekstrak aset, & rencana panel). Generate gambar Cloudflare sudah dinonaktifkan."
+                    : "Cloudflare Workers AI dipakai khusus untuk teks saat berjalan di Cloudflare. Untuk mode lokal Node.js, isi ACCOUNT_ID:API_TOKEN di bawah atau jalankan via npm run dev:vinext."
+                  : "Masukkan API key lalu klik Simpan & Deteksi. Sistem langsung mengenali seluruh model teks dan gambar yang didukung akun Anda, lalu otomatis berpindah ke model lain bila terkena limit."}
             </p>
 
             <div className="fieldRow">
@@ -243,7 +253,7 @@ export default function SettingsModal({
                 </select>
               </div>
 
-              {!(isCloudflare && cfBindingActive) ? (
+              {!isExtensionImg && !(isCloudflare && cfBindingActive) ? (
                 <div className="fieldGroup">
                   <label className="fieldLabel" htmlFor="inp-api-key">
                     {isCloudflare
@@ -266,9 +276,13 @@ export default function SettingsModal({
               ) : null}
             </div>
 
-            {isCloudflare && cfBindingActive ? (
+            {isExtensionImg ? (
               <div className="alertBox" data-tone="ok">
-                Binding Cloudflare Workers AI aktif di server ini. Tidak perlu API key.
+                Pastikan ekstensi <code>gemini-image-bridge/extension</code> aktif di <code>chrome://extensions</code> dan tab <code>https://gemini.google.com/app</code> terbuka.
+              </div>
+            ) : isCloudflare && cfBindingActive ? (
+              <div className="alertBox" data-tone="ok">
+                Binding Cloudflare Workers AI (khusus teks) aktif di server ini. Tidak perlu API key.
               </div>
             ) : null}
 
@@ -279,12 +293,14 @@ export default function SettingsModal({
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               <button type="submit" className="btn btnPrimary btnSm" disabled={detecting}>
                 {detecting
-                  ? "Mendeteksi model tersedia..."
-                  : isCloudflare && cfBindingActive
-                    ? "Muat & Aktifkan Model Workers AI"
-                    : keyDraft.trim()
-                      ? "Simpan & Deteksi Model"
-                      : "Segarkan Daftar Model"}
+                  ? "Memeriksa koneksi..."
+                  : isExtensionImg
+                    ? "Cek Koneksi Ekstensi & Tab Gemini"
+                    : isCloudflare && cfBindingActive
+                      ? "Muat & Aktifkan Model Teks Workers AI"
+                      : keyDraft.trim()
+                        ? "Simpan & Deteksi Model"
+                        : "Segarkan Daftar Model"}
               </button>
               {savedHint ? (
                 <button
@@ -423,14 +439,14 @@ export default function SettingsModal({
           <div className="sectionBox">
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
               <h3>Provider AI Aktif (Naskah &amp; Gambar)</h3>
-              {cfBindingActive && cfProfile && !usingCloudflareForBoth ? (
+              {cfProfile && extImgProfile && !usingDefaultZeroKey ? (
                 <button
                   type="button"
                   className="btn btnPrimary btnSm"
                   disabled={detecting}
-                  onClick={handleActivateCloudflare}
+                  onClick={handleActivateDefaultZeroKey}
                 >
-                  Pakai Cloudflare Workers AI
+                  Pakai Gemini Web Ext + Cloudflare Teks
                 </button>
               ) : null}
             </div>
@@ -447,11 +463,13 @@ export default function SettingsModal({
                     onUpdateSettings((prev) => ({ ...prev, textProfileId: e.target.value }))
                   }
                 >
-                  {settings.profiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({profileModelBadge(p)})
-                    </option>
-                  ))}
+                  {settings.profiles
+                    .filter((p) => p.kind !== "GeminiWebExtension")
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({profileModelBadge(p)})
+                      </option>
+                    ))}
                 </select>
               </div>
               <div className="fieldGroup">
@@ -467,7 +485,7 @@ export default function SettingsModal({
                   }
                 >
                   {settings.profiles
-                    .filter((p) => p.kind !== "Anthropic")
+                    .filter((p) => p.kind !== "Anthropic" && p.kind !== "CloudflareAI")
                     .map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} ({profileModelBadge(p)})
@@ -478,10 +496,10 @@ export default function SettingsModal({
             </div>
           </div>
 
-          {/* Runtime & Cloudflare Status */}
+          {/* Runtime & Storage Status */}
           <div className="sectionBox">
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <h3>Status Cloudflare AI &amp; Penyimpanan</h3>
+              <h3>Status Runtime &amp; Penyimpanan</h3>
               <button type="button" className="btn btnSm" onClick={onRefreshRuntime}>
                 Cek Ulang
               </button>
@@ -495,9 +513,9 @@ export default function SettingsModal({
                     className="metaTag"
                     data-tone={runtime.workersAiBinding || runtime.serverKeys.cloudflareAi ? "ok" : "warn"}
                   >
-                    Cloudflare Workers AI:{" "}
+                    Cloudflare Workers AI (Teks):{" "}
                     {runtime.workersAiBinding
-                      ? "Binding Aktif (FLUX.2 Klein 4B)"
+                      ? "Binding Aktif"
                       : runtime.serverKeys.cloudflareAi
                         ? "REST Siap"
                         : "Belum Aktif"}
@@ -507,8 +525,8 @@ export default function SettingsModal({
                   </span>
                 </div>
                 <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
-                  Default model gambar: <code className="mono">@cf/black-forest-labs/flux-2-klein-4b</code>. Semua
-                  gambar referensi aset otomatis di-resize &lt; 512×512 px agar konsisten di FLUX.2.
+                  Generate gambar aset &amp; panel memakai <strong>Gemini Web Extension (Chrome)</strong> dengan
+                  referensi aset yang sudah di-ACC (tanpa API key Google maupun worker gambar Cloudflare).
                 </p>
               </>
             )}

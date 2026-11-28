@@ -13,8 +13,7 @@ import { uid } from "@/lib/presets";
 import { callAi, downloadBlob, fileToDataUrl } from "@/lib/storage";
 import {
   compressImageForStorage,
-  downscaleImageForFlux2,
-  prepareFlux2References,
+  prepareGeminiReferences,
   renderSegmentStripImageBlob,
 } from "@/lib/imageUtils";
 import {
@@ -331,11 +330,14 @@ export default function StoryboardStep({
     const ordered = reindexStoryboardFrames(curSb.frames, segs);
     const idx = ordered.findIndex((f) => f.id === workingFrame.id);
     const prev = idx > 0 ? ordered[idx - 1] : null;
-    const composed = composeStoryboardFramePrompt(workingFrame, curSb, prev);
+    const isExtensionImg = imageProfile.kind === "GeminiWebExtension";
+    const composed = composeStoryboardFramePrompt(workingFrame, curSb, prev, {
+      approvedOnly: true,
+      refStyle: isExtensionImg ? "natural" : "flux2",
+    });
 
-    // Crucial Cloudflare FLUX.2 rule: all input_image_0..3 MUST be strictly < 512x512!
     const rawRefUrls = composed.refs.map((r) => r.dataUrl);
-    const resizedRefs = rawRefUrls.length > 0 ? await prepareFlux2References(rawRefUrls, 3) : [];
+    const resizedRefs = rawRefUrls.length > 0 ? await prepareGeminiReferences(rawRefUrls, 3) : [];
 
     const res = await callAi(imageProfile, "image", {
       prompt: composed.prompt,
@@ -356,7 +358,7 @@ export default function StoryboardStep({
         {
           id: candId,
           dataUrl: optimizedImg,
-          model: res.usedModel ? res.usedModel.split("/").pop() : "flux-2-klein-4b",
+          model: res.usedModel ? res.usedModel.split("/").pop() : "gemini-web",
           promptUsed: composed.prompt,
           createdAt: Date.now(),
         },
@@ -374,7 +376,7 @@ export default function StoryboardStep({
   const handleGenerateActiveImage = async () => {
     if (!activeFrame || !activeSegment) return;
     setBusy(
-      `Menggambar Segmen ${activeSegment.index} · Panel ${activePanelNum} dengan FLUX.2 Klein 4B...`,
+      `Menggambar Segmen ${activeSegment.index} · Panel ${activePanelNum} (${imageProfile.kind === "GeminiWebExtension" ? "Gemini Web Extension" : imageProfile.name})...`,
     );
     setError("");
     setNotice("");
@@ -460,14 +462,14 @@ export default function StoryboardStep({
 
       if (autoGenOnContinue) {
         setBusy(
-          `Panel ${nextPanelNum}/${targetPanels} (Segmen ${seg.index}) tersusun — menggambar dengan FLUX.2 Klein 4B...`,
+          `Panel ${nextPanelNum}/${targetPanels} (Segmen ${seg.index}) tersusun — menggambar lewat ${imageProfile.kind === "GeminiWebExtension" ? "Gemini Web Extension" : imageProfile.name}...`,
         );
         try {
           await runGenerateFrameImage(indexedNewFrame, nextSb);
         } catch (firstErr) {
           const msg = (firstErr as Error).message || "";
           if (isAuthOrConfigError(msg)) throw firstErr;
-          setBusy(`Mengulang gambar Segmen ${seg.index} · Panel ${nextPanelNum} (FLUX.2 Klein 4B)...`);
+          setBusy(`Mengulang gambar Segmen ${seg.index} · Panel ${nextPanelNum}...`);
           await sleepMs(1500);
           await runGenerateFrameImage(indexedNewFrame, latestSbRef.current);
         }
@@ -487,7 +489,7 @@ export default function StoryboardStep({
       } else {
         if (storyFinished) {
           setNotice(
-            `Draft Panel ${nextPanelNum}/${targetPanels} (penutup cerita) siap. Periksa aset ACC lalu klik Generate Gambar (4B).`,
+            `Draft Panel ${nextPanelNum}/${targetPanels} (penutup cerita) siap. Periksa aset ACC lalu klik Generate Gambar.`,
           );
         } else if (segmentFinished && followingSeg) {
           setNotice(
@@ -495,7 +497,7 @@ export default function StoryboardStep({
           );
         } else {
           setNotice(
-            `Draft Segmen ${seg.index} · Panel ${nextPanelNum}/${targetPanels} siap. Cek aksi & aset ACC, lalu klik Generate Gambar (4B).`,
+            `Draft Segmen ${seg.index} · Panel ${nextPanelNum}/${targetPanels} siap. Cek aksi & aset ACC, lalu klik Generate Gambar.`,
           );
         }
       }
@@ -519,7 +521,7 @@ export default function StoryboardStep({
       return;
     }
 
-    setBusy(`Merevisi gambar Segmen ${activeSegment.index} · Panel ${activePanelNum} dengan FLUX.2 Klein 4B...`);
+    setBusy(`Merevisi gambar Segmen ${activeSegment.index} · Panel ${activePanelNum}...`);
     setError("");
     setNotice("");
     try {
@@ -529,12 +531,12 @@ export default function StoryboardStep({
         currentVisualDesc: activeFrame.visualPrompt || activeFrame.sceneSummary,
         instruction,
         visualStyle: sb.visualStyle,
+        refStyle: imageProfile.kind === "GeminiWebExtension" ? "natural" : "flux2",
       });
       const textRes = await callAi(textProfile, "text", built);
       if (textRes.discovered) onSyncDiscoveredModels(textProfile.id, textRes.discovered);
       const parsed = parseQuickEditResponse(textRes.text || "", sb.visualStyle, instruction);
 
-      // image 0 = current panel (resized < 512x512), plus primary character ACC asset as image 1 if available
       const refsToResize = [currentImg];
       const primaryChar = activeFrame.assetIds
         .map((id) => sb.assets.find((a) => a.id === id))
@@ -542,7 +544,7 @@ export default function StoryboardStep({
       const charImg = primaryChar ? getSelectedAssetImage(primaryChar) : null;
       if (charImg) refsToResize.push(charImg);
 
-      const resizedRefs = await Promise.all(refsToResize.map((u) => downscaleImageForFlux2(u, 480)));
+      const resizedRefs = await prepareGeminiReferences(refsToResize, 2);
       const imgRes = await callAi(imageProfile, "image", {
         prompt: parsed.editPrompt,
         aspectRatio: sb.aspectRatio,
@@ -765,7 +767,7 @@ export default function StoryboardStep({
                 phase: "drawing",
               });
               setBusy(
-                `Auto (${doneCount + 1}/${totalWork}) · Segmen ${seg.index}/${segs.length} · Menggambar Panel ${pNum}/${targetPanels} (FLUX.2 4B)...`,
+                `Auto (${doneCount + 1}/${totalWork}) · Segmen ${seg.index}/${segs.length} · Menggambar Panel ${pNum}/${targetPanels}...`,
               );
 
               try {
@@ -875,7 +877,7 @@ export default function StoryboardStep({
             phase: "drawing",
           });
           setBusy(
-            `Auto (${doneCount + 1}/${totalWork}) · Segmen ${seg.index}/${segs.length} · Menggambar Panel ${nextPanelNum}/${targetPanels} (FLUX.2 4B)...`,
+            `Auto (${doneCount + 1}/${totalWork}) · Segmen ${seg.index}/${segs.length} · Menggambar Panel ${nextPanelNum}/${targetPanels}...`,
           );
 
           try {
@@ -1240,8 +1242,14 @@ export default function StoryboardStep({
 
   const activeImg = activeFrame ? getSelectedFrameImage(activeFrame) : null;
   const activeComposed = useMemo(
-    () => (activeFrame ? composeStoryboardFramePrompt(activeFrame, sb, previousFrame) : null),
-    [activeFrame, sb, previousFrame],
+    () =>
+      activeFrame
+        ? composeStoryboardFramePrompt(activeFrame, sb, previousFrame, {
+            approvedOnly: true,
+            refStyle: imageProfile.kind === "GeminiWebExtension" ? "natural" : "flux2",
+          })
+        : null,
+    [activeFrame, sb, previousFrame, imageProfile.kind],
   );
   const approvedFrameCount = orderedFrames.filter((f) => f.approved).length;
   const totalTargetPanels = segments.reduce((sum, s) => sum + clampTargetPanels(s.targetPanels), 0);
@@ -1633,7 +1641,7 @@ export default function StoryboardStep({
                   ? "Menyusun adegan..."
                   : autoProgress.phase === "retrying"
                     ? "Mengulang koneksi otomatis..."
-                    : "Menggambar FLUX.2 Klein 4B..."}
+                    : "Menggambar via Gemini Web..."}
                 )
               </span>
             </div>
@@ -2331,7 +2339,7 @@ export default function StoryboardStep({
                 <strong>
                   seluruh {remainingStats.remainingSegments} segmen ({remainingStats.remainingPanels} panel)
                 </strong>{" "}
-                dengan FLUX.2 Klein 4B mengacu pada <strong>{approvedAssets.length} aset ACC</strong> — tanpa perlu
+                lewat Gemini Web Extension mengacu pada <strong>{approvedAssets.length} aset ACC</strong> — tanpa perlu
                 klik Continue atau Generate satu per satu.
               </p>
 
@@ -2460,20 +2468,22 @@ export default function StoryboardStep({
                           digambar.
                         </p>
                         <p className="fieldHint">
-                          Cek pilihan Aset ACC di sebelah kanan, lalu klik <strong>Generate Gambar (4B)</strong>.
+                          Cek pilihan Aset ACC di sebelah kanan, lalu klik <strong>Generate Gambar</strong>.
                         </p>
                       </div>
                     )}
                     {busy && activeImg ? <div className="mediaBusyOverlay">{busy}</div> : null}
                   </div>
 
-                  {/* FLUX.2 Reference Transparency Bar */}
+                  {/* Reference Transparency Bar */}
                   <div className="refTransparencyRow">
-                    <span className="mono refLabel">Acuan FLUX.2 4B:</span>
+                    <span className="mono refLabel">
+                      {imageProfile.kind === "GeminiWebExtension" ? "Acuan Gemini Web:" : "Acuan Gambar:"}
+                    </span>
                     {activeComposed && activeComposed.refs.length > 0 ? (
                       activeComposed.refs.map((r, i) => (
                         <span key={`${r.label}-${i}`} className="refChip mono">
-                          image {i}: {r.label}
+                          {imageProfile.kind === "GeminiWebExtension" ? `Ref ${i + 1}` : `image ${i}`}: {r.label}
                         </span>
                       ))
                     ) : (
@@ -2515,7 +2525,7 @@ export default function StoryboardStep({
                       onClick={() => void handleGenerateActiveImage()}
                     >
                       {activeImg ? <RefreshIcon size={14} /> : <SparklesIcon size={14} />}
-                      <span>{activeImg ? "Regenerate (4B)" : "Generate Gambar (4B)"}</span>
+                      <span>{activeImg ? "Regenerate" : "Generate Gambar"}</span>
                     </button>
 
                     <button
@@ -2767,7 +2777,7 @@ export default function StoryboardStep({
                         disabled={Boolean(busy)}
                         onChange={(e) => setAutoGenOnContinue(e.target.checked)}
                       />
-                      <span>Auto-gambar FLUX.2 4B (+1 Panel)</span>
+                      <span>Auto-gambar otomatis (+1 Panel)</span>
                     </label>
                   </div>
                 </section>
@@ -2903,7 +2913,7 @@ export default function StoryboardStep({
                       {activePanelNum > 1
                         ? `Panel ${activePanelNum - 1}`
                         : `panel terakhir Segmen ${(activeSegment?.index ?? 2) - 1}`}{" "}
-                      (bawa sebagai acuan warna FLUX.2)
+                      (bawa sebagai acuan kontinuitas)
                     </span>
                   </label>
                 ) : null}
@@ -2965,7 +2975,7 @@ export default function StoryboardStep({
                 </div>
 
                 <details className="subtleDetails">
-                  <summary>Prompt Visual AI (EN) — FLUX.2 Klein 4B</summary>
+                  <summary>Prompt Visual AI (EN)</summary>
                   <div className="subtleDetailsBody">
                     <textarea
                       aria-label="Prompt visual bahasa Inggris"

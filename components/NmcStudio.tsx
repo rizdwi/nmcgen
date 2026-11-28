@@ -583,7 +583,13 @@ export default function NmcStudio() {
             aria-label="Pengaturan AI"
           >
             <SlidersIcon size={14} />
-            <span>{imageProfile.kind === "CloudflareAI" ? "Cloudflare 4B" : imageProfile.name}</span>
+            <span>
+              {imageProfile.kind === "GeminiWebExtension"
+                ? "Gemini Web Ext"
+                : imageProfile.kind === "CloudflareAI"
+                  ? "Cloudflare AI"
+                  : imageProfile.name}
+            </span>
           </button>
         </div>
       </header>

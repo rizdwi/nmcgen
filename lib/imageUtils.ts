@@ -51,6 +51,11 @@ export async function prepareFlux2References(dataUrls: string[], maxCount = 3): 
   return Promise.all(unique.map((url) => downscaleImageForFlux2(url, 480)));
 }
 
+export async function prepareGeminiReferences(dataUrls: string[], maxCount = 3): Promise<string[]> {
+  const unique = dataUrls.filter(Boolean).slice(0, maxCount);
+  return Promise.all(unique.map((url) => compressImageForStorage(url, { maxSide: 1024, quality: 0.9 })));
+}
+
 /**
  * Compresses generated/uploaded images to crisp <=1280px JPEG (~90-180KB) so multi-segment
  * projects (15-25 panels + assets) sync reliably with Supabase and Cloudflare Workers.

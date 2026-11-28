@@ -1,6 +1,6 @@
 "use client";
-import { DEFAULT_CLOUDFLARE_ID, defaultProfiles } from "./presets";
-import type { NmcProject, NmcSettings, ProviderProfile } from "./types";
+import { DEFAULT_CLOUDFLARE_ID, DEFAULT_EXTENSION_IMAGE_ID, defaultProfiles } from "./presets";
+import type { ImageAspect, NmcProject, NmcSettings, ProviderProfile } from "./types";
 
 const DB_NAME = "nmcgen-db";
 const DB_VERSION = 2;
@@ -81,7 +81,7 @@ export function loadSettings(): NmcSettings {
   const fallback: NmcSettings = {
     profiles: defaultProfiles(),
     textProfileId: DEFAULT_CLOUDFLARE_ID,
-    imageProfileId: DEFAULT_CLOUDFLARE_ID,
+    imageProfileId: DEFAULT_EXTENSION_IMAGE_ID,
     lastProjectId: "",
   };
   try {
@@ -93,7 +93,10 @@ export function loadSettings(): NmcSettings {
       merged.profiles = [...missing, ...merged.profiles];
     }
     if (!merged.textProfileId) merged.textProfileId = DEFAULT_CLOUDFLARE_ID;
-    if (!merged.imageProfileId) merged.imageProfileId = DEFAULT_CLOUDFLARE_ID;
+    // Migrate legacy Cloudflare image default to Gemini Web Extension.
+    if (!merged.imageProfileId || merged.imageProfileId === DEFAULT_CLOUDFLARE_ID) {
+      merged.imageProfileId = DEFAULT_EXTENSION_IMAGE_ID;
+    }
     return merged;
   } catch {
     return fallback;
@@ -163,6 +166,120 @@ export interface AiCallResponse {
   };
 }
 
+const EXTENSION_BRIDGE_CHANNEL = "NMCGEN_GEMINI_IMAGE_BRIDGE_V1";
+
+function sendExtensionBridgeRequest<T>(
+  action: "PING_BRIDGE" | "GENERATE_IMAGE_JOB",
+  payload: unknown,
+  timeoutMs: number,
+  timeoutError: string,
+): Promise<T> {
+  if (typeof window === "undefined") {
+    return Promise.reject(new Error("Bridge ekstensi hanya berjalan di browser."));
+  }
+  const requestId = `ext_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      window.removeEventListener("message", onMessage);
+      reject(new Error(timeoutError));
+    }, timeoutMs);
+
+    function onMessage(event: MessageEvent) {
+      if (event.source !== window) return;
+      const msg = event.data;
+      if (!msg || msg.channel !== EXTENSION_BRIDGE_CHANNEL || msg.direction !== "to-page") return;
+      if (msg.requestId !== requestId) return;
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      resolve(msg.response as T);
+    }
+
+    window.addEventListener("message", onMessage);
+    window.postMessage(
+      {
+        channel: EXTENSION_BRIDGE_CHANNEL,
+        direction: "to-extension",
+        requestId,
+        action,
+        payload,
+      },
+      "*",
+    );
+  });
+}
+
+export interface ExtensionBridgePing {
+  ok: boolean;
+  version?: string;
+  tabConnected?: boolean;
+  reason?: string;
+  error?: string;
+}
+
+export async function probeGeminiExtensionBridge(): Promise<ExtensionBridgePing> {
+  try {
+    return await sendExtensionBridgeRequest<ExtensionBridgePing>(
+      "PING_BRIDGE",
+      {},
+      1200,
+      "Ekstensi Gemini Web Image Bridge belum terpasang atau tidak aktif di halaman ini.",
+    );
+  } catch (err) {
+    return { ok: false, tabConnected: false, error: (err as Error).message };
+  }
+}
+
+export async function callGeminiExtensionImage(payload: {
+  prompt: string;
+  aspectRatio?: ImageAspect;
+  referenceImages?: string[];
+  timeoutMs?: number;
+}): Promise<AiCallResponse> {
+  const ping = await probeGeminiExtensionBridge();
+  if (!ping.ok) {
+    return {
+      ok: false,
+      error: `${ping.error} Pasang folder extension/ dari gemini-image-bridge di chrome://extensions lalu refresh halaman ini.`,
+    };
+  }
+  if (!ping.tabConnected) {
+    return {
+      ok: false,
+      error: `${ping.reason || "Tab https://gemini.google.com belum terbuka."} Buka dan login di tab Gemini Web Chrome, lalu ulangi.`,
+    };
+  }
+
+  try {
+    const res = await sendExtensionBridgeRequest<{
+      ok: boolean;
+      image?: string;
+      usedModel?: string;
+      error?: string;
+      code?: string;
+    }>(
+      "GENERATE_IMAGE_JOB",
+      {
+        prompt: payload.prompt,
+        aspectRatio: payload.aspectRatio || "",
+        referenceImages: payload.referenceImages || [],
+        timeoutMs: payload.timeoutMs || 150000,
+      },
+      240_000,
+      "Ekstensi Gemini Web tidak merespons dalam 240 detik.",
+    );
+    if (!res?.ok || !res.image) {
+      return { ok: false, error: res?.error || "Ekstensi gagal mengambil gambar dari Gemini Web." };
+    }
+    return {
+      ok: true,
+      image: res.image,
+      usedModel: res.usedModel || "gemini-web-extension",
+    };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+}
+
 export async function callAi(
   profile: ProviderProfile,
   op: "test" | "discover" | "text" | "image",
@@ -174,6 +291,46 @@ export async function callAi(
     referenceImages?: string[];
   } = {},
 ): Promise<AiCallResponse> {
+  if (profile.kind === "GeminiWebExtension") {
+    if (op === "image") {
+      return callGeminiExtensionImage({
+        prompt: payload.prompt || "",
+        aspectRatio: payload.aspectRatio,
+        referenceImages: payload.referenceImages,
+        timeoutMs: Math.max(60_000, (profile.timeoutSecs || 180) * 1000),
+      });
+    }
+    if (op === "test" || op === "discover") {
+      const ping = await probeGeminiExtensionBridge();
+      if (!ping.ok) {
+        return { ok: false, error: ping.error };
+      }
+      return {
+        ok: true,
+        text: ping.tabConnected
+          ? "Ekstensi Gemini Web Image Bridge aktif dan tab gemini.google.com siap (tanpa API key)."
+          : `Ekstensi aktif, tetapi tab Gemini belum siap: ${ping.reason || "buka https://gemini.google.com/app"}.`,
+        discovered: {
+          textModels: [],
+          imageModels: ["gemini-web"],
+          totalCount: 1,
+          fetchedAt: Date.now(),
+        },
+      };
+    }
+    return {
+      ok: false,
+      error: "Gemini Web Extension khusus untuk generate gambar. Gunakan provider teks (mis. Cloudflare Workers AI) untuk naskah & beat.",
+    };
+  }
+
+  if (op === "image" && profile.kind === "CloudflareAI") {
+    return {
+      ok: false,
+      error: "Generate gambar via Cloudflare Workers AI telah dihapus. Pilih Gemini Web Extension (Chrome) di Pengaturan AI.",
+    };
+  }
+
   const key = payload.key !== undefined ? payload.key : getApiKey(profile.id);
   // Generate tidak boleh menggantung selamanya: batasi 240 detik agar
   // kegagalan tampil sebagai pesan error, bukan spinner tanpa akhir.

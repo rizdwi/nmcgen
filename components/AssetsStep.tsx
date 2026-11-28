@@ -8,7 +8,7 @@ import type {
 } from "@/lib/types";
 import { uid } from "@/lib/presets";
 import { callAi, downloadBlob, fileToDataUrl } from "@/lib/storage";
-import { compressImageForStorage, downscaleImageForFlux2 } from "@/lib/imageUtils";
+import { compressImageForStorage } from "@/lib/imageUtils";
 import { ANIMATION_APP_LINKS } from "@/lib/omniAnimation";
 import {
   buildFlowAssetImagePackZip,
@@ -186,7 +186,7 @@ export default function AssetsStep({
         {
           id: candId,
           dataUrl: optimizedImg,
-          model: res.usedModel ? res.usedModel.split("/").pop() : "flux-2-klein-4b",
+          model: res.usedModel ? res.usedModel.split("/").pop() : "gemini-web",
           createdAt: Date.now(),
         },
       ];
@@ -228,7 +228,9 @@ export default function AssetsStep({
         if (abortRef.current) break;
         const target = targets[i];
         setBusyId(target.id);
-        setBatchMsg(`Generate gambar aset ${i + 1}/${targets.length}: ${target.name} (FLUX.2 Klein 4B)...`);
+        setBatchMsg(
+          `Generate gambar aset ${i + 1}/${targets.length}: ${target.name} (${imageProfile.kind === "GeminiWebExtension" ? "Gemini Web Extension" : imageProfile.name})...`,
+        );
         await generateOneAsset(target);
       }
       setNotice(
@@ -266,13 +268,13 @@ export default function AssetsStep({
         currentVisualDesc: asset.visualDesc,
         instruction,
         visualStyle: sb.visualStyle,
+        refStyle: imageProfile.kind === "GeminiWebExtension" ? "natural" : "flux2",
       });
       const textRes = await callAi(textProfile, "text", built);
       if (textRes.discovered) onSyncDiscoveredModels(textProfile.id, textRes.discovered);
       const parsed = parseQuickEditResponse(textRes.text || "", sb.visualStyle, instruction);
 
-      // Resize current image strictly < 512x512 for FLUX.2 Klein 4B image editing.
-      const refThumb = await downscaleImageForFlux2(currentImg, 480);
+      const refThumb = await compressImageForStorage(currentImg, { maxSide: 1024, quality: 0.9 });
       const imgRes = await callAi(imageProfile, "image", {
         prompt: parsed.editPrompt,
         aspectRatio: assetAspectFor(asset.category, sb.aspectRatio),
@@ -607,7 +609,8 @@ export default function AssetsStep({
           <h2 className="stepTitle">Aset &amp; Karakter Sesuai Naskah</h2>
           <p className="stepSubtitle">
             Semua karakter, lokasi, dan properti di bawah diekstrak langsung dari keseluruhan naskah{" "}
-            <strong>{projectName}</strong>. Generate gambarnya dengan FLUX.2 Klein 4B atau lewat{" "}
+            <strong>{projectName}</strong>. Generate gambarnya lewat{" "}
+            <strong>Gemini Web Extension (tanpa API key Google)</strong> atau{" "}
             <strong>Flow Connector (Nano Banana 2 Lite · 0 Kredit)</strong>, lalu beri <strong>ACC</strong>.
           </p>
         </div>
@@ -978,11 +981,11 @@ export default function AssetsStep({
                     />
                   ) : (
                     <div className="assetEmptyStage">
-                      <span>{cardBusy ? "Sedang menggambar (4B)..." : "Belum ada gambar referensi"}</span>
+                      <span>{cardBusy ? "Sedang menggambar..." : "Belum ada gambar referensi"}</span>
                     </div>
                   )}
                   {cardBusy && img ? (
-                    <div className="mediaBusyOverlay">Memproses FLUX.2 Klein 4B...</div>
+                    <div className="mediaBusyOverlay">Memproses gambar...</div>
                   ) : null}
                 </div>
 
@@ -1035,7 +1038,7 @@ export default function AssetsStep({
                       onClick={() => void handleGenerateSingle(asset)}
                     >
                       {img ? <RefreshIcon size={13} /> : <SparklesIcon size={13} />}
-                      <span>{img ? "Regenerate" : "Generate (4B)"}</span>
+                      <span>{img ? "Regenerate" : "Generate"}</span>
                     </button>
 
                     <button

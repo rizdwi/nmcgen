@@ -3,16 +3,11 @@ import { getCloudflareAiBinding, type WorkersAiBinding } from "@/lib/cfEnv";
 import {
   buildCandidateChain,
   classifyAndRankModels,
-  CLOUDFLARE_FREE_IMAGE_MODELS,
   CLOUDFLARE_FAST_TEXT_MODELS,
   GEMINI_FAST_TEXT_MODELS,
   CLOUDFLARE_FREE_TEXT_MODELS,
-  cloudflareImageDims,
-  detectBase64ImageMime,
   extractWorkersAiText,
   isAuthFailure,
-  isCloudflareFluxSchnellModel,
-  isCloudflareMultipartImageModel,
   isImagenModel,
   openAiImageSizeForModel,
   parseCloudflareRestCredentials,
@@ -37,6 +32,7 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 const joinUrl = (base: string, tail: string) => base.replace(/\/+$/, "") + tail;
 
 const DEFAULT_FALLBACK_TEXT: Record<ProviderKind, string[]> = {
+  GeminiWebExtension: [],
   CloudflareAI: CLOUDFLARE_FREE_TEXT_MODELS,
   Gemini: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-argon", "gemini-4-hydrogen"],
   OpenAI: ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"],
@@ -45,7 +41,8 @@ const DEFAULT_FALLBACK_TEXT: Record<ProviderKind, string[]> = {
 };
 
 const DEFAULT_FALLBACK_IMAGE: Record<ProviderKind, string[]> = {
-  CloudflareAI: CLOUDFLARE_FREE_IMAGE_MODELS,
+  GeminiWebExtension: [],
+  CloudflareAI: [],
   Gemini: ["gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"],
   OpenAI: ["gpt-image-1", "gpt-image-1-mini", "dall-e-3", "dall-e-2"],
   Anthropic: [],
@@ -127,29 +124,6 @@ function base64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
-function dataUrlToBlob(dataUrl: string): { blob: Blob; ext: string } | null {
-  const m = dataUrl.match(/^data:([^;]+);base64,([\s\S]+)$/);
-  if (!m) return null;
-  const mime = m[1].toLowerCase();
-  const ext = mime.includes("jpeg") || mime.includes("jpg") ? "jpg" : mime.includes("webp") ? "webp" : "png";
-  const bytes = base64ToBytes(m[2]);
-  return { blob: new Blob([bytes as BlobPart], { type: mime }), ext };
-}
-
-function detectBinaryImageMime(bytes: Uint8Array, headerMime?: string | null): string {
-  if (headerMime && headerMime.startsWith("image/")) return headerMime.split(";")[0].trim();
-  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-    return "image/png";
-  }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return "image/jpeg";
-  }
-  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[8] === 0x57 && bytes[9] === 0x45) {
-    return "image/webp";
-  }
-  return "image/png";
-}
-
 function bytesToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes).toString("base64");
@@ -160,39 +134,6 @@ function bytesToBase64(bytes: Uint8Array): string {
     bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(bin);
-}
-
-async function extractWorkersAiImageDataUrl(raw: unknown): Promise<string> {
-  if (raw instanceof ReadableStream) {
-    const bytes = new Uint8Array(await new Response(raw).arrayBuffer());
-    if (bytes.length === 0) throw new HttpErr(502, "Workers AI mengembalikan stream gambar kosong.");
-    return `data:${detectBinaryImageMime(bytes)};base64,${bytesToBase64(bytes)}`;
-  }
-  if (raw instanceof Response) {
-    const ct = raw.headers.get("content-type") || "";
-    if (ct.includes("application/json")) {
-      return extractWorkersAiImageDataUrl(await raw.json());
-    }
-    const bytes = new Uint8Array(await raw.arrayBuffer());
-    if (bytes.length === 0) throw new HttpErr(502, "Workers AI mengembalikan respons gambar kosong.");
-    return `data:${detectBinaryImageMime(bytes, ct)};base64,${bytesToBase64(bytes)}`;
-  }
-  if (raw instanceof ArrayBuffer) {
-    const bytes = new Uint8Array(raw);
-    return `data:${detectBinaryImageMime(bytes)};base64,${bytesToBase64(bytes)}`;
-  }
-  if (ArrayBuffer.isView(raw)) {
-    const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-    return `data:${detectBinaryImageMime(bytes)};base64,${bytesToBase64(bytes)}`;
-  }
-  if (raw && typeof raw === "object") {
-    const obj = raw as { image?: unknown; result?: { image?: unknown } };
-    const b64 = typeof obj.image === "string" ? obj.image : typeof obj.result?.image === "string" ? obj.result.image : "";
-    if (b64) {
-      return `data:${detectBase64ImageMime(b64)};base64,${b64}`;
-    }
-  }
-  throw new HttpErr(400, "Model Workers AI tidak mengembalikan data gambar (invalid model response).");
 }
 
 function shortReason(err: HttpErr): string {
@@ -213,10 +154,7 @@ async function fetchProviderModels(
 
   if (p.kind === "CloudflareAI") {
     if (aiBinding) {
-      return classifyAndRankModels("CloudflareAI", [
-        ...CLOUDFLARE_FREE_TEXT_MODELS.map((id) => ({ id })),
-        ...CLOUDFLARE_FREE_IMAGE_MODELS.map((id) => ({ id })),
-      ]);
+      return classifyAndRankModels("CloudflareAI", CLOUDFLARE_FREE_TEXT_MODELS.map((id) => ({ id })));
     }
     const creds = parseCloudflareRestCredentials(p.baseUrl, key, process?.env);
     if (!creds) {
@@ -225,38 +163,33 @@ async function fetchProviderModels(
         "Binding Cloudflare Workers AI belum aktif di server lokal ini. Jalankan lewat Cloudflare Worker (npm run dev:vinext atau deploy) tanpa API key, atau isi format ACCOUNT_ID:API_TOKEN di kolom API Key.",
       );
     }
-    for (const task of ["Text Generation", "Text-to-Image"]) {
-      try {
-        const { json } = await fetchJson(
-          `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/models/search?task=${encodeURIComponent(task)}&per_page=100`,
-          { headers: { authorization: `Bearer ${creds.apiToken}` } },
-          30,
+    try {
+      const { json } = await fetchJson(
+        `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/models/search?task=${encodeURIComponent("Text Generation")}&per_page=100`,
+        { headers: { authorization: `Bearer ${creds.apiToken}` } },
+        30,
+      );
+      const list = Array.isArray(json?.result) ? json.result : [];
+      for (const m of list) {
+        const props = Array.isArray(m?.properties) ? m.properties : [];
+        const isPaid = props.some(
+          (pr: { property_id?: string; value?: unknown }) =>
+            pr?.property_id === "require_workers_paid" && String(pr?.value) === "true",
         );
-        const list = Array.isArray(json?.result) ? json.result : [];
-        for (const m of list) {
-          const props = Array.isArray(m?.properties) ? m.properties : [];
-          const isPaid = props.some(
-            (pr: { property_id?: string; value?: unknown }) =>
-              pr?.property_id === "require_workers_paid" && String(pr?.value) === "true",
-          );
-          const isDeprecated = props.some(
-            (pr: { property_id?: string; value?: unknown }) =>
-              pr?.property_id === "deprecated" && String(pr?.value) === "true",
-          );
-          if (m?.name && !isPaid && !isDeprecated) {
-            rawModels.push({ id: String(m.name) });
-          }
+        const isDeprecated = props.some(
+          (pr: { property_id?: string; value?: unknown }) =>
+            pr?.property_id === "deprecated" && String(pr?.value) === "true",
+        );
+        if (m?.name && !isPaid && !isDeprecated) {
+          rawModels.push({ id: String(m.name) });
         }
-      } catch (err) {
-        const e = err instanceof HttpErr ? err : new HttpErr(500, (err as Error).message);
-        if (isAuthFailure(e.status, e.message)) throw e;
       }
+    } catch (err) {
+      const e = err instanceof HttpErr ? err : new HttpErr(500, (err as Error).message);
+      if (isAuthFailure(e.status, e.message)) throw e;
     }
     if (rawModels.length === 0) {
-      return classifyAndRankModels("CloudflareAI", [
-        ...CLOUDFLARE_FREE_TEXT_MODELS.map((id) => ({ id })),
-        ...CLOUDFLARE_FREE_IMAGE_MODELS.map((id) => ({ id })),
-      ]);
+      return classifyAndRankModels("CloudflareAI", CLOUDFLARE_FREE_TEXT_MODELS.map((id) => ({ id })));
     }
     return classifyAndRankModels("CloudflareAI", rawModels);
   }
@@ -367,115 +300,6 @@ async function runCloudflareTextOnce(
   return text;
 }
 
-async function runCloudflareImageOnce(
-  aiBinding: WorkersAiBinding | null,
-  p: ProviderProfile,
-  key: string | undefined,
-  model: string,
-  prompt: string,
-  aspectRatio: ImageAspect,
-  referenceImages: string[],
-): Promise<string> {
-  const t = Math.max(p.timeoutSecs || 180, 90);
-  const cleanPrompt = prompt.trim().slice(0, 2048);
-
-  if (isCloudflareMultipartImageModel(model)) {
-    const { width, height } = cloudflareImageDims(aspectRatio);
-    const form = new FormData();
-    form.append("prompt", cleanPrompt);
-    form.append("width", String(width));
-    form.append("height", String(height));
-    referenceImages.slice(0, 4).forEach((dataUrl, idx) => {
-      const decoded = dataUrlToBlob(dataUrl);
-      if (decoded) {
-        form.append(`input_image_${idx}`, decoded.blob, `ref_${idx}.${decoded.ext}`);
-      }
-    });
-
-    if (aiBinding) {
-      let lastErr: unknown = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const attemptForm = new FormData();
-          attemptForm.append("prompt", cleanPrompt);
-          attemptForm.append("width", String(width));
-          attemptForm.append("height", String(height));
-          referenceImages.slice(0, 4).forEach((dataUrl, idx) => {
-            const decoded = dataUrlToBlob(dataUrl);
-            if (decoded) {
-              attemptForm.append(`input_image_${idx}`, decoded.blob, `ref_${idx}.${decoded.ext}`);
-            }
-          });
-          const formRes = new Response(attemptForm);
-          const contentType = formRes.headers.get("content-type") || "multipart/form-data";
-          const raw = await aiBinding.run(model, {
-            multipart: { body: formRes.body, contentType },
-          });
-          return await extractWorkersAiImageDataUrl(raw);
-        } catch (err) {
-          lastErr = err;
-          const he = toWorkersAiHttpErr(err);
-          if (attempt === 0 && (he.status === 429 || he.status >= 500)) {
-            await new Promise((r) => setTimeout(r, 1200));
-            continue;
-          }
-          throw he;
-        }
-      }
-      throw toWorkersAiHttpErr(lastErr);
-    }
-
-    const creds = parseCloudflareRestCredentials(p.baseUrl, key, process?.env);
-    if (!creds) {
-      throw new HttpErr(
-        400,
-        "Binding Cloudflare Workers AI tidak tersedia di mode lokal Node.js. Deploy ke Cloudflare Workers atau isi ACCOUNT_ID:API_TOKEN.",
-      );
-    }
-    const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${model}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${creds.apiToken}` },
-      body: form,
-      signal: AbortSignal.timeout(t * 1000),
-    });
-    if (!res.ok) throw parseErr(res.status, res.statusText, await res.text());
-    return await extractWorkersAiImageDataUrl(res);
-  }
-
-  // flux-1-schnell rejects extra properties (additionalProperties: false).
-  const payload = isCloudflareFluxSchnellModel(model)
-    ? { prompt: cleanPrompt, steps: 4 }
-    : { prompt: cleanPrompt, ...cloudflareImageDims(aspectRatio), num_steps: 20 };
-
-  if (aiBinding) {
-    try {
-      const raw = await aiBinding.run(model, payload);
-      return await extractWorkersAiImageDataUrl(raw);
-    } catch (err) {
-      throw toWorkersAiHttpErr(err);
-    }
-  }
-
-  const creds = parseCloudflareRestCredentials(p.baseUrl, key, process?.env);
-  if (!creds) {
-    throw new HttpErr(
-      400,
-      "Binding Cloudflare Workers AI tidak tersedia di mode lokal Node.js. Deploy ke Cloudflare Workers atau isi ACCOUNT_ID:API_TOKEN.",
-    );
-  }
-  const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${model}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${creds.apiToken}`,
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(t * 1000),
-  });
-  if (!res.ok) throw parseErr(res.status, res.statusText, await res.text());
-  return await extractWorkersAiImageDataUrl(res);
-}
-
 async function runTextOnce(
   p: ProviderProfile,
   key: string | undefined,
@@ -561,11 +385,7 @@ async function runImageOnce(
   prompt: string,
   aspectRatio: ImageAspect,
   referenceImages: string[],
-  aiBinding: WorkersAiBinding | null,
 ): Promise<string> {
-  if (p.kind === "CloudflareAI") {
-    return runCloudflareImageOnce(aiBinding, p, key, model, prompt, aspectRatio, referenceImages);
-  }
   const t = Math.max(p.timeoutSecs || 180, 90);
 
   if (p.kind === "Gemini") {
@@ -755,10 +575,22 @@ async function runImageWithFallback(
   referenceImages: string[],
   aiBinding: WorkersAiBinding | null,
 ) {
+  if (p.kind === "CloudflareAI") {
+    throw new HttpErr(
+      400,
+      "Generate gambar via Cloudflare Workers AI telah dihapus. Pilih Gemini Web Extension (Chrome) di Pengaturan AI.",
+    );
+  }
+  if (p.kind === "GeminiWebExtension") {
+    throw new HttpErr(
+      400,
+      "Gemini Web Extension berjalan langsung melalui ekstensi Chrome di browser, bukan lewat /api/ai.",
+    );
+  }
   if (p.kind === "Anthropic") {
     throw new HttpErr(
       400,
-      "Anthropic tidak menyediakan generasi gambar. Gunakan Cloudflare Workers AI, Gemini, atau OpenAI.",
+      "Anthropic tidak menyediakan generasi gambar. Gunakan Gemini Web Extension (Chrome), Gemini, atau OpenAI.",
     );
   }
 
@@ -795,7 +627,6 @@ async function runImageWithFallback(
           prompt,
           aspectRatio,
           referenceImages,
-          aiBinding,
         );
         return { image, usedModel: model, fallbackNotes, discovered };
       } catch (err) {
@@ -808,19 +639,12 @@ async function runImageWithFallback(
     return null;
   };
 
-  let initial = buildCandidateChain({
+  const initial = buildCandidateChain({
     autoModel: p.autoModel,
     preferred: p.imageModel,
     discovered: knownImages,
     fallbackDefaults: liveFetched ? [] : DEFAULT_FALLBACK_IMAGE[p.kind],
   });
-
-  // When reference images are supplied on Cloudflare, put FLUX.2 multi-reference models first.
-  if (p.kind === "CloudflareAI" && referenceImages.length > 0) {
-    const flux2 = initial.filter((m) => isCloudflareMultipartImageModel(m));
-    const rest = initial.filter((m) => !isCloudflareMultipartImageModel(m));
-    initial = [...flux2, ...rest];
-  }
 
   if (initial.length === 0) {
     throw new HttpErr(
@@ -845,21 +669,6 @@ async function runImageWithFallback(
       const e = err instanceof HttpErr ? err : new HttpErr(500, (err as Error).message);
       if (isAuthFailure(e.status, e.message)) throw e;
     }
-  }
-
-  if (p.kind !== "CloudflareAI" && aiBinding) {
-    const cfProfile: ProviderProfile = {
-      id: "default-cloudflare-ai",
-      name: "Cloudflare Workers AI",
-      kind: "CloudflareAI",
-      baseUrl: "https://api.cloudflare.com/client/v4",
-      textModel: "",
-      imageModel: "",
-      timeoutSecs: p.timeoutSecs || 180,
-      autoModel: true,
-    };
-    const cfHit = await tryChain(CLOUDFLARE_FREE_IMAGE_MODELS, cfProfile, undefined);
-    if (cfHit) return cfHit;
   }
 
   const summary = fallbackNotes.length
@@ -907,7 +716,7 @@ export async function POST(req: Request) {
       const discovered = await fetchProviderModels(p, key, aiBinding);
       const viaBinding = p.kind === "CloudflareAI" && Boolean(aiBinding);
       const textMsg = viaBinding
-        ? `Terhubung langsung via binding Cloudflare Workers AI (tanpa API key): ${discovered.textModels.length} model teks dan ${discovered.imageModels.length} model gambar siap dipakai.`
+        ? `Terhubung ke binding Cloudflare Workers AI (teks saja, tanpa API key): ${discovered.textModels.length} model teks siap dipakai. Gambar dijalankan oleh Gemini Web Extension.`
         : discovered.textModels.length > 0 || discovered.imageModels.length > 0
           ? `Terhubung: ${discovered.textModels.length} model teks dan ${discovered.imageModels.length} model gambar terdeteksi. Fallback otomatis aktif.`
           : `Terhubung (${discovered.totalCount} model terdeteksi).`;

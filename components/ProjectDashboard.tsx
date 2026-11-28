@@ -207,13 +207,13 @@ export default function ProjectDashboard({
           <span
             className="runtimePill"
             data-ready={Boolean(runtime?.workersAiBinding || runtime?.serverKeys.cloudflareAi)}
-            title="Status Cloudflare Workers AI (FLUX.2 Klein 4B)"
+            title="Teks: Cloudflare Workers AI · Gambar: Gemini Web Extension (Chrome)"
           >
             {runtime === null
               ? "Mengecek AI..."
               : runtime.workersAiBinding || runtime.serverKeys.cloudflareAi
-                ? "Cloudflare AI · FLUX.2 4B"
-                : "Cloudflare AI (Setup Key)"}
+                ? "Teks: Cloudflare · Gambar: Ekstensi"
+                : "Gambar: Gemini Web Ext"}
           </span>
           <span
             className="runtimePill"
@@ -307,8 +307,8 @@ export default function ProjectDashboard({
               <div className="emptyCard">
                 <h2>Mulai Storyboard Pertama Anda</h2>
                 <p>
-                  Tulis ide cerita, generate naskah, kunci &amp; ACC aset karakter sesuai naskah dengan FLUX.2 Klein
-                  4B, lalu susun storyboard per-frame secara berurutan.
+                  Tulis ide cerita, generate naskah, kunci &amp; ACC aset karakter sesuai naskah lewat Gemini Web
+                  Extension, lalu susun storyboard per-frame secara berurutan.
                 </p>
                 <div className="emptyActions">
                   <button type="button" className="btn btnPrimary" onClick={openCreateModal}>

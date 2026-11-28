@@ -928,8 +928,11 @@ export function selectFrameReferences(
   frame: StoryFrame,
   assets: StoryAsset[],
   previousFrame?: StoryFrame | null,
+  options?: { approvedOnly?: boolean },
 ): ResolvedFrameReference[] {
-  const assetMap = new Map(assets.map((a) => [a.id, a]));
+  const hasApproved = assets.some((a) => a.approved);
+  const eligibleAssets = options?.approvedOnly && hasApproved ? assets.filter((a) => a.approved) : assets;
+  const assetMap = new Map(eligibleAssets.map((a) => [a.id, a]));
   const selectedAssets = frame.assetIds
     .map((id) => assetMap.get(id))
     .filter((a): a is StoryAsset => Boolean(a));
@@ -1000,21 +1003,32 @@ export function composeStoryboardFramePrompt(
   frame: StoryFrame,
   sb: Pick<StoryboardData, "visualStyle" | "assets">,
   previousFrame?: StoryFrame | null,
+  options?: { approvedOnly?: boolean; refStyle?: "flux2" | "natural" },
 ): { prompt: string; refs: ResolvedFrameReference[] } {
   const style = (sb.visualStyle || DEFAULT_VISUAL_STYLE).trim();
-  const refs = selectFrameReferences(frame, sb.assets, previousFrame);
+  const refStyle = options?.refStyle ?? "flux2";
+  const refs = selectFrameReferences(frame, sb.assets, previousFrame, {
+    approvedOnly: options?.approvedOnly,
+  });
   const shotLabel = SHOT_SIZE_META[frame.shotSize]?.en || "medium shot";
   const angleLabel = CAMERA_ANGLE_META[frame.cameraAngle]?.en || "eye-level angle";
   const sceneCore = cleanPromptSnippet(frame.visualPrompt || frame.sceneSummary || frame.title);
+  const scriptNote = refStyle === "natural" ? cleanPromptSnippet(frame.scriptExcerpt || "") : "";
 
   const parts: string[] = [`${style}.`, `${shotLabel}, ${angleLabel}.`];
+  if (scriptNote && !sceneCore.toLowerCase().includes(scriptNote.toLowerCase().slice(0, 24))) {
+    parts.push(`Script context: ${scriptNote.endsWith(".") ? scriptNote : `${scriptNote}.`}`);
+  }
   if (sceneCore) {
     parts.push(sceneCore.endsWith(".") ? sceneCore : `${sceneCore}.`);
   }
 
   if (refs.length > 0) {
-    // Official Cloudflare FLUX.2 indexing is 0-based: image 0, image 1, image 2!
-    const refClauses = refs.map((r, idx) => `image ${idx} shows ${r.roleDesc}`);
+    const refClauses = refs.map((r, idx) =>
+      refStyle === "natural"
+        ? `Reference image ${idx + 1} shows ${r.roleDesc}`
+        : `image ${idx} shows ${r.roleDesc}`,
+    );
     const hasPrevRef = refs.some((r) => r.kind === "previous-frame");
     parts.push(
       `Reference alignment: ${refClauses.join("; ")}. Keep the exact face, hair, age, natural body proportions, and clothing of any referenced character while composing a fresh camera angle and pose matching this shot.${
@@ -1042,7 +1056,7 @@ export function composeStoryboardFramePrompt(
 }
 
 // ============================================================================
-// QUICK VISUAL EDIT (FLUX.2 image-to-image editing with image 0)
+// QUICK VISUAL EDIT
 // ============================================================================
 
 export function buildQuickEditPrompt(params: {
@@ -1051,16 +1065,22 @@ export function buildQuickEditPrompt(params: {
   currentVisualDesc: string;
   instruction: string;
   visualStyle: string;
+  refStyle?: "flux2" | "natural";
 }): { system: string; prompt: string } {
+  const isNatural = params.refStyle === "natural";
+  const targetRef = isNatural ? "attached reference image" : "`image 0` (gambar saat ini)";
+  const exampleRef = isNatural
+    ? "Edit the attached reference image: keep the same character, pose, and art style, but change..."
+    : "Edit image 0: keep the same character, pose, and art style, but change...";
   return {
     system:
-      "Kamu adalah Prompt Editor untuk model FLUX.2 image editing. Ubah instruksi revisi bahasa Indonesia menjadi 1 prompt edit bahasa Inggris yang singkat, tepat sasaran, dan merujuk langsung pada `image 0` (gambar saat ini). Balas HANYA JSON object valid.",
+      `Kamu adalah Prompt Editor untuk image editing. Ubah instruksi revisi bahasa Indonesia menjadi 1 prompt edit bahasa Inggris yang singkat, tepat sasaran, dan merujuk langsung pada ${targetRef}. Balas HANYA JSON object valid.`,
     prompt: [
       `Mode: ${params.mode === "asset" ? "Edit gambar referensi aset" : "Edit gambar frame storyboard"} (${params.label}).`,
       `Gaya visual wajib dipertahankan: ${params.visualStyle}`,
       `Deskripsi visual saat ini: ${params.currentVisualDesc}`,
       `Instruksi revisi pengguna: "${params.instruction.trim()}"`,
-      'Balas JSON object: {"editPrompt":"Pure English FLUX.2 edit prompt referencing image 0 (e.g. Edit image 0: keep the same character, pose, and art style, but change...)","updatedVisualDesc":"Updated pure English visual description incorporating the change"}',
+      `Balas JSON object: {"editPrompt":"Pure English edit prompt (${exampleRef})","updatedVisualDesc":"Updated pure English visual description incorporating the change"}`,
     ].join("\n"),
   };
 }
