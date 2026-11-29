@@ -117,6 +117,7 @@ export default function AssetsStep({
   const [folderWatchSupported, setFolderWatchSupported] = useState(false);
 
   const abortRef = useRef(false);
+  const errorBoxRef = useRef<HTMLDivElement | null>(null);
   const uploadInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const batchImageInputRef = useRef<HTMLInputElement>(null);
   const watchDirHandleRef = useRef<FsDirHandleLike | null>(null);
@@ -137,6 +138,12 @@ export default function AssetsStep({
   useEffect(() => {
     setFolderWatchSupported(typeof window !== "undefined" && "showDirectoryPicker" in window);
   }, []);
+
+  useEffect(() => {
+    if (error && errorBoxRef.current) {
+      errorBoxRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [error]);
 
   const selectFlowImageModel = (nextModel: FlowConnectorImageModel) => {
     setFlowImageModel(nextModel);
@@ -883,7 +890,7 @@ export default function AssetsStep({
       ) : null}
 
       {error ? (
-        <div className="alertBox" data-tone="error" role="alert">
+        <div ref={errorBoxRef} className="alertBox" data-tone="error" role="alert">
           <span>{error}</span>{" "}
           <button type="button" className="btn btnSm" style={{ marginLeft: 8 }} onClick={onOpenSettings}>
             Pengaturan AI

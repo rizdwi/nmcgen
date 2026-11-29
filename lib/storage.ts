@@ -93,8 +93,17 @@ export function loadSettings(): NmcSettings {
       merged.profiles = [...missing, ...merged.profiles];
     }
     if (!merged.textProfileId) merged.textProfileId = DEFAULT_CLOUDFLARE_ID;
-    // Migrate legacy Cloudflare image default to Gemini Web Extension.
-    if (!merged.imageProfileId || merged.imageProfileId === DEFAULT_CLOUDFLARE_ID) {
+    // Migrate legacy Cloudflare or keyless API image profiles to Gemini Web Extension.
+    const activeImgProf = merged.profiles.find((p) => p.id === merged.imageProfileId);
+    const needsBrowserKey =
+      activeImgProf &&
+      activeImgProf.kind !== "GeminiWebExtension" &&
+      activeImgProf.kind !== "OpenAICompatible";
+    if (
+      !activeImgProf ||
+      activeImgProf.kind === "CloudflareAI" ||
+      (needsBrowserKey && !getApiKey(activeImgProf.id))
+    ) {
       merged.imageProfileId = DEFAULT_EXTENSION_IMAGE_ID;
     }
     return merged;
