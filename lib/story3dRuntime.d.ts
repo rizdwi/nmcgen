@@ -22,6 +22,27 @@ export declare function createStory3DStage(
   },
 ): Story3DStageController;
 
+export interface CharacterPreviewController {
+  rebuild: (nextCfg: Record<string, unknown>, nextProp?: string) => void;
+  renderFrame: (
+    t: number,
+    opts?: { emotion?: string; prop?: string; talking?: boolean; yaw?: number },
+  ) => void;
+  capturePortraitDataUrl: () => string;
+  dispose: () => void;
+}
+
+export declare function createCharacterPreviewStage(
+  threeMod: typeof THREE,
+  params: {
+    canvas: HTMLCanvasElement;
+    charCfg: Record<string, unknown>;
+    emotion?: string;
+    prop?: string;
+    talking?: boolean;
+  },
+): CharacterPreviewController;
+
 export declare function findShotAt<T extends { start: number }>(shots: T[], t: number): T | null;
 export declare function blinkAt(t: number, offset?: number): number;
 export declare function breathAt(t: number, panic?: number): { chestScale: number; shoulderLift: number };

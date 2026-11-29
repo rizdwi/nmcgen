@@ -6,7 +6,17 @@ import {
   compileProjectToStory3DSpec,
   detectStoryMood,
 } from "./story3dCompiler.ts";
-import { blinkAt, breathAt, emotionExpressionAt } from "./story3dRuntime.mjs";
+import { blinkAt, breathAt, createCharacterPreviewStage, emotionExpressionAt } from "./story3dRuntime.mjs";
+import {
+  ANCHOR_ACCESSORY_OPTIONS,
+  ANCHOR_BODY_BUILD_OPTIONS,
+  ANCHOR_MODEL_STYLE_OPTIONS,
+  applyAnchorAssetToList,
+  buildAnchorVisualDescription,
+  CHARACTER_ANCHOR_PRESETS,
+  inferDefaultAnchorProfile,
+  togglePrimaryAnchor,
+} from "./characterAnchor.ts";
 import {
   canConnect,
   createDefaultNode,
@@ -42,7 +52,12 @@ import {
   parseCloudflareRestCredentials,
   shouldSwitchModel,
 } from "./modelRouter.ts";
-import { DEFAULT_EXTENSION_IMAGE_ID, defaultProfiles } from "./presets.ts";
+import {
+  DEFAULT_EXTENSION_IMAGE_ID,
+  DEFAULT_FLOW_EXTENSION_ID,
+  defaultProfiles,
+  isBrowserExtensionImageKind,
+} from "./presets.ts";
 import { mergeProjects, projectToSupabaseRow, packProjectForCloud, unpackProjectFromCloud } from "./supabaseSync.ts";
 import {
   assetAspectFor,
@@ -376,6 +391,14 @@ assert.deepEqual(cfDiscovered.imageModels, [], "Cloudflare Workers AI image mode
 const extDiscovered = classifyAndRankModels("GeminiWebExtension", []);
 assert.deepEqual(extDiscovered.imageModels, ["gemini-web"]);
 assert.ok(defaultProfiles().some((p) => p.id === DEFAULT_EXTENSION_IMAGE_ID && p.kind === "GeminiWebExtension"));
+
+const flowExtDiscovered = classifyAndRankModels("FlowWebExtension", []);
+assert.deepEqual(flowExtDiscovered.imageModels, ["google-flow"]);
+assert.deepEqual(flowExtDiscovered.textModels, []);
+assert.ok(defaultProfiles().some((p) => p.id === DEFAULT_FLOW_EXTENSION_ID && p.kind === "FlowWebExtension"));
+assert.equal(isBrowserExtensionImageKind("GeminiWebExtension"), true);
+assert.equal(isBrowserExtensionImageKind("FlowWebExtension"), true);
+assert.equal(isBrowserExtensionImageKind("CloudflareAI"), false);
 
 assert.equal(detectBase64ImageMime("/9j/4AAQSkZJRg"), "image/jpeg");
 assert.equal(detectBase64ImageMime("iVBORw0KGgoAAA"), "image/png");
@@ -1370,5 +1393,218 @@ assert.ok(story3dZipText.includes("render_story3d_cdp.py"));
 assert.ok(story3dZipText.includes("story3d_runtime.mjs"));
 assert.ok(story3dZipText.includes("vendor/three/three.module.js"));
 assert.ok(story3dZipText.includes("render_3d_mp4.bat"));
+
+// 21. Character Anchor builder, priority locking, Storyboard 2D + Story3D camera/profile sync
+assert.ok(CHARACTER_ANCHOR_PRESETS.length >= 6, "Must expose built-in Indonesian character anchor presets");
+assert.equal(typeof createCharacterPreviewStage, "function", "story3dRuntime must export createCharacterPreviewStage");
+
+const anchorDesc = buildAnchorVisualDescription("Sari", CHARACTER_ANCHOR_PRESETS[1].profile);
+assert.ok(anchorDesc.includes("Sari"), "Visual description must include anchor character name");
+assert.ok(anchorDesc.includes("hoodie"), "Visual description must reflect selected jacket style");
+assert.ok(anchorDesc.includes("#5c2530"), "Visual description must include exact shirt hex color");
+
+const inferredElder = inferDefaultAnchorProfile({
+  name: "Pak Tarno",
+  roleInScript: "Tukang cukur tua misterius",
+  visualDesc: "Pria tua beruban",
+});
+assert.equal(inferredElder.ageGroup, "elder");
+assert.equal(inferredElder.jacketStyle, "shirt");
+
+const baseListForAnchor = [
+  {
+    id: "c_side",
+    name: "Warga Gang",
+    category: "character" as const,
+    roleInScript: "Tokoh figuran",
+    visualDesc: "Adult man in plain tee",
+    approved: true,
+    candidates: [{ id: "img_side", dataUrl: "data:image/jpeg;base64,/9j/SIDE==", createdAt: 1 }],
+    selectedCandidateId: "img_side",
+  },
+];
+const listWithAnchor = applyAnchorAssetToList(baseListForAnchor, {
+  id: "c_anchor_sari",
+  name: "Sari",
+  roleInScript: "Tokoh utama wanita pemberani",
+  profile: CHARACTER_ANCHOR_PRESETS[1].profile,
+  isPrimaryAnchor: true,
+  previewDataUrl: "data:image/jpeg;base64,/9j/ANCHOR==",
+});
+assert.equal(listWithAnchor[0].id, "c_anchor_sari", "Newly created primary anchor must sit at index 0");
+assert.equal(listWithAnchor[0].isAnchor, true);
+assert.equal(listWithAnchor[0].approved, true);
+assert.equal(listWithAnchor[0].candidates.length, 1);
+
+const toggledAnchorOff = togglePrimaryAnchor(listWithAnchor, "c_anchor_sari");
+assert.equal(toggledAnchorOff[0].isAnchor, false);
+const toggledAnchorOn = togglePrimaryAnchor(toggledAnchorOff, "c_side");
+assert.equal(toggledAnchorOn.find((a) => a.id === "c_side")?.isAnchor, true);
+assert.ok(toggledAnchorOn.find((a) => a.id === "c_side")?.anchorProfile, "Toggling anchor on must attach default anchorProfile");
+
+// Storyboard 2D prompt & reference slot locking for Character Anchor
+const anchorAssetPrompt = buildAssetImagePrompt(listWithAnchor[0], "3D stylized cinematic");
+assert.ok(anchorAssetPrompt.includes("Primary locked anchor character identity"));
+
+const anchorNextFramePrompt = buildNextFramePrompt({
+  projectName: "Misteri Lorong",
+  scriptText: "Sari membawa senter menyusuri lorong gelap.",
+  visualStyle: "3D stylized cinematic",
+  aspectRatio: "9:16",
+  approvedAssets: [baseListForAnchor[0], listWithAnchor[0]],
+  previousFrames: [],
+});
+assert.ok(
+  anchorNextFramePrompt.prompt.includes("[KARAKTER ANCHOR TERKUNCI - WAJIB KONSISTEN DI SETIAP PANEL]"),
+  "Storyboard prompt must explicitly label locked Character Anchor",
+);
+assert.ok(
+  anchorNextFramePrompt.prompt.indexOf("c_anchor_sari") < anchorNextFramePrompt.prompt.indexOf("c_side"),
+  "Locked Character Anchor must be listed ahead of non-anchor assets",
+);
+
+const anchorRefs = selectFrameReferences(
+  {
+    id: "fr_anchor_ref",
+    index: 1,
+    title: "Bertemu di Lorong",
+    scriptExcerpt: "Sari menyapa warga.",
+    sceneSummary: "Sari berdiri berhadapan dengan warga.",
+    dialogue: "",
+    shotSize: "MS",
+    cameraAngle: "Front",
+    assetIds: ["c_side", "c_anchor_sari"],
+    sameLocationAsPrev: false,
+    visualPrompt: "Sari talking to bystander",
+    approved: false,
+    candidates: [],
+  },
+  [baseListForAnchor[0], listWithAnchor[0]],
+);
+assert.equal(anchorRefs[0].label, "Sari", "Locked Character Anchor must occupy reference slot 0");
+assert.ok(anchorRefs[0].roleDesc.includes("locked primary anchor character"));
+
+// Story3D compiler: prioritize anchor even when placed second in assets, honor exact anchorProfile,
+// and keep stand_talk + indoor stalk_behind cameras safely inside geometry bounds!
+const anchorStory3dSpec = compileProjectToStory3DSpec(
+  { ...v2Proj, name: "Lorong Hujan" },
+  {
+    ...v2Proj.storyboard!,
+    aspectRatio: "9:16",
+    assets: [baseListForAnchor[0], listWithAnchor[0]],
+    frames: [
+      {
+        id: "f_indoor_talk",
+        index: 1,
+        title: "Bicara di Ruang Tamu",
+        scriptExcerpt: 'Sari: "Ada yang aneh di ruangan ini."',
+        sceneSummary: "Sari berbicara serius di dalam ruang tamu sempit.",
+        dialogue: 'Sari: "Ada yang aneh di ruangan ini."',
+        shotSize: "MS",
+        cameraAngle: "Front",
+        assetIds: [],
+        sameLocationAsPrev: false,
+        visualPrompt: "Sari speaking indoors",
+        approved: true,
+        candidates: [],
+      },
+      {
+        id: "f_indoor_stalk",
+        index: 2,
+        title: "Bisikan di Belakang",
+        scriptExcerpt: 'Warga Gang (berbisik): "Jangan menoleh."',
+        sceneSummary: "Di dalam ruang tunggu, sosok berbisik tepat di belakang Sari.",
+        dialogue: 'Warga Gang (berbisik): "Jangan menoleh."',
+        shotSize: "MCU",
+        cameraAngle: "Front",
+        assetIds: ["c_side", "c_anchor_sari"],
+        sameLocationAsPrev: true,
+        visualPrompt: "Whispering figure right behind Sari indoors",
+        approved: true,
+        candidates: [],
+      },
+    ],
+  },
+);
+assert.equal(anchorStory3dSpec.cast[0].id, "c_anchor_sari", "Anchor protagonist must become cast[0] even if second in assets");
+assert.equal(anchorStory3dSpec.cast[0].isAnchor, true);
+assert.equal(anchorStory3dSpec.cast[0].hairStyle, "long");
+assert.equal(anchorStory3dSpec.cast[0].shirtColor, "#5c2530");
+assert.equal(anchorStory3dSpec.cast[0].jacketStyle, "hoodie");
+assert.equal(anchorStory3dSpec.cast[0].voice.voice, "id-ID-GadisNeural");
+assert.equal(anchorStory3dSpec.shots[0].leadId, "c_anchor_sari", "Unlinked shot must default leadId to locked Character Anchor");
+assert.equal(anchorStory3dSpec.shots[0].prop, "flashlight", "Anchor signatureProp must carry into stand_talk when scene specifies none");
+assert.equal(anchorStory3dSpec.shots[0].isIndoor, true);
+assert.equal(anchorStory3dSpec.shots[0].camera.startLook[2], -1.35, "Indoor stand_talk must look at stageZ=-1.35 (not z=0 wall)");
+assert.ok(
+  anchorStory3dSpec.shots[0].camera.startPos[2] > -3.32 && anchorStory3dSpec.shots[0].camera.startPos[2] < 0,
+  "Indoor stand_talk camera must stay strictly inside room walls (-3.32 < z < 0)",
+);
+assert.equal(anchorStory3dSpec.shots[1].action, "stalk_behind");
+assert.equal(anchorStory3dSpec.shots[1].isIndoor, true);
+assert.equal(anchorStory3dSpec.shots[1].leadId, "c_anchor_sari", "Anchor must remain leadId even when listed second in frame.assetIds");
+assert.ok(
+  anchorStory3dSpec.shots[1].camera.startPos[2] < 0 && anchorStory3dSpec.shots[1].camera.startLook[2] < 0,
+  "Indoor stalk_behind must frame indoor coordinates (z < 0)",
+);
+
+// 22. Multi-style 3D Character Anchors (Low-Poly, Voxel, Toon/Chibi, Clay, Noir) + accessories
+assert.equal(ANCHOR_MODEL_STYLE_OPTIONS.length, 6, "Must offer 6 distinct 3D model styles");
+assert.equal(ANCHOR_BODY_BUILD_OPTIONS.length, 4, "Must offer 4 body builds including chibi");
+assert.equal(ANCHOR_ACCESSORY_OPTIONS.length, 6, "Must offer 6 head/neck 3D accessories");
+
+const lowPolyPreset = CHARACTER_ANCHOR_PRESETS.find((p) => p.profile.modelStyle === "lowpoly");
+const voxelPreset = CHARACTER_ANCHOR_PRESETS.find((p) => p.profile.modelStyle === "voxel");
+const toonChibiPreset = CHARACTER_ANCHOR_PRESETS.find(
+  (p) => p.profile.modelStyle === "toon" && p.profile.bodyBuild === "chibi",
+);
+assert.ok(lowPolyPreset && voxelPreset && toonChibiPreset, "Must include Low-Poly, Voxel, and Toon Chibi presets");
+
+const lowPolyDesc = buildAnchorVisualDescription("Arga", lowPolyPreset!.profile);
+assert.ok(lowPolyDesc.includes("low-poly faceted 3D"), "Low-poly anchor description must inject low-poly keywords");
+assert.ok(lowPolyDesc.includes("baseball cap"), "Accessory must appear in English visual description");
+
+const chibiDesc = buildAnchorVisualDescription("Mika", toonChibiPreset!.profile);
+assert.ok(chibiDesc.includes("cel-shaded toon"), "Toon anchor description must inject cel-shaded keywords");
+assert.ok(chibiDesc.includes("chibi"), "Chibi body build must appear in visual description");
+assert.ok(chibiDesc.includes("scarf"), "Scarf accessory must appear in visual description");
+
+const lowPolyAssets = applyAnchorAssetToList(baseListForAnchor, {
+  id: "c_anchor_arga",
+  name: "Arga",
+  roleInScript: "Petualang low-poly 3D",
+  profile: lowPolyPreset!.profile,
+  isPrimaryAnchor: true,
+});
+const lowPolySpec = compileProjectToStory3DSpec(
+  { ...v2Proj, name: "Pulau Poligon" },
+  {
+    ...v2Proj.storyboard!,
+    aspectRatio: "9:16",
+    assets: lowPolyAssets,
+    frames: [
+      {
+        id: "f_lp_1",
+        index: 1,
+        title: "Hutan Kabut",
+        scriptExcerpt: "Arga berjalan di hutan berkabut.",
+        sceneSummary: "Arga melangkah pelan menyusuri hutan malam berkabut.",
+        dialogue: "Arga berjalan di hutan berkabut.",
+        shotSize: "WS",
+        cameraAngle: "Front",
+        assetIds: ["c_anchor_arga", "c_side"],
+        sameLocationAsPrev: false,
+        visualPrompt: "Low poly forest exploration",
+        approved: true,
+        candidates: [],
+      },
+    ],
+  },
+);
+assert.equal(lowPolySpec.renderStyle, "lowpoly", "Story3D world renderStyle must adopt locked Low-Poly anchor");
+assert.equal(lowPolySpec.cast[0].modelStyle, "lowpoly");
+assert.equal(lowPolySpec.cast[0].bodyBuild, "athletic");
+assert.equal(lowPolySpec.cast[0].accessory, "cap");
+assert.equal(lowPolySpec.cast[1].modelStyle, "lowpoly", "Co-stars without explicit style must harmonize with world renderStyle");
 
 console.log("nmcGen pipeline tests: all passed");

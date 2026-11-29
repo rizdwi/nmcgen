@@ -13,11 +13,16 @@ export const uid = () =>
     : `id_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
 export const DEFAULT_EXTENSION_IMAGE_ID = "default-gemini-web-extension";
+export const DEFAULT_FLOW_EXTENSION_ID = "default-flow-web-extension";
 export const DEFAULT_CLOUDFLARE_ID = "default-cloudflare-ai";
 export const DEFAULT_GEMINI_ID = "default-gemini";
 export const DEFAULT_OPENAI_ID = "default-openai";
 export const DEFAULT_ANTHROPIC_ID = "default-anthropic";
 export const DEFAULT_OLLAMA_ID = "default-ollama";
+
+export function isBrowserExtensionImageKind(kind: ProviderProfile["kind"] | undefined): boolean {
+  return kind === "GeminiWebExtension" || kind === "FlowWebExtension";
+}
 
 export interface VisualStylePreset {
   id: string;
@@ -101,6 +106,16 @@ export const defaultProfiles = (): ProviderProfile[] => [
     baseUrl: "chrome-extension://gemini-image-bridge",
     textModel: "",
     imageModel: "gemini-web",
+    timeoutSecs: 180,
+    autoModel: false,
+  },
+  {
+    id: DEFAULT_FLOW_EXTENSION_ID,
+    name: "Google Flow Extension (Chrome)",
+    kind: "FlowWebExtension",
+    baseUrl: "chrome-extension://gemini-image-bridge/flow",
+    textModel: "",
+    imageModel: "google-flow",
     timeoutSecs: 180,
     autoModel: false,
   },

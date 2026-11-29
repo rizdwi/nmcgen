@@ -1,5 +1,10 @@
 "use client";
-import { DEFAULT_CLOUDFLARE_ID, DEFAULT_EXTENSION_IMAGE_ID, defaultProfiles } from "./presets";
+import {
+  DEFAULT_CLOUDFLARE_ID,
+  DEFAULT_EXTENSION_IMAGE_ID,
+  defaultProfiles,
+  isBrowserExtensionImageKind,
+} from "./presets";
 import type { ImageAspect, NmcProject, NmcSettings, ProviderProfile } from "./types";
 
 const DB_NAME = "nmcgen-db";
@@ -15,7 +20,7 @@ export interface StoredClipVideo {
   clipId: string;
   blob: Blob;
   filename: string;
-  source: "flow-upload" | "omni-api";
+  source: "flow-upload" | "flow-extension" | "omni-api";
   updatedAt: number;
 }
 
@@ -97,7 +102,7 @@ export function loadSettings(): NmcSettings {
     const activeImgProf = merged.profiles.find((p) => p.id === merged.imageProfileId);
     const needsBrowserKey =
       activeImgProf &&
-      activeImgProf.kind !== "GeminiWebExtension" &&
+      !isBrowserExtensionImageKind(activeImgProf.kind) &&
       activeImgProf.kind !== "OpenAICompatible";
     if (
       !activeImgProf ||
@@ -178,7 +183,7 @@ export interface AiCallResponse {
 const EXTENSION_BRIDGE_CHANNEL = "NMCGEN_GEMINI_IMAGE_BRIDGE_V1";
 
 function sendExtensionBridgeRequest<T>(
-  action: "PING_BRIDGE" | "GENERATE_IMAGE_JOB",
+  action: "PING_BRIDGE" | "GENERATE_IMAGE_JOB" | "GENERATE_VIDEO_JOB",
   payload: unknown,
   timeoutMs: number,
   timeoutError: string,
@@ -234,6 +239,8 @@ export interface ExtensionBridgePing {
   version?: string;
   tabConnected?: boolean;
   reason?: string;
+  flowTabConnected?: boolean;
+  flowReason?: string;
   error?: string;
 }
 
@@ -253,16 +260,18 @@ export async function probeGeminiExtensionBridge(): Promise<ExtensionBridgePing>
       timeoutMsg,
     );
   } catch (err) {
-    return { ok: false, tabConnected: false, error: (err as Error).message };
+    return { ok: false, tabConnected: false, flowTabConnected: false, error: (err as Error).message };
   }
 }
 
 export async function callGeminiExtensionImage(payload: {
   prompt: string;
+  target?: "gemini" | "flow";
   aspectRatio?: ImageAspect;
   referenceImages?: string[];
   timeoutMs?: number;
 }): Promise<AiCallResponse> {
+  const target = payload.target === "flow" ? "flow" : "gemini";
   const ping = await probeGeminiExtensionBridge();
   if (!ping.ok) {
     return {
@@ -270,7 +279,14 @@ export async function callGeminiExtensionImage(payload: {
       error: `${ping.error} Pasang folder extension/ dari gemini-image-bridge di chrome://extensions lalu refresh halaman ini.`,
     };
   }
-  if (!ping.tabConnected) {
+  if (target === "flow") {
+    if (!ping.flowTabConnected) {
+      return {
+        ok: false,
+        error: `${ping.flowReason || "Tab Google Flow belum terbuka."} Buka https://labs.google/fx/tools/flow atau https://flow.google.com dan login di Chrome, lalu ulangi.`,
+      };
+    }
+  } else if (!ping.tabConnected) {
     return {
       ok: false,
       error: `${ping.reason || "Tab https://gemini.google.com belum terbuka."} Buka dan login di tab Gemini Web Chrome, lalu ulangi.`,
@@ -287,21 +303,98 @@ export async function callGeminiExtensionImage(payload: {
     }>(
       "GENERATE_IMAGE_JOB",
       {
+        target,
         prompt: payload.prompt,
         aspectRatio: payload.aspectRatio || "",
         referenceImages: payload.referenceImages || [],
         timeoutMs: payload.timeoutMs || 150000,
       },
       240_000,
-      "Ekstensi Gemini Web tidak merespons dalam 240 detik.",
+      target === "flow"
+        ? "Ekstensi Google Flow tidak merespons dalam 240 detik."
+        : "Ekstensi Gemini Web tidak merespons dalam 240 detik.",
     );
     if (!res?.ok || !res.image) {
-      return { ok: false, error: res?.error || "Ekstensi gagal mengambil gambar dari Gemini Web." };
+      return {
+        ok: false,
+        error:
+          res?.error ||
+          (target === "flow"
+            ? "Ekstensi gagal mengambil gambar dari Google Flow."
+            : "Ekstensi gagal mengambil gambar dari Gemini Web."),
+      };
     }
     return {
       ok: true,
       image: res.image,
-      usedModel: res.usedModel || "gemini-web-extension",
+      usedModel: res.usedModel || (target === "flow" ? "google-flow-extension" : "gemini-web-extension"),
+    };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+}
+
+export interface FlowExtensionVideoResponse {
+  ok: boolean;
+  videoDataUrl?: string;
+  src?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  usedModel?: string;
+  refAttachMethod?: string;
+  error?: string;
+  code?: string;
+}
+
+export async function callFlowExtensionVideo(payload: {
+  prompt: string;
+  frames?: string[];
+  aspectRatio?: "9:16" | "16:9";
+  durationSec?: number;
+  timeoutMs?: number;
+}): Promise<FlowExtensionVideoResponse> {
+  const ping = await probeGeminiExtensionBridge();
+  if (!ping.ok) {
+    return {
+      ok: false,
+      error: `${ping.error} Pasang folder extension/ (v2.0.0) dari gemini-image-bridge di chrome://extensions lalu refresh halaman ini.`,
+    };
+  }
+  if (!ping.flowTabConnected) {
+    return {
+      ok: false,
+      error: `${ping.flowReason || "Tab Google Flow belum terbuka."} Klik Buka Flow di Side Panel atau buka https://labs.google/fx/tools/flow, login, lalu ulangi.`,
+    };
+  }
+
+  const jobTimeoutMs = Math.max(60_000, Math.min(540_000, payload.timeoutMs || 420_000));
+  try {
+    const res = await sendExtensionBridgeRequest<FlowExtensionVideoResponse>(
+      "GENERATE_VIDEO_JOB",
+      {
+        target: "flow",
+        prompt: payload.prompt,
+        frames: payload.frames || [],
+        aspectRatio: payload.aspectRatio || "16:9",
+        durationSec: payload.durationSec || 8,
+        timeoutMs: jobTimeoutMs,
+      },
+      jobTimeoutMs + 60_000,
+      `Ekstensi Google Flow tidak membalas dalam ${Math.round((jobTimeoutMs + 60_000) / 1000)} detik.`,
+    );
+    if (!res?.ok || !res.videoDataUrl) {
+      return {
+        ok: false,
+        code: res?.code,
+        error: res?.error || "Ekstensi gagal mengambil berkas video MP4 dari Google Flow.",
+      };
+    }
+    return {
+      ...res,
+      ok: true,
+      usedModel: res.usedModel || "google-flow-extension",
     };
   } catch (err) {
     return { ok: false, error: (err as Error).message };
@@ -319,9 +412,11 @@ export async function callAi(
     referenceImages?: string[];
   } = {},
 ): Promise<AiCallResponse> {
-  if (profile.kind === "GeminiWebExtension") {
+  if (profile.kind === "GeminiWebExtension" || profile.kind === "FlowWebExtension") {
+    const isFlow = profile.kind === "FlowWebExtension";
     if (op === "image") {
       return callGeminiExtensionImage({
+        target: isFlow ? "flow" : "gemini",
         prompt: payload.prompt || "",
         aspectRatio: payload.aspectRatio,
         referenceImages: payload.referenceImages,
@@ -332,6 +427,20 @@ export async function callAi(
       const ping = await probeGeminiExtensionBridge();
       if (!ping.ok) {
         return { ok: false, error: ping.error };
+      }
+      if (isFlow) {
+        return {
+          ok: true,
+          text: ping.flowTabConnected
+            ? "Ekstensi Google Flow Bridge aktif dan tab Google Flow siap untuk generate gambar & video (tanpa API key)."
+            : `Ekstensi aktif, tetapi tab Google Flow belum siap: ${ping.flowReason || "buka https://labs.google/fx/tools/flow"}.`,
+          discovered: {
+            textModels: [],
+            imageModels: ["google-flow"],
+            totalCount: 1,
+            fetchedAt: Date.now(),
+          },
+        };
       }
       return {
         ok: true,
@@ -348,14 +457,14 @@ export async function callAi(
     }
     return {
       ok: false,
-      error: "Gemini Web Extension khusus untuk generate gambar. Gunakan provider teks (mis. Cloudflare Workers AI) untuk naskah & beat.",
+      error: `${isFlow ? "Google Flow Extension" : "Gemini Web Extension"} khusus untuk generate gambar/video. Gunakan provider teks (mis. Cloudflare Workers AI) untuk naskah & beat.`,
     };
   }
 
   if (op === "image" && profile.kind === "CloudflareAI") {
     return {
       ok: false,
-      error: "Generate gambar via Cloudflare Workers AI telah dihapus. Pilih Gemini Web Extension (Chrome) di Pengaturan AI.",
+      error: "Generate gambar via Cloudflare Workers AI telah dihapus. Pilih Gemini Web Extension atau Google Flow Extension di Pengaturan AI.",
     };
   }
 

@@ -330,7 +330,8 @@ export default function StoryboardStep({
     const ordered = reindexStoryboardFrames(curSb.frames, segs);
     const idx = ordered.findIndex((f) => f.id === workingFrame.id);
     const prev = idx > 0 ? ordered[idx - 1] : null;
-    const isExtensionImg = imageProfile.kind === "GeminiWebExtension";
+    const isExtensionImg =
+      imageProfile.kind === "GeminiWebExtension" || imageProfile.kind === "FlowWebExtension";
     const composed = composeStoryboardFramePrompt(workingFrame, curSb, prev, {
       approvedOnly: true,
       refStyle: isExtensionImg ? "natural" : "flux2",
@@ -376,7 +377,13 @@ export default function StoryboardStep({
   const handleGenerateActiveImage = async () => {
     if (!activeFrame || !activeSegment) return;
     setBusy(
-      `Menggambar Segmen ${activeSegment.index} · Panel ${activePanelNum} (${imageProfile.kind === "GeminiWebExtension" ? "Gemini Web Extension" : imageProfile.name})...`,
+      `Menggambar Segmen ${activeSegment.index} · Panel ${activePanelNum} (${
+        imageProfile.kind === "FlowWebExtension"
+          ? "Google Flow Extension"
+          : imageProfile.kind === "GeminiWebExtension"
+            ? "Gemini Web Extension"
+            : imageProfile.name
+      })...`,
     );
     setError("");
     setNotice("");
@@ -462,7 +469,13 @@ export default function StoryboardStep({
 
       if (autoGenOnContinue) {
         setBusy(
-          `Panel ${nextPanelNum}/${targetPanels} (Segmen ${seg.index}) tersusun — menggambar lewat ${imageProfile.kind === "GeminiWebExtension" ? "Gemini Web Extension" : imageProfile.name}...`,
+          `Panel ${nextPanelNum}/${targetPanels} (Segmen ${seg.index}) tersusun - menggambar lewat ${
+            imageProfile.kind === "FlowWebExtension"
+              ? "Google Flow Extension"
+              : imageProfile.kind === "GeminiWebExtension"
+                ? "Gemini Web Extension"
+                : imageProfile.name
+          }...`,
         );
         try {
           await runGenerateFrameImage(indexedNewFrame, nextSb);
@@ -531,7 +544,10 @@ export default function StoryboardStep({
         currentVisualDesc: activeFrame.visualPrompt || activeFrame.sceneSummary,
         instruction,
         visualStyle: sb.visualStyle,
-        refStyle: imageProfile.kind === "GeminiWebExtension" ? "natural" : "flux2",
+        refStyle:
+          imageProfile.kind === "GeminiWebExtension" || imageProfile.kind === "FlowWebExtension"
+            ? "natural"
+            : "flux2",
       });
       const textRes = await callAi(textProfile, "text", built);
       if (textRes.discovered) onSyncDiscoveredModels(textProfile.id, textRes.discovered);
@@ -1246,7 +1262,10 @@ export default function StoryboardStep({
       activeFrame
         ? composeStoryboardFramePrompt(activeFrame, sb, previousFrame, {
             approvedOnly: true,
-            refStyle: imageProfile.kind === "GeminiWebExtension" ? "natural" : "flux2",
+            refStyle:
+          imageProfile.kind === "GeminiWebExtension" || imageProfile.kind === "FlowWebExtension"
+            ? "natural"
+            : "flux2",
           })
         : null,
     [activeFrame, sb, previousFrame, imageProfile.kind],
@@ -2478,12 +2497,19 @@ export default function StoryboardStep({
                   {/* Reference Transparency Bar */}
                   <div className="refTransparencyRow">
                     <span className="mono refLabel">
-                      {imageProfile.kind === "GeminiWebExtension" ? "Acuan Gemini Web:" : "Acuan Gambar:"}
+                      {imageProfile.kind === "FlowWebExtension"
+                        ? "Acuan Google Flow:"
+                        : imageProfile.kind === "GeminiWebExtension"
+                          ? "Acuan Gemini Web:"
+                          : "Acuan Gambar:"}
                     </span>
                     {activeComposed && activeComposed.refs.length > 0 ? (
                       activeComposed.refs.map((r, i) => (
                         <span key={`${r.label}-${i}`} className="refChip mono">
-                          {imageProfile.kind === "GeminiWebExtension" ? `Ref ${i + 1}` : `image ${i}`}: {r.label}
+                          {imageProfile.kind === "GeminiWebExtension" || imageProfile.kind === "FlowWebExtension"
+                            ? `Ref ${i + 1}`
+                            : `image ${i}`}
+                          : {r.label}
                         </span>
                       ))
                     ) : (

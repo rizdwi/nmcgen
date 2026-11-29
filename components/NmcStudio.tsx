@@ -584,11 +584,13 @@ export default function NmcStudio() {
           >
             <SlidersIcon size={14} />
             <span>
-              {imageProfile.kind === "GeminiWebExtension"
-                ? "Gemini Web Ext"
-                : imageProfile.kind === "CloudflareAI"
-                  ? "Cloudflare AI"
-                  : imageProfile.name}
+              {imageProfile.kind === "FlowWebExtension"
+                ? "Google Flow Ext"
+                : imageProfile.kind === "GeminiWebExtension"
+                  ? "Gemini Web Ext"
+                  : imageProfile.kind === "CloudflareAI"
+                    ? "Cloudflare AI"
+                    : imageProfile.name}
             </span>
           </button>
         </div>

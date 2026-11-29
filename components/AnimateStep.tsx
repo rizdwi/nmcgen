@@ -7,11 +7,21 @@ import type {
   ProviderProfile,
   RuntimeStatus,
   StoryAnimationClip,
+  StoryAsset,
   StoryboardData,
 } from "@/lib/types";
 import { DEFAULT_GEMINI_ID } from "@/lib/presets";
 import { compressImageForStorage } from "@/lib/imageUtils";
-import { clipVideoDb, downloadBlob, getApiKey, getKeyHint, setApiKey } from "@/lib/storage";
+import {
+  callFlowExtensionVideo,
+  clipVideoDb,
+  downloadBlob,
+  getApiKey,
+  getKeyHint,
+  probeGeminiExtensionBridge,
+  setApiKey,
+  type ExtensionBridgePing,
+} from "@/lib/storage";
 import {
   ANIMATION_APP_LINKS,
   buildAntigravityGeminiHandoff,
@@ -66,13 +76,17 @@ import {
   type Story3DWeather,
 } from "@/lib/story3dCompiler";
 import { createStory3DStage, type Story3DStageController } from "@/lib/story3dRuntime";
+import { applyAnchorAssetToList } from "@/lib/characterAnchor";
+import CharacterAnchorModal, { type CharacterAnchorSaveDraft } from "./CharacterAnchorModal";
 import {
   CheckIcon,
   CopyIcon,
   DownloadIcon,
+  EditIcon,
   ExternalLinkIcon,
   FilmIcon,
   PlayIcon,
+  PlusIcon,
   RefreshIcon,
   TrashIcon,
   UploadIcon,
@@ -98,7 +112,7 @@ interface RuntimeClipState {
   blobUrl?: string;
   blob?: Blob;
   filename?: string;
-  source?: "flow-upload" | "omni-api";
+  source?: "flow-upload" | "flow-extension" | "omni-api";
   error?: string;
   progressText?: string;
 }
@@ -214,7 +228,11 @@ export default function AnimateStep({
   const [playlistIdx, setPlaylistIdx] = useState(0);
   const [pendingSegmentId, setPendingSegmentId] = useState<string | null>(null);
 
-  // Google Flow Express automation state (Auto-Watch Downloads + Auto-Return + Drag/Drop/Paste)
+  // Google Flow Express automation state (Auto-Watch Downloads + Auto-Return + Drag/Drop/Paste + Direct Extension Bridge)
+  const [flowBridgePing, setFlowBridgePing] = useState<ExtensionBridgePing | null>(null);
+  const [checkingFlowBridge, setCheckingFlowBridge] = useState(false);
+  const [flowBridgeQueueRunning, setFlowBridgeQueueRunning] = useState(false);
+  const flowBridgeCancelRef = useRef(false);
   const [waitingFlowPlanId, setWaitingFlowPlanId] = useState<string | null>(null);
   const [returnedFromFlow, setReturnedFromFlow] = useState(false);
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
@@ -266,6 +284,8 @@ export default function AnimateStep({
   const [story3dWeather, setStory3dWeather] = useState<Story3DWeather>("auto");
   const [story3dNarrator, setStory3dNarrator] = useState<Story3DNarratorVoice>("id-ID-ArdiNeural");
   const [story3dSpeechOverrides, setStory3dSpeechOverrides] = useState<Record<string, Story3DSpeechOverride>>({});
+  const [anchorModalOpen, setAnchorModalOpen] = useState(false);
+  const [editingAnchorAsset, setEditingAnchorAsset] = useState<StoryAsset | null>(null);
   const [cinemaLook, setCinemaLook] = useState<CinemaLook>("showcase");
   const [animAtmosphere, setAnimAtmosphere] = useState<AnimaticAtmosphere>("none");
   const [depthParallax, setDepthParallax] = useState(false);
@@ -872,7 +892,7 @@ export default function AnimateStep({
     plan: OmniClipPlan,
     blob: Blob,
     filename: string,
-    source: "flow-upload" | "omni-api" = "flow-upload",
+    source: "flow-upload" | "flow-extension" | "omni-api" = "flow-upload",
     autoMessage?: string,
   ) => {
     const blobUrl = URL.createObjectURL(blob);
@@ -968,6 +988,132 @@ export default function AnimateStep({
     }
     downloadFramesForPlan(plan);
     setGlobalNotice(`Mengunduh ${files.length} frame (${files.map((f) => f.name).join(" & ")}).`);
+  };
+
+  // Direct automatic video render via Gemini & Flow Chrome Extension (zero API key, zero manual upload)
+  const handleCheckFlowBridge = async ({ silent = false } = {}) => {
+    setCheckingFlowBridge(true);
+    if (!silent) setGlobalError("");
+    try {
+      const ping = await probeGeminiExtensionBridge();
+      setFlowBridgePing(ping);
+      if (!silent) {
+        if (!ping.ok) {
+          setGlobalError(ping.error || "Ekstensi Chrome belum terhubung di halaman ini.");
+        } else if (!ping.flowTabConnected) {
+          setGlobalNotice(
+            `Ekstensi v${ping.version || "2.0.0"} aktif, tetapi tab Google Flow belum siap: ${ping.flowReason || "buka https://labs.google/fx/tools/flow lalu login."}`,
+          );
+        } else {
+          setGlobalNotice("Ekstensi & tab Google Flow siap. Klik Render Otomatis pada klip atau Render Semua Klip.");
+        }
+      }
+      return ping;
+    } finally {
+      setCheckingFlowBridge(false);
+    }
+  };
+
+  useEffect(() => {
+    if (engineTab !== "handoff") return;
+    void handleCheckFlowBridge({ silent: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engineTab]);
+
+  const runFlowExtensionClipJob = async (plan: OmniClipPlan): Promise<boolean> => {
+    setGlobalError("");
+    setClipState(plan.id, {
+      status: "processing",
+      error: undefined,
+      progressText:
+        plan.images.length > 0
+          ? `Mengirim ${plan.images.length} frame keyframe + prompt ke tab Google Flow...`
+          : "Mengirim prompt video ke tab Google Flow...",
+    });
+
+    try {
+      const preparedFrames = await Promise.all(
+        plan.images
+          .slice(0, 2)
+          .map((im) => compressImageForStorage(im.dataUrl, { maxSide: 1024, quality: 0.86 })),
+      );
+
+      setClipState(plan.id, {
+        status: "processing",
+        error: undefined,
+        progressText: "Merender video di Google Flow (menunggu hasil otomatis dari ekstensi)...",
+      });
+
+      const res = await callFlowExtensionVideo({
+        prompt: plan.prompt,
+        frames: preparedFrames,
+        aspectRatio: plan.aspectRatio,
+        durationSec: plan.durationSec,
+        timeoutMs: 420_000,
+      });
+
+      if (!res.ok || !res.videoDataUrl) {
+        throw new Error(res.error || "Render video via ekstensi Google Flow gagal.");
+      }
+
+      const blob = base64DataUrlToBlob(res.videoDataUrl);
+      const ext = res.mimeType?.includes("webm") ? "webm" : "mp4";
+      await attachVideoBlobToPlan(
+        plan,
+        blob,
+        `${plan.id}.${ext}`,
+        "flow-extension",
+        `Video Google Flow untuk ${plan.label} selesai dirender dan otomatis terpasang!`,
+      );
+      return true;
+    } catch (err) {
+      const errState: RuntimeClipState = {
+        ...(clipStatesRef.current[plan.id] ?? { status: "error" }),
+        status: "error",
+        error: (err as Error).message,
+        progressText: undefined,
+      };
+      setClipState(plan.id, errState);
+      persistClipRecord(plan, errState);
+      return false;
+    }
+  };
+
+  const handleAnimateAllViaFlowBridge = async () => {
+    if (plans.length === 0) return;
+    const ping = await handleCheckFlowBridge({ silent: false });
+    if (!ping?.ok || !ping.flowTabConnected) return;
+
+    const pending = plans.filter((p) => !clipStatesRef.current[p.id]?.blobUrl);
+    const targets = pending.length > 0 ? pending : plans;
+
+    flowBridgeCancelRef.current = false;
+    setFlowBridgeQueueRunning(true);
+    setGlobalError("");
+    setGlobalNotice(`Memulai render otomatis ${targets.length} klip berurutan langsung di tab Google Flow...`);
+
+    for (const plan of targets) {
+      if (flowBridgeCancelRef.current) break;
+      setClipState(plan.id, { status: "queued", error: undefined });
+    }
+
+    let okCount = 0;
+    for (const plan of targets) {
+      if (flowBridgeCancelRef.current) break;
+      const ok = await runFlowExtensionClipJob(plan);
+      if (ok) okCount += 1;
+    }
+
+    setFlowBridgeQueueRunning(false);
+    if (!flowBridgeCancelRef.current) {
+      setGlobalNotice(`Antrean Google Flow selesai (${okCount}/${targets.length} klip berhasil terpasang).`);
+    }
+  };
+
+  const handleCancelFlowBridgeQueue = () => {
+    flowBridgeCancelRef.current = true;
+    setFlowBridgeQueueRunning(false);
+    setGlobalNotice("Antrean render Google Flow dihentikan.");
   };
 
   // 1-Tap Flow Express Launch: copy prompt + save Start & End frames + arm return watcher + open Google Flow!
@@ -1526,6 +1672,26 @@ export default function AnimateStep({
     ],
   );
   const story3dSpecKey = useMemo(() => JSON.stringify(story3dSpec), [story3dSpec]);
+  const lockedAnchorAssets = useMemo(
+    () => (sb.assets ?? []).filter((a) => a.category === "character" && a.isAnchor),
+    [sb.assets],
+  );
+  const primaryCharAsset = useMemo(
+    () => lockedAnchorAssets[0] ?? (sb.assets ?? []).find((a) => a.category === "character") ?? null,
+    [lockedAnchorAssets, sb.assets],
+  );
+
+  const handleSaveAnchorFromAnimate = (draft: CharacterAnchorSaveDraft) => {
+    const nextAssets = applyAnchorAssetToList(latestSbRef.current.assets ?? [], draft);
+    const allAcc = nextAssets.length > 0 && nextAssets.every((a) => a.approved);
+    onPatchSb({ assets: nextAssets, assetsApproved: allAcc });
+    setAnchorModalOpen(false);
+    setEditingAnchorAsset(null);
+    setGlobalError("");
+    setGlobalNotice(
+      `Karakter Anchor 3D "${draft.name}" diperbarui. Pratinjau 3D langsung menyesuaikan profil baru.`,
+    );
+  };
   const activeTotalDuration =
     localRenderMode === "story3d" ? story3dSpec.duration : motionTimeline.totalDuration;
   const activeCanRender =
@@ -2242,11 +2408,18 @@ export default function AnimateStep({
             >
               <div className="animateEngineTop">
                 <strong>Google Flow</strong>
-                <span className="metaTag mono" data-tone={watchFolderName ? "ok" : undefined}>
-                  {watchFolderName ? "Pantau Aktif" : `${readyClips.length}/${plans.length} video`}
+                <span
+                  className="metaTag mono"
+                  data-tone={flowBridgePing?.flowTabConnected || watchFolderName ? "ok" : undefined}
+                >
+                  {flowBridgePing?.flowTabConnected
+                    ? "Bridge Aktif"
+                    : watchFolderName
+                      ? "Pantau Aktif"
+                      : `${readyClips.length}/${plans.length} video`}
                 </span>
               </div>
-              <span>Opsional: buat video AI di flow.google.com, lalu pasang MP4 ke sini.</span>
+              <span>Render video AI otomatis lewat ekstensi Google Flow (tanpa API key) atau pasang MP4 manual.</span>
             </button>
 
             <button
@@ -2449,29 +2622,87 @@ export default function AnimateStep({
                 </section>
               ) : null}
 
-              {/* Simple 1-line guide + batch MP4 attach */}
-              <div className="toolbarCard animateGuideBar">
+              {/* Direct Automatic Google Flow Chrome Extension Bridge Card */}
+              <section className="panelCard omniKeyCard">
+                <div className="panelHead">
+                  <div className="metaInline">
+                    <h3>Render Otomatis via Ekstensi Google Flow</h3>
+                    <span
+                      className="statusBadge"
+                      data-tone={
+                        flowBridgePing?.ok && flowBridgePing.flowTabConnected
+                          ? "ok"
+                          : flowBridgePing
+                            ? "warn"
+                            : undefined
+                      }
+                    >
+                      {checkingFlowBridge
+                        ? "Memeriksa..."
+                        : flowBridgePing?.ok && flowBridgePing.flowTabConnected
+                          ? "Tab Flow Siap (Tanpa API Key)"
+                          : flowBridgePing?.ok
+                            ? "Tab Flow Belum Terbuka"
+                            : "Ekstensi Belum Terhubung"}
+                    </span>
+                  </div>
+
+                  <div className="actionGroup">
+                    <button
+                      type="button"
+                      className="btn btnSm"
+                      disabled={checkingFlowBridge || flowBridgeQueueRunning}
+                      onClick={() => void handleCheckFlowBridge({ silent: false })}
+                    >
+                      <RefreshIcon size={13} />
+                      <span>Cek Tab Flow</span>
+                    </button>
+
+                    {flowBridgeQueueRunning ? (
+                      <button
+                        type="button"
+                        className="btn btnDanger btnSm"
+                        onClick={handleCancelFlowBridgeQueue}
+                      >
+                        Hentikan Antrean
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btnPrimary btnSm"
+                        disabled={plans.length === 0}
+                        onClick={() => void handleAnimateAllViaFlowBridge()}
+                      >
+                        <PlayIcon size={13} />
+                        <span>Render Semua di Flow ({plans.length})</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="btn btnSm"
+                      onClick={() => batchVideoInputRef.current?.click()}
+                      title="Pilih beberapa berkas MP4 hasil Google Flow sekaligus untuk dipasang berurutan"
+                    >
+                      <UploadIcon size={13} />
+                      <span>Unggah Banyak MP4</span>
+                    </button>
+                  </div>
+                </div>
                 <p className="fieldHint" style={{ margin: 0 }}>
-                  <strong>Alur cepat:</strong> Klik <strong>Buka Google Flow</strong> pada klip (prompt tersalin &amp;
-                  frame terunduh), buat videonya di Flow, lalu klik <strong>Pasang MP4</strong> atau seret berkas ke
-                  kartu.
+                  Otomatis mengirim <strong>Frame AWAL + AKHIR</strong> dan prompt langsung ke tab{" "}
+                  <code>https://labs.google/fx/tools/flow</code> / <code>flow.google.com</code> lewat ekstensi v2.0.0
+                  lalu menarik MP4 hasilnya ke nmcGen. Jika ada tombol Flow yang berubah, kalibrasi lewat Side Panel
+                  ekstensi (<strong>Bridge &amp; Elemen</strong> -&gt; target <strong>Google Flow</strong>).
                 </p>
-                <button
-                  type="button"
-                  className="btn btnSm"
-                  onClick={() => batchVideoInputRef.current?.click()}
-                  title="Pilih beberapa berkas MP4 hasil Google Flow sekaligus untuk dipasang berurutan"
-                >
-                  <UploadIcon size={13} />
-                  <span>Unggah Banyak MP4</span>
-                </button>
-              </div>
+              </section>
 
               {/* Clean Per-Clip Cards (2 primary buttons per card) */}
               <div className="omniClipGrid">
                 {plans.map((plan, idx) => {
                   const st = clipStates[plan.id];
                   const isWaiting = waitingFlowPlanId === plan.id && !st?.blobUrl;
+                  const isBusyFlowClip = st?.status === "processing" || st?.status === "queued";
                   const cliCmd = buildFlowConnectorCliCommand(plan, {
                     index: idx + 1,
                     folderSlug: flowFolderSlug,
@@ -2484,7 +2715,15 @@ export default function AnimateStep({
                     <article
                       key={plan.id}
                       data-segment-id={plan.segmentId}
-                      data-status={st?.blobUrl ? "ready" : isWaiting ? "processing" : "idle"}
+                      data-status={
+                        st?.blobUrl
+                          ? "ready"
+                          : isBusyFlowClip || isWaiting
+                            ? "processing"
+                            : st?.status === "error"
+                              ? "error"
+                              : "idle"
+                      }
                       data-drag-over={dragOverTarget === plan.id}
                       className="panelCard omniClipCard"
                       onDragOver={(e) => {
@@ -2501,13 +2740,25 @@ export default function AnimateStep({
                         </div>
                         <span
                           className="statusBadge mono"
-                          data-tone={st?.blobUrl ? "ok" : isWaiting ? "warn" : undefined}
+                          data-tone={
+                            st?.blobUrl
+                              ? "ok"
+                              : isBusyFlowClip || isWaiting
+                                ? "warn"
+                                : undefined
+                          }
                         >
-                          {st?.blobUrl
-                            ? "Terpasang"
-                            : isWaiting
-                              ? "Menunggu MP4..."
-                              : `${plan.durationSec} dtk`}
+                          {st?.status === "processing"
+                            ? "Merender..."
+                            : st?.status === "queued"
+                              ? "Mengantre"
+                              : st?.blobUrl
+                                ? "Terpasang"
+                                : st?.status === "error"
+                                  ? "Gagal"
+                                  : isWaiting
+                                    ? "Menunggu MP4..."
+                                    : `${plan.durationSec} dtk`}
                         </span>
                       </div>
 
@@ -2528,16 +2779,39 @@ export default function AnimateStep({
                         </p>
                       )}
 
-                      {/* 2 Core Actions Only */}
+                      {st?.progressText ? (
+                        <div className="alertBox" role="status">
+                          {st.progressText}
+                        </div>
+                      ) : null}
+
+                      {st?.error ? (
+                        <div className="alertBox" data-tone="error" role="alert">
+                          {st.error}
+                        </div>
+                      ) : null}
+
+                      {/* Primary Automatic Flow Bridge Action + Manual Fallback */}
                       <div className="actionGroup">
                         <button
                           type="button"
                           className={st?.blobUrl ? "btn btnSm" : "btn btnPrimary btnSm"}
+                          disabled={isBusyFlowClip || flowBridgeQueueRunning}
+                          onClick={() => void runFlowExtensionClipJob(plan)}
+                          title="Kirim otomatis Frame Awal & Akhir + prompt ke tab Google Flow via ekstensi dan pasang MP4 hasilnya"
+                        >
+                          {st?.blobUrl ? <RefreshIcon size={13} /> : <PlayIcon size={13} />}
+                          <span>{st?.blobUrl ? "Render Ulang (Flow)" : "Render Otomatis (Flow)"}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="btn btnSm"
                           onClick={() => void handleLaunchFlowForClip(plan)}
-                          title="Salin prompt, unduh Frame Awal & Akhir, lalu buka Google Flow"
+                          title="Mode manual: salin prompt, unduh Frame Awal & Akhir, lalu buka Google Flow"
                         >
                           <ExternalLinkIcon size={13} />
-                          <span>Buka Google Flow</span>
+                          <span>Buka Flow Manual</span>
                         </button>
 
                         <button
@@ -3255,6 +3529,54 @@ export default function AnimateStep({
 
               {localRenderMode === "story3d" ? (
                 <>
+                  <div className="anchorSummaryBar" style={{ marginBottom: 10 }}>
+                    <div style={{ minWidth: 200, flex: "1 1 260px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span className="statusBadge mono" data-tone={lockedAnchorAssets.length > 0 ? "ok" : "warn"}>
+                          {lockedAnchorAssets.length > 0 ? "KARAKTER ANCHOR 3D" : "TOKOH 3D OTOMATIS"}
+                        </span>
+                        <strong>
+                          {lockedAnchorAssets.length > 0
+                            ? lockedAnchorAssets.map((a) => a.name).join(", ")
+                            : story3dSpec.cast[0]?.name || "Tokoh Utama"}
+                        </strong>
+                      </div>
+                      <p className="fieldHint" style={{ margin: "3px 0 0" }}>
+                        {lockedAnchorAssets.length > 0
+                          ? "Model 3D, warna pakaian, properti khas, dan suara dialog mengunci persis ke Karakter Anchor di atas."
+                          : "Belum ada Karakter Anchor terkunci. Buat atau edit sekarang agar model 3D utama mengikuti desain pilihan Anda."}
+                      </p>
+                    </div>
+                    <div className="actionGroup">
+                      {primaryCharAsset ? (
+                        <button
+                          type="button"
+                          className="btn btnSm"
+                          disabled={animPlaying || animRecording || localMp4Busy}
+                          onClick={() => {
+                            setEditingAnchorAsset(primaryCharAsset);
+                            setAnchorModalOpen(true);
+                          }}
+                        >
+                          <EditIcon size={13} />
+                          <span>Edit Anchor 3D</span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn btnOk btnSm"
+                        disabled={animPlaying || animRecording || localMp4Busy}
+                        onClick={() => {
+                          setEditingAnchorAsset(null);
+                          setAnchorModalOpen(true);
+                        }}
+                      >
+                        <PlusIcon size={13} />
+                        <span>Buat Karakter Anchor</span>
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="animaticControlGrid">
                     <label className="inlineControl">
                       <span className="fieldLabel">Cakupan:</span>
@@ -3820,6 +4142,15 @@ export default function AnimateStep({
           ) : null}
         </>
       )}
+      <CharacterAnchorModal
+        open={anchorModalOpen}
+        initialAsset={editingAnchorAsset}
+        onClose={() => {
+          setAnchorModalOpen(false);
+          setEditingAnchorAsset(null);
+        }}
+        onSave={handleSaveAnchorFromAnimate}
+      />
     </div>
   );
 }

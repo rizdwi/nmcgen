@@ -211,6 +211,14 @@ export function classifyAndRankModels(
       fetchedAt: Date.now(),
     };
   }
+  if (kind === "FlowWebExtension") {
+    return {
+      textModels: [],
+      imageModels: ["google-flow"],
+      totalCount: 1,
+      fetchedAt: Date.now(),
+    };
+  }
 
   const textSet = new Set<string>();
   const imageSet = new Set<string>();

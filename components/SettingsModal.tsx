@@ -2,7 +2,11 @@
 import React, { useEffect, useState } from "react";
 import type { NmcSettings, ProviderProfile, RuntimeStatus } from "@/lib/types";
 import { detectProviderKindFromKey } from "@/lib/modelRouter";
-import { DEFAULT_CLOUDFLARE_ID, DEFAULT_EXTENSION_IMAGE_ID } from "@/lib/presets";
+import {
+  DEFAULT_CLOUDFLARE_ID,
+  DEFAULT_EXTENSION_IMAGE_ID,
+  isBrowserExtensionImageKind,
+} from "@/lib/presets";
 import { callAi, getKeyHint, setApiKey } from "@/lib/storage";
 import { CloseIcon } from "./Icons";
 
@@ -25,7 +29,7 @@ function profileModelBadge(p: ProviderProfile): string {
   if (!auto && (p.textModel || p.imageModel)) {
     return [p.textModel, p.imageModel].filter(Boolean).join(" / ");
   }
-  if (p.kind === "GeminiWebExtension") {
+  if (isBrowserExtensionImageKind(p.kind)) {
     return "ekstensi Chrome, tanpa API key";
   }
   if (p.kind === "CloudflareAI") {
@@ -167,7 +171,8 @@ export default function SettingsModal({
   const textModels = activeProfile.discoveredTextModels ?? [];
   const imageModels = activeProfile.discoveredImageModels ?? [];
   const isAuto = activeProfile.autoModel !== false;
-  const isExtensionImg = activeProfile.kind === "GeminiWebExtension";
+  const isFlowExt = activeProfile.kind === "FlowWebExtension";
+  const isExtensionImg = isBrowserExtensionImageKind(activeProfile.kind);
   const isCloudflare = activeProfile.kind === "CloudflareAI";
   const cfBindingActive = Boolean(runtime?.workersAiBinding);
   const cfProfile = settings.profiles.find((p) => p.id === DEFAULT_CLOUDFLARE_ID || p.kind === "CloudflareAI");
@@ -220,13 +225,15 @@ export default function SettingsModal({
             </div>
 
             <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
-              {isExtensionImg
-                ? "Gambar aset dan storyboard langsung dijalankan lewat ekstensi Chrome Gemini Web Image Bridge menggunakan tab gemini.google.com yang sudah login, tanpa API key Google."
-                : isCloudflare
-                  ? cfBindingActive
-                    ? "Cloudflare Workers AI terhubung langsung melalui binding Worker untuk generasi teks (naskah, ekstrak aset, & rencana panel). Generate gambar Cloudflare sudah dinonaktifkan."
-                    : "Cloudflare Workers AI dipakai khusus untuk teks saat berjalan di Cloudflare. Untuk mode lokal Node.js, isi ACCOUNT_ID:API_TOKEN di bawah atau jalankan via npm run dev:vinext."
-                  : "Masukkan API key lalu klik Simpan & Deteksi. Sistem langsung mengenali seluruh model teks dan gambar yang didukung akun Anda, lalu otomatis berpindah ke model lain bila terkena limit."}
+              {isFlowExt
+                ? "Gambar aset, storyboard, dan video di Tahap 4 langsung dijalankan lewat ekstensi Chrome menggunakan tab Google Flow (labs.google/fx/tools/flow atau flow.google.com) yang sudah login, tanpa API key Google."
+                : isExtensionImg
+                  ? "Gambar aset dan storyboard langsung dijalankan lewat ekstensi Chrome Gemini & Flow Bridge menggunakan tab gemini.google.com yang sudah login, tanpa API key Google."
+                  : isCloudflare
+                    ? cfBindingActive
+                      ? "Cloudflare Workers AI terhubung langsung melalui binding Worker untuk generasi teks (naskah, ekstrak aset, & rencana panel). Generate gambar Cloudflare sudah dinonaktifkan."
+                      : "Cloudflare Workers AI dipakai khusus untuk teks saat berjalan di Cloudflare. Untuk mode lokal Node.js, isi ACCOUNT_ID:API_TOKEN di bawah atau jalankan via npm run dev:vinext."
+                    : "Masukkan API key lalu klik Simpan & Deteksi. Sistem langsung mengenali seluruh model teks dan gambar yang didukung akun Anda, lalu otomatis berpindah ke model lain bila terkena limit."}
             </p>
 
             <div className="fieldRow">
@@ -276,7 +283,11 @@ export default function SettingsModal({
               ) : null}
             </div>
 
-            {isExtensionImg ? (
+            {isFlowExt ? (
+              <div className="alertBox" data-tone="ok">
+                Pastikan ekstensi <code>gemini-image-bridge/extension</code> (v2.0.0) aktif di <code>chrome://extensions</code> dan tab <code>https://labs.google/fx/tools/flow</code> atau <code>https://flow.google.com</code> terbuka.
+              </div>
+            ) : isExtensionImg ? (
               <div className="alertBox" data-tone="ok">
                 Pastikan ekstensi <code>gemini-image-bridge/extension</code> aktif di <code>chrome://extensions</code> dan tab <code>https://gemini.google.com/app</code> terbuka.
               </div>
@@ -294,13 +305,15 @@ export default function SettingsModal({
               <button type="submit" className="btn btnPrimary btnSm" disabled={detecting}>
                 {detecting
                   ? "Memeriksa koneksi..."
-                  : isExtensionImg
-                    ? "Cek Koneksi Ekstensi & Tab Gemini"
-                    : isCloudflare && cfBindingActive
-                      ? "Muat & Aktifkan Model Teks Workers AI"
-                      : keyDraft.trim()
-                        ? "Simpan & Deteksi Model"
-                        : "Segarkan Daftar Model"}
+                  : isFlowExt
+                    ? "Cek Koneksi Ekstensi & Tab Flow"
+                    : isExtensionImg
+                      ? "Cek Koneksi Ekstensi & Tab Gemini"
+                      : isCloudflare && cfBindingActive
+                        ? "Muat & Aktifkan Model Teks Workers AI"
+                        : keyDraft.trim()
+                          ? "Simpan & Deteksi Model"
+                          : "Segarkan Daftar Model"}
               </button>
               {savedHint ? (
                 <button
@@ -464,7 +477,7 @@ export default function SettingsModal({
                   }
                 >
                   {settings.profiles
-                    .filter((p) => p.kind !== "GeminiWebExtension")
+                    .filter((p) => !isBrowserExtensionImageKind(p.kind))
                     .map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} ({profileModelBadge(p)})
@@ -525,8 +538,8 @@ export default function SettingsModal({
                   </span>
                 </div>
                 <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
-                  Generate gambar aset &amp; panel memakai <strong>Gemini Web Extension (Chrome)</strong> dengan
-                  referensi aset yang sudah di-ACC (tanpa API key Google maupun worker gambar Cloudflare).
+                  Generate gambar aset &amp; panel memakai <strong>Gemini Web Extension</strong> atau{" "}
+                  <strong>Google Flow Extension</strong> dengan referensi aset ACC (tanpa API key Google), dan video di Tahap 4 juga bisa langsung dirender otomatis lewat Google Flow Extension.
                 </p>
               </>
             )}

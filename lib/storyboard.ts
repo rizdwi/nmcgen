@@ -688,12 +688,18 @@ export function parseExtractedStoryAssets(raw: string): StoryAsset[] {
  * Clean, style-faithful English image prompt for generating an Asset reference with FLUX.2 Klein 4B.
  * Strictly obeys visualStyle (never forces "Photorealistic" onto anime/3D/comic/watercolor styles).
  */
-export function buildAssetImagePrompt(asset: Pick<StoryAsset, "name" | "category" | "visualDesc">, visualStyle: string): string {
+export function buildAssetImagePrompt(
+  asset: Pick<StoryAsset, "name" | "category" | "visualDesc"> & { isAnchor?: boolean },
+  visualStyle: string,
+): string {
   const style = (visualStyle || DEFAULT_VISUAL_STYLE).trim();
   const desc = cleanPromptSnippet(asset.visualDesc || asset.name);
 
   if (asset.category === "character") {
-    return `${style}. Clean character reference sheet portrait of one single person standing upright with natural well-proportioned body anatomy, three-quarter to full body view, clear face looking toward camera, centered on a plain solid neutral light-grey studio background. Subject: ${desc}. Exact outfit, hairstyle, and features, single character only, no split panels, no multiple angles, no cropped head, no text, no watermark.`;
+    const anchorClause = asset.isAnchor
+      ? " Primary locked anchor character identity with crisp memorable facial structure, hairstyle, and signature outfit for multi-shot consistency."
+      : "";
+    return `${style}. Clean character reference sheet portrait of one single person standing upright with natural well-proportioned body anatomy, three-quarter to full body view, clear face looking toward camera, centered on a plain solid neutral light-grey studio background. Subject: ${desc}.${anchorClause} Exact outfit, hairstyle, and features, single character only, no split panels, no multiple angles, no cropped head, no text, no watermark.`;
   }
   if (asset.category === "location") {
     return `${style}. Wide establishing background illustration of an empty location with NO people, NO characters, NO silhouettes, and NO temporary movable props. Setting: ${desc}. Strictly match the exact time of day, weather, and lighting atmosphere described, clear foreground, midground, and background depth, single clean frame, no text, no watermark.`;
@@ -727,10 +733,14 @@ export function buildNextFramePrompt(params: {
     params.storySpine || extractStorySpineFromScript(params.scriptText).storySpine
   ).trim();
 
-  const assetCatalog = params.approvedAssets
+  const sortedApprovedAssets = [...params.approvedAssets].sort(
+    (a, b) => Number(Boolean(b.isAnchor)) - Number(Boolean(a.isAnchor)),
+  );
+  const anchorNames = sortedApprovedAssets.filter((a) => a.isAnchor).map((a) => a.name);
+  const assetCatalog = sortedApprovedAssets
     .map(
       (a) =>
-        `- id="${a.id}" | nama="${a.name}" | jenis=${a.category} | peran="${a.roleInScript}" | visual="${a.visualDesc}"`,
+        `- id="${a.id}" | nama="${a.name}" | jenis=${a.category}${a.isAnchor ? " | [KARAKTER ANCHOR TERKUNCI - WAJIB KONSISTEN DI SETIAP PANEL]" : ""} | peran="${a.roleInScript}" | visual="${a.visualDesc}"`,
     )
     .join("\n");
 
@@ -808,6 +818,9 @@ export function buildNextFramePrompt(params: {
       `7. Set sameLocationAsPrev = ${panelNum > 1 ? "true jika masih di lokasi/ruang yang sama dengan panel sebelumnya, atau false jika kamera berpindah ke ruang baru / pure insert POV berbeda" : "false jika lokasi atau suasana segmen ini berganti dari segmen sebelumnya, atau true hanya jika persis di tempat & momen yang sama"}.`,
       `8. Set segmentFinished = ${panelNum >= targetPanels ? "true" : "false"} (true jika panel ini menutup Segmen ${seg?.index ?? 1}). Set storyFinished = ${isLastSegment && panelNum >= targetPanels ? "true" : "false"} (true HANYA jika ini penutup akhir seluruh cerita).`,
       `9. Field visualPrompt WAJIB 100% bahasa Inggris murni (50-85 kata), wajib menjaga waktu hari, cuaca, warna pencahayaan (${seg?.locationHint || "sesuai naskah"}), dan proporsi tubuh karakter yang konsisten. TANPA nama gaya seni, TANPA teks Indonesia / simbol @.`,
+      anchorNames.length > 0
+        ? `10. KARAKTER ANCHOR TERKUNCI (${anchorNames.join(", ")}): kapan pun tokoh anchor ini tampil di adegan, WAJIB sertakan id-nya di assetIds dan pertahankan wajah, gaya rambut, warna pakaian, serta ciri khasnya tetap sama persis.`
+        : "",
       params.userDirection?.trim()
         ? `\nARAHAN KHUSUS PENGGUNA UNTUK PANEL ${panelNum} (WAJIB DIIKUTI):\n${params.userDirection.trim()}`
         : "",
@@ -939,7 +952,9 @@ export function selectFrameReferences(
 
   const isTightShot = frame.shotSize === "CU" || frame.shotSize === "ECU";
 
-  const chars = selectedAssets.filter((a) => a.category === "character" && Boolean(getSelectedAssetImage(a)));
+  const chars = selectedAssets
+    .filter((a) => a.category === "character" && Boolean(getSelectedAssetImage(a)))
+    .sort((a, b) => Number(Boolean(b.isAnchor)) - Number(Boolean(a.isAnchor)));
   const props = selectedAssets.filter((a) => a.category === "prop" && Boolean(getSelectedAssetImage(a)));
   const locs = selectedAssets.filter((a) => a.category === "location" && Boolean(getSelectedAssetImage(a)));
 
@@ -951,7 +966,7 @@ export function selectFrameReferences(
       kind: "asset",
       label: a.name,
       roleDesc: a.category === "character"
-        ? `character ${a.name} (${a.visualDesc.slice(0, 140)})`
+        ? `${a.isAnchor ? "locked primary anchor character" : "character"} ${a.name} (${a.visualDesc.slice(0, 140)})`
         : a.category === "location"
           ? `environment/location ${a.name}`
           : `object ${a.name}`,

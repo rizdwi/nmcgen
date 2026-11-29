@@ -28,11 +28,14 @@ import {
   parseQuickEditResponse,
   trimCandidates,
 } from "@/lib/storyboard";
+import { applyAnchorAssetToList, togglePrimaryAnchor } from "@/lib/characterAnchor";
+import CharacterAnchorModal, { type CharacterAnchorSaveDraft } from "./CharacterAnchorModal";
 import {
   ArrowRightIcon,
   CheckIcon,
   CopyIcon,
   DownloadIcon,
+  EditIcon,
   ExternalLinkIcon,
   PlusIcon,
   RefreshIcon,
@@ -115,6 +118,8 @@ export default function AssetsStep({
   const [includeExistingFlow, setIncludeExistingFlow] = useState(false);
   const [watchFolderName, setWatchFolderName] = useState("");
   const [folderWatchSupported, setFolderWatchSupported] = useState(false);
+  const [anchorModalOpen, setAnchorModalOpen] = useState(false);
+  const [editingAnchorAsset, setEditingAnchorAsset] = useState<StoryAsset | null>(null);
 
   const abortRef = useRef(false);
   const errorBoxRef = useRef<HTMLDivElement | null>(null);
@@ -134,6 +139,10 @@ export default function AssetsStep({
   const allApproved = counts.total > 0 && counts.approved === counts.total;
   const canProceed = counts.approved > 0;
   const flowFolderSlug = useMemo(() => buildFlowImageFolderSlug(projectName, "assets"), [projectName]);
+  const anchorCharacters = useMemo(
+    () => sb.assets.filter((a) => a.category === "character" && a.isAnchor),
+    [sb.assets],
+  );
 
   useEffect(() => {
     setFolderWatchSupported(typeof window !== "undefined" && "showDirectoryPicker" in window);
@@ -275,7 +284,10 @@ export default function AssetsStep({
         currentVisualDesc: asset.visualDesc,
         instruction,
         visualStyle: sb.visualStyle,
-        refStyle: imageProfile.kind === "GeminiWebExtension" ? "natural" : "flux2",
+        refStyle:
+          imageProfile.kind === "GeminiWebExtension" || imageProfile.kind === "FlowWebExtension"
+            ? "natural"
+            : "flux2",
       });
       const textRes = await callAi(textProfile, "text", built);
       if (textRes.discovered) onSyncDiscoveredModels(textProfile.id, textRes.discovered);
@@ -586,6 +598,40 @@ export default function AssetsStep({
     commitAssets([...latestAssetsRef.current, created]);
   };
 
+  const handleOpenCreateAnchor = () => {
+    setEditingAnchorAsset(null);
+    setAnchorModalOpen(true);
+  };
+
+  const handleOpenEditAnchor = (asset: StoryAsset) => {
+    setEditingAnchorAsset(asset);
+    setAnchorModalOpen(true);
+  };
+
+  const handleSaveAnchor = (draft: CharacterAnchorSaveDraft) => {
+    const nextAssets = applyAnchorAssetToList(latestAssetsRef.current, draft);
+    commitAssets(nextAssets);
+    setAnchorModalOpen(false);
+    setEditingAnchorAsset(null);
+    setError("");
+    setNotice(
+      draft.isPrimaryAnchor
+        ? `Karakter Anchor "${draft.name}" dikunci dan siap dipakai konsisten di Storyboard 2D serta Animasi 3D.`
+        : `Profil karakter "${draft.name}" berhasil disimpan.`,
+    );
+  };
+
+  const handleToggleAnchor = (asset: StoryAsset) => {
+    const nextAssets = togglePrimaryAnchor(latestAssetsRef.current, asset.id);
+    commitAssets(nextAssets);
+    setError("");
+    setNotice(
+      asset.isAnchor
+        ? `Status Karakter Anchor dilepas dari "${asset.name}".`
+        : `"${asset.name}" dikunci sebagai Karakter Anchor proyek ini.`,
+    );
+  };
+
   const handleDeleteAsset = (assetId: string) => {
     commitAssets(latestAssetsRef.current.filter((a) => a.id !== assetId));
   };
@@ -668,6 +714,16 @@ export default function AssetsStep({
             <PlusIcon size={14} />
             <span>Tambah Aset</span>
           </button>
+          <button
+            type="button"
+            className={`btn btnSm ${anchorCharacters.length === 0 ? "btnOk" : ""}`}
+            disabled={isBusy}
+            onClick={handleOpenCreateAnchor}
+            title="Buat dan kunci karakter anchor 3D beserta foto referensi (0 kredit)"
+          >
+            <PlusIcon size={14} />
+            <span>Buat Karakter Anchor</span>
+          </button>
         </div>
 
         <div className="actionGroup">
@@ -696,6 +752,37 @@ export default function AssetsStep({
           )}
         </div>
       </div>
+
+      {anchorCharacters.length > 0 ? (
+        <div className="anchorSummaryBar" role="region" aria-label="Karakter Anchor aktif">
+          <div style={{ minWidth: 200, flex: "1 1 260px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span className="statusBadge mono" data-tone="ok">
+                KARAKTER ANCHOR TERKUNCI ({anchorCharacters.length})
+              </span>
+              <strong>{anchorCharacters.map((a) => a.name).join(", ")}</strong>
+            </div>
+            <p className="fieldHint" style={{ margin: "3px 0 0" }}>
+              Diprioritaskan pada slot referensi utama Storyboard 2D dan dikunci sebagai pemeran utama 3D dengan profil fisik, pakaian, serta suara persis.
+            </p>
+          </div>
+          <div className="actionGroup">
+            <button
+              type="button"
+              className="btn btnSm"
+              disabled={isBusy}
+              onClick={() => handleOpenEditAnchor(anchorCharacters[0])}
+            >
+              <EditIcon size={13} />
+              <span>Edit Anchor 3D</span>
+            </button>
+            <button type="button" className="btn btnSm" disabled={isBusy} onClick={handleOpenCreateAnchor}>
+              <PlusIcon size={13} />
+              <span>Tambah Anchor</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Collapsible Zero-API-Quota Flow Connector Image Runner (Nano Banana 2 Lite · 0 Flow Credits) */}
       {sb.assets.length > 0 ? (
@@ -920,18 +1007,28 @@ export default function AssetsStep({
         <div className="emptyPanel">
           <h3>Belum ada aset terekstrak</h3>
           <p>
-            Klik tombol di bawah agar AI membaca keseluruhan naskah dan mendaftar karakter, lokasi, dan properti yang
-            dibutuhkan secara persis.
+            Ekstrak karakter, lokasi, dan properti langsung dari naskah, atau buat Karakter Anchor 3D terlebih dahulu agar wajah dan gaya tokoh utama langsung terkunci.
           </p>
-          <button
-            type="button"
-            className="btn btnPrimary"
-            disabled={isBusy || !sb.scriptText.trim()}
-            onClick={() => void onReExtractAssets()}
-          >
-            <SparklesIcon size={15} />
-            <span>Ekstrak Aset &amp; Karakter dari Naskah</span>
-          </button>
+          <div className="actionGroup" style={{ justifyContent: "center" }}>
+            <button
+              type="button"
+              className="btn btnPrimary"
+              disabled={isBusy || !sb.scriptText.trim()}
+              onClick={() => void onReExtractAssets()}
+            >
+              <SparklesIcon size={15} />
+              <span>Ekstrak Aset &amp; Karakter dari Naskah</span>
+            </button>
+            <button
+              type="button"
+              className="btn btnOk"
+              disabled={isBusy}
+              onClick={handleOpenCreateAnchor}
+            >
+              <PlusIcon size={15} />
+              <span>Buat Karakter Anchor 3D</span>
+            </button>
+          </div>
         </div>
       ) : (
         <div className="assetGrid">
@@ -945,6 +1042,7 @@ export default function AssetsStep({
                 key={asset.id}
                 className="assetCard"
                 data-approved={asset.approved}
+                data-anchor={Boolean(asset.isAnchor)}
               >
                 <div className="assetCardHeader">
                   <div className="assetTitleGroup">
@@ -956,15 +1054,25 @@ export default function AssetsStep({
                       className="catSelect"
                       value={asset.category}
                       disabled={isBusy}
-                      onChange={(e) =>
-                        updateAsset(asset.id, { category: e.target.value as AssetCategory, approved: false })
-                      }
+                      onChange={(e) => {
+                        const nextCat = e.target.value as AssetCategory;
+                        updateAsset(asset.id, {
+                          category: nextCat,
+                          approved: false,
+                          ...(nextCat !== "character" ? { isAnchor: false } : {}),
+                        });
+                      }}
                     >
                       <option value="character">Karakter</option>
                       <option value="location">Lokasi</option>
                       <option value="prop">Properti</option>
                     </select>
                     <span className="metaTag mono">{aspect}</span>
+                    {asset.category === "character" && asset.isAnchor ? (
+                      <span className="statusBadge mono" data-tone="ok" title="Dikunci sebagai Karakter Anchor utama">
+                        ANCHOR
+                      </span>
+                    ) : null}
                   </div>
 
                   <button
@@ -1035,6 +1143,32 @@ export default function AssetsStep({
                     onChange={(e) => updateAsset(asset.id, { roleInScript: e.target.value })}
                     placeholder="Deskripsi singkat sesuai naskah (bahasa Indonesia)..."
                   />
+
+                  {/* Character Anchor 3D controls */}
+                  {asset.category === "character" ? (
+                    <div className="anchorAssetBar">
+                      <button
+                        type="button"
+                        className={`btn btnSm ${asset.isAnchor ? "btnOk" : ""}`}
+                        disabled={isBusy}
+                        onClick={() => handleToggleAnchor(asset)}
+                        title="Kunci atau lepas karakter ini sebagai Karakter Anchor"
+                      >
+                        <CheckIcon size={12} />
+                        <span>{asset.isAnchor ? "Anchor Terkunci" : "Jadikan Anchor"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btnSm"
+                        disabled={isBusy}
+                        onClick={() => handleOpenEditAnchor(asset)}
+                        title="Buka editor Karakter Anchor 3D untuk atur rambut, baju, properti, suara, dan foto 3D"
+                      >
+                        <EditIcon size={12} />
+                        <span>Edit Anchor 3D</span>
+                      </button>
+                    </div>
+                  ) : null}
 
                   {/* Image actions */}
                   <div className="assetActionRow">
@@ -1129,6 +1263,16 @@ export default function AssetsStep({
           })}
         </div>
       )}
+
+      <CharacterAnchorModal
+        open={anchorModalOpen}
+        initialAsset={editingAnchorAsset}
+        onClose={() => {
+          setAnchorModalOpen(false);
+          setEditingAnchorAsset(null);
+        }}
+        onSave={handleSaveAnchor}
+      />
     </div>
   );
 }

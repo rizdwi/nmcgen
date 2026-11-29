@@ -4,6 +4,9 @@
 
 import type {
   CameraAngle,
+  CharacterAnchorAccessory,
+  CharacterAnchorBodyBuild,
+  CharacterAnchorModelStyle,
   NmcProject,
   ShotSize,
   StoryAsset,
@@ -86,7 +89,12 @@ export interface Story3DCharacter {
   shirtColor: string;
   pantsColor: string;
   jacketStyle: "denim" | "shirt" | "hoodie" | "cloak";
+  modelStyle?: CharacterAnchorModelStyle;
+  bodyBuild?: CharacterAnchorBodyBuild;
+  accessory?: CharacterAnchorAccessory;
   voice: Story3DVoiceProfile;
+  isAnchor?: boolean;
+  signatureProp?: Story3DPropKind;
 }
 
 export interface Story3DCameraTrack {
@@ -165,6 +173,7 @@ export interface Story3DSpec {
   duration: number;
   mood: Story3DMood;
   weather: Story3DResolvedWeather;
+  renderStyle?: CharacterAnchorModelStyle;
   accent: string;
   narratorVoice: Story3DNarratorVoice;
   showHeader: boolean;
@@ -269,6 +278,42 @@ export function detectStoryWeather(text: string, mood: Story3DMood): Story3DReso
 }
 
 function inferCharacterFromAsset(asset: StoryAsset, idx: number, mood: Story3DMood): Story3DCharacter {
+  // Explicit Character Anchor profile bypasses regex guesswork so 3D cast matches user design 1:1.
+  if (asset.anchorProfile) {
+    const p = asset.anchorProfile;
+    const fx: Story3DVoiceProfile["fx"] =
+      p.role === "shadow"
+        ? "whisper"
+        : p.ageGroup === "elder" || (p.role === "antagonist" && mood === "horror")
+          ? "elder_room"
+          : "indoor";
+    return {
+      id: asset.id || `char_${idx + 1}`,
+      name: cleanText(asset.name) || `Tokoh ${idx + 1}`,
+      role: p.role,
+      gender: p.gender,
+      ageGroup: p.ageGroup,
+      scale: clamp(Number(p.scale) || 1.0, 0.85, 1.18),
+      skinTone: p.skinTone,
+      hairStyle: p.hairStyle,
+      hairColor: p.hairColor || "#101318",
+      shirtColor: p.shirtColor || "#1a2e46",
+      pantsColor: p.pantsColor || "#11151b",
+      jacketStyle: p.jacketStyle,
+      modelStyle: p.modelStyle || "stylized",
+      bodyBuild: p.bodyBuild || "standard",
+      accessory: p.accessory || "none",
+      voice: {
+        voice: p.voiceId || (p.gender === "female" ? "id-ID-GadisNeural" : "id-ID-ArdiNeural"),
+        rate: p.voiceRate || "+6%",
+        pitch: p.voicePitch || "+0Hz",
+        fx,
+      },
+      isAnchor: Boolean(asset.isAnchor),
+      signatureProp: p.signatureProp && p.signatureProp !== "none" ? p.signatureProp : undefined,
+    };
+  }
+
   const blob = `${asset.name} ${asset.roleInScript} ${asset.visualDesc}`.toLowerCase();
   const isShadow = /(bayangan|sosok|hantu|arwah|siluet|shadow|entity|iblis|setan)/.test(blob);
   const isElder = /(pak |bu |kakek|nenek|tua|lansia|uban|old|elder|barber|tukang cukur|pendeta|dukun)/.test(blob);
@@ -353,11 +398,25 @@ function inferCharacterFromAsset(asset: StoryAsset, idx: number, mood: Story3DMo
     pantsColor: isShadow ? "#040507" : "#11151b",
     jacketStyle,
     voice,
+    isAnchor: Boolean(asset.isAnchor),
   };
 }
 
+function anchorSortRank(a: StoryAsset): number {
+  if (!a.isAnchor) return 2;
+  if (a.anchorProfile?.role === "antagonist" || a.anchorProfile?.role === "shadow") return 1;
+  return 0;
+}
+
 function buildDefaultCast(sb: StoryboardData, mood: Story3DMood): Story3DCharacter[] {
-  const charAssets = (sb.assets ?? []).filter((a) => a.category === "character");
+  const charAssets = (sb.assets ?? [])
+    .filter((a) => a.category === "character")
+    .map((asset, origIdx) => ({ asset, origIdx }))
+    .sort((x, y) => {
+      const rankDiff = anchorSortRank(x.asset) - anchorSortRank(y.asset);
+      return rankDiff !== 0 ? rankDiff : x.origIdx - y.origIdx;
+    })
+    .map((x) => x.asset);
   if (charAssets.length > 0) {
     return charAssets.slice(0, 4).map((a, i) => inferCharacterFromAsset(a, i, mood));
   }
@@ -620,6 +679,8 @@ function computeShotCamera(
   shotSize: ShotSize,
   angle: CameraAngle,
   isPortrait: boolean,
+  env: Story3DEnvironment = "indoor_room",
+  isIndoor = true,
 ): Story3DCameraTrack {
   const fovBoost = isPortrait ? 6 : 0;
   if (action === "walk_in") {
@@ -663,6 +724,16 @@ function computeShotCamera(
     };
   }
   if (action === "stalk_behind") {
+    if (isIndoor) {
+      return {
+        startPos: [0.02, 1.50, -3.14],
+        endPos: [0.02, 1.48, -2.90],
+        startLook: [0.04, 1.40, -1.65],
+        endLook: [0.04, 1.40, -1.65],
+        startFov: 38 + fovBoost,
+        endFov: 34 + fovBoost,
+      };
+    }
     return {
       startPos: [-0.26, 1.54, 1.48],
       endPos: [-0.08, 1.52, 1.95],
@@ -693,17 +764,46 @@ function computeShotCamera(
     };
   }
 
-  // Generic framing driven by ShotSize + CameraAngle for stand_talk / confront
-  const distBySize: Record<ShotSize, number> = { WS: 4.2, MS: 2.8, MCU: 2.0, CU: 1.45, ECU: 1.15 };
-  const d = distBySize[shotSize] ?? 2.6;
-  const xOff = angle === "Side 90" ? d * 0.85 : angle === "Rear 3/4" ? -d * 0.65 : 0.38;
-  const yOff = angle === "High" ? 2.15 : angle === "Low" ? 1.12 : 1.56;
+  // Generic framing driven by ShotSize + CameraAngle for stand_talk / confront,
+  // synchronized with story3dRuntime stageZ (avoiding z=0 wall collision and room bounds).
+  const isForest = env === "forest_mist";
+  const stageZ = isForest ? 0.0 : isIndoor ? -1.35 : 2.65;
+  const distBySize: Record<ShotSize, number> = { WS: 3.8, MS: 2.6, MCU: 2.0, CU: 1.45, ECU: 1.15 };
+  const d = distBySize[shotSize] ?? 2.4;
+  const yOff = angle === "High" ? 2.12 : angle === "Low" ? 1.12 : 1.56;
+
+  if (isIndoor && !isForest) {
+    const dIndoor = clamp(d, 1.15, 1.68);
+    const camX = clamp(angle === "Side 90" ? 1.42 : angle === "Rear 3/4" ? -0.92 : 0.36, -1.55, 1.55);
+    const camZ =
+      angle === "Rear 3/4"
+        ? clamp(stageZ + 0.92, -0.62, -0.35)
+        : clamp(stageZ - dIndoor, -3.08, -2.25);
+    const endZ =
+      angle === "Rear 3/4"
+        ? clamp(stageZ + 0.78, -0.72, -0.45)
+        : clamp(stageZ - dIndoor * 0.88, -2.96, -2.18);
+    return {
+      startPos: [camX, clamp(yOff, 1.12, 2.15), camZ],
+      endPos: [camX * 0.74, clamp(yOff - 0.04, 1.10, 2.12), endZ],
+      startLook: [0, 1.44, stageZ],
+      endLook: [0, 1.46, stageZ],
+      startFov: 44 + fovBoost,
+      endFov: 40 + fovBoost,
+    };
+  }
+
+  const xOff = clamp(angle === "Side 90" ? d * 0.72 : angle === "Rear 3/4" ? -d * 0.55 : 0.38, -2.2, 2.2);
   const zSign = angle === "Rear 3/4" ? -1 : 1;
+  const rawStartZ = stageZ + zSign * d;
+  const rawEndZ = stageZ + zSign * (d * 0.84);
+  const startZ = !isForest && rawStartZ < 0.45 ? 0.55 : rawStartZ;
+  const endZ = !isForest && rawEndZ < 0.45 ? 0.55 : rawEndZ;
   return {
-    startPos: [xOff, yOff, zSign * d],
-    endPos: [xOff * 0.72, yOff - 0.04, zSign * (d * 0.84)],
-    startLook: [0, 1.44, 0],
-    endLook: [0, 1.46, 0],
+    startPos: [xOff, yOff, startZ],
+    endPos: [xOff * 0.72, yOff - 0.04, endZ],
+    startLook: [0, 1.44, stageZ],
+    endLook: [0, 1.46, stageZ],
     startFov: 44 + fovBoost,
     endFov: 40 + fovBoost,
   };
@@ -865,8 +965,8 @@ export function compileProjectToStory3DSpec(
     cursor = end;
 
     const { env, isIndoor } = inferEnvironment(frameText, mood);
-    const prop = inferProp(frameText, propAssets);
-    const action = inferAction(frameText, i, sourceFrames.length, isIndoor, prop);
+    const sceneProp = inferProp(frameText, propAssets);
+    const action = inferAction(frameText, i, sourceFrames.length, isIndoor, sceneProp);
     const emotion = inferEmotion(frameText, mood, action);
     const lighting = inferLighting(frameText, mood, env, action);
     const hasMirror = action === "mirror_reveal" || /(cermin|mirror|pantulan)/.test(frameText.toLowerCase());
@@ -874,14 +974,27 @@ export function compileProjectToStory3DSpec(
     const signText: string | null = extractSignText(frameText) || (lighting === "dark_abandoned" ? prevSign || "TUTUP" : null);
     if (signText) prevSign = signText;
 
-    // Resolve cast present in this shot (prioritize explicit assetIds, else match names)
+    // Resolve cast present in this shot (locked Character Anchor takes lead priority)
     const linkedChars = cast.filter((c) => fr.assetIds.includes(c.id));
-    const leadId = linkedChars[0]?.id || leadDefault;
+    const anchorLinked = linkedChars.find((c) => c.isAnchor && c.role === "protagonist") ?? linkedChars.find((c) => c.isAnchor);
+    const leadId = anchorLinked?.id || linkedChars[0]?.id || leadDefault;
     const otherId =
       linkedChars.find((c) => c.id !== leadId)?.id ||
       (action === "gesture_invite" || action === "sit_chair" || action === "stalk_behind" || action === "confront"
         ? otherDefault
         : null);
+
+    // Carry anchor signatureProp cleanly when the scene text does not dictate another prop
+    const leadChar = cast.find((c) => c.id === leadId);
+    const otherChar = otherId ? cast.find((c) => c.id === otherId) : undefined;
+    let prop: Story3DPropKind = sceneProp;
+    if (prop === "none") {
+      if (otherChar?.signatureProp && (action === "gesture_invite" || action === "sit_chair" || action === "stalk_behind")) {
+        prop = otherChar.signatureProp;
+      } else if (leadChar?.signatureProp && (action === "walk_in" || action === "stand_talk" || action === "confront")) {
+        prop = leadChar.signatureProp;
+      }
+    }
 
     const speech = classifySpeechLine({
       rawDialogue: fr.dialogue || fr.scriptExcerpt || "",
@@ -936,7 +1049,7 @@ export function compileProjectToStory3DSpec(
       prop,
       shotSize: fr.shotSize || "MS",
       cameraAngle: fr.cameraAngle || "Front",
-      camera: computeShotCamera(action, fr.shotSize || "MS", fr.cameraAngle || "Front", isPortrait),
+      camera: computeShotCamera(action, fr.shotSize || "MS", fr.cameraAngle || "Front", isPortrait, env, isIndoor),
       speech,
       callout,
       sfx: buildShotSfx(action, emotion, prop, start, duration, signText),
@@ -951,6 +1064,28 @@ export function compileProjectToStory3DSpec(
     studio: "NMCGEN STUDIO · 3D STORY",
   };
 
+  const primaryAnchorStyle = cast.find((c) => c.isAnchor)?.modelStyle ?? cast[0]?.modelStyle;
+  const visualStyleLower = (sb.visualStyle || "").toLowerCase();
+  const inferredRenderStyle: CharacterAnchorModelStyle =
+    primaryAnchorStyle && primaryAnchorStyle !== "stylized"
+      ? primaryAnchorStyle
+      : /(low[\s-]?poly|faceted|ps1|psx)/.test(visualStyleLower)
+        ? "lowpoly"
+        : /(voxel|blocky|minecraft)/.test(visualStyleLower)
+          ? "voxel"
+          : /(toon|cel[\s-]?shad|anime|manga|komik)/.test(visualStyleLower)
+            ? "toon"
+            : /(clay|stop[\s-]?motion|plastisin)/.test(visualStyleLower)
+              ? "clay"
+              : /(noir|monochrome|hitam putih)/.test(visualStyleLower)
+                ? "noir"
+                : primaryAnchorStyle || "stylized";
+
+  const styledCast = cast.map((c) => ({
+    ...c,
+    modelStyle: c.modelStyle ?? inferredRenderStyle,
+  }));
+
   return {
     version: 1,
     engine: "story3d",
@@ -963,6 +1098,7 @@ export function compileProjectToStory3DSpec(
     duration: totalDur,
     mood,
     weather,
+    renderStyle: inferredRenderStyle,
     accent: accentByMood[mood],
     narratorVoice: opts.narratorVoice ?? "id-ID-ArdiNeural",
     showHeader: opts.showHeader !== false,
@@ -972,7 +1108,7 @@ export function compileProjectToStory3DSpec(
     audioVolume: clamp(opts.audioVolume ?? 0.88, 0.05, 1.2),
     customAudioFile: opts.customAudioFile ?? null,
     finalCutSec: mood === "horror" && totalDur >= 4.0 ? Number((totalDur - 0.35).toFixed(3)) : totalDur,
-    cast,
+    cast: styledCast,
     shots,
   };
 }

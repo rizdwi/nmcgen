@@ -33,6 +33,7 @@ const joinUrl = (base: string, tail: string) => base.replace(/\/+$/, "") + tail;
 
 const DEFAULT_FALLBACK_TEXT: Record<ProviderKind, string[]> = {
   GeminiWebExtension: [],
+  FlowWebExtension: [],
   CloudflareAI: CLOUDFLARE_FREE_TEXT_MODELS,
   Gemini: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-argon", "gemini-4-hydrogen"],
   OpenAI: ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"],
@@ -42,6 +43,7 @@ const DEFAULT_FALLBACK_TEXT: Record<ProviderKind, string[]> = {
 
 const DEFAULT_FALLBACK_IMAGE: Record<ProviderKind, string[]> = {
   GeminiWebExtension: [],
+  FlowWebExtension: [],
   CloudflareAI: [],
   Gemini: ["gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"],
   OpenAI: ["gpt-image-1", "gpt-image-1-mini", "dall-e-3", "dall-e-2"],
@@ -581,10 +583,10 @@ async function runImageWithFallback(
       "Generate gambar via Cloudflare Workers AI telah dihapus. Pilih Gemini Web Extension (Chrome) di Pengaturan AI.",
     );
   }
-  if (p.kind === "GeminiWebExtension") {
+  if (p.kind === "GeminiWebExtension" || p.kind === "FlowWebExtension") {
     throw new HttpErr(
       400,
-      "Gemini Web Extension berjalan langsung melalui ekstensi Chrome di browser, bukan lewat /api/ai.",
+      "Gemini Web / Google Flow Extension berjalan langsung melalui ekstensi Chrome di browser, bukan lewat /api/ai.",
     );
   }
   if (p.kind === "Anthropic") {

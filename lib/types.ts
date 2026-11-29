@@ -37,6 +37,47 @@ export interface StoryAssetCandidate {
   createdAt: number;
 }
 
+export type CharacterAnchorRole = "protagonist" | "antagonist" | "supporting" | "shadow";
+export type CharacterAnchorGender = "male" | "female" | "entity";
+export type CharacterAnchorAge = "young" | "adult" | "elder";
+export type CharacterAnchorSkin = "warm" | "tan" | "pale" | "elder" | "shadow";
+export type CharacterAnchorHairStyle = "swept" | "short" | "long" | "elder" | "shadow";
+export type CharacterAnchorJacket = "denim" | "shirt" | "hoodie" | "cloak";
+export type CharacterAnchorModelStyle = "stylized" | "lowpoly" | "voxel" | "toon" | "clay" | "noir";
+export type CharacterAnchorBodyBuild = "standard" | "slim" | "athletic" | "chibi";
+export type CharacterAnchorAccessory = "none" | "glasses" | "cap" | "beanie" | "mask" | "scarf";
+export type CharacterAnchorProp =
+  | "none"
+  | "scissors"
+  | "phone"
+  | "flashlight"
+  | "knife"
+  | "book"
+  | "cup"
+  | "lantern"
+  | "bag";
+
+export interface CharacterAnchorProfile {
+  role: CharacterAnchorRole;
+  gender: CharacterAnchorGender;
+  ageGroup: CharacterAnchorAge;
+  skinTone: CharacterAnchorSkin;
+  hairStyle: CharacterAnchorHairStyle;
+  hairColor: string;
+  shirtColor: string;
+  pantsColor: string;
+  jacketStyle: CharacterAnchorJacket;
+  scale: number;
+  voiceId: "id-ID-ArdiNeural" | "id-ID-GadisNeural";
+  voicePitch: string;
+  voiceRate: string;
+  modelStyle?: CharacterAnchorModelStyle;
+  bodyBuild?: CharacterAnchorBodyBuild;
+  accessory?: CharacterAnchorAccessory;
+  signatureProp?: CharacterAnchorProp;
+  distinctiveNotes?: string;
+}
+
 export interface StoryAsset {
   id: string;
   name: string;
@@ -46,6 +87,8 @@ export interface StoryAsset {
   approved: boolean;
   candidates: StoryAssetCandidate[];
   selectedCandidateId?: string;
+  isAnchor?: boolean;
+  anchorProfile?: CharacterAnchorProfile;
 }
 
 export interface StorySegment {
@@ -289,7 +332,14 @@ export interface NmcProject {
   storyboard?: StoryboardData;
 }
 
-export type ProviderKind = "GeminiWebExtension" | "CloudflareAI" | "Gemini" | "OpenAI" | "Anthropic" | "OpenAICompatible";
+export type ProviderKind =
+  | "GeminiWebExtension"
+  | "FlowWebExtension"
+  | "CloudflareAI"
+  | "Gemini"
+  | "OpenAI"
+  | "Anthropic"
+  | "OpenAICompatible";
 
 export interface ProviderProfile {
   id: string;
