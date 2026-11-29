@@ -182,8 +182,8 @@ export default function AnimateStep({
   const genreRule = getGenreRulebook(sb.genre);
   const [engineTab, setEngineTab] = useState<EngineTab>(() => loadPreferredEngineTab());
   const [flowModel, setFlowModel] = useState<FlowConnectorVideoModel>(() => loadPreferredFlowModel());
-  const [mode, setMode] = useState<OmniAnimationMode>("segment");
-  const [durationSec, setDurationSec] = useState<number>(8);
+  const [mode, setMode] = useState<OmniAnimationMode>("transition");
+  const [durationSec, setDurationSec] = useState<number>(6);
   const [resolution, setResolution] = useState<OmniResolution>("720p");
   const [clipsHydrated, setClipsHydrated] = useState(false);
   const pendingAutoFlowRunRef = useRef<{ segmentId: string | null } | null>(null);
@@ -324,6 +324,16 @@ export default function AnimateStep({
       prompt: promptOverrides[p.id] ?? p.prompt,
     }));
   }, [project, sb, segments, orderedFrames, mode, safeDuration, resolution, promptOverrides]);
+
+  const usedRenderedPanelCount = useMemo(() => {
+    const usedFiles = new Set<string>();
+    for (const plan of plans) {
+      for (const img of plan.images) {
+        usedFiles.add(img.fileName);
+      }
+    }
+    return usedFiles.size;
+  }, [plans]);
 
   const flowFolderSlug = useMemo(() => buildFlowConnectorFolderSlug(project.name), [project.name]);
 
@@ -705,15 +715,28 @@ export default function AnimateStep({
     }
 
     let okCount = 0;
+    let firstError = "";
     for (const plan of targets) {
       if (flowBridgeCancelRef.current) break;
       const ok = await runFlowExtensionClipJob(plan);
-      if (ok) okCount += 1;
+      if (ok) {
+        okCount += 1;
+      } else if (!firstError) {
+        firstError = clipStatesRef.current[plan.id]?.error || `Gagal merender ${plan.label}.`;
+      }
     }
 
     setFlowBridgeQueueRunning(false);
     if (!flowBridgeCancelRef.current) {
-      setGlobalNotice(`Antrean Google Flow selesai (${okCount}/${targets.length} klip berhasil terpasang).`);
+      if (okCount === 0 && firstError) {
+        setGlobalError(firstError);
+        setGlobalNotice("");
+      } else if (okCount < targets.length && firstError) {
+        setGlobalError(`Sebagian klip gagal (${okCount}/${targets.length} berhasil): ${firstError}`);
+        setGlobalNotice(`Antrean Google Flow selesai (${okCount}/${targets.length} klip berhasil terpasang).`);
+      } else {
+        setGlobalNotice(`Antrean Google Flow selesai (${okCount}/${targets.length} klip berhasil terpasang).`);
+      }
     }
   };
 
@@ -991,7 +1014,6 @@ export default function AnimateStep({
   // Capture 1-tap "Animasikan Segmen X" or "Nano Banana → Auto Video Flow" handoff coming from Step 3 Storyboard
   useEffect(() => {
     if (!autoAnimateSegmentId && !autoStartFlowVideo) return;
-    setMode("segment");
     if (autoStartFlowVideo) {
       setEngineTab("handoff");
       pendingAutoFlowRunRef.current = { segmentId: autoAnimateSegmentId ?? null };
@@ -1006,22 +1028,31 @@ export default function AnimateStep({
   useEffect(() => {
     const req = pendingAutoFlowRunRef.current;
     if (!req) return;
-    if (!clipsHydrated || engineTab !== "handoff" || mode !== "segment" || plans.length === 0) return;
+    if (!clipsHydrated || engineTab !== "handoff" || plans.length === 0) return;
     if (flowBridgeQueueRunning) return;
 
     pendingAutoFlowRunRef.current = null;
     void (async () => {
       if (req.segmentId) {
-        const targetPlan = plansRef.current.find((p) => p.segmentId === req.segmentId);
-        if (!targetPlan) return;
+        const segPlans = plansRef.current.filter((p) => p.segmentId === req.segmentId);
+        if (segPlans.length === 0) return;
         const ping = await handleCheckFlowBridge({ silent: false });
         if (!ping?.ok || !ping.flowTabConnected) return;
+        flowBridgeCancelRef.current = false;
         setFlowBridgeQueueRunning(true);
         setGlobalNotice(
-          `Panel Nano Banana selesai — langsung merender video ${targetPlan.label} otomatis di tab Google Flow...`,
+          `Panel Nano Banana selesai — langsung merender ${segPlans.length} klip video berurutan otomatis di tab Google Flow...`,
         );
+        let okCount = 0;
+        let firstError = "";
         try {
-          await runFlowExtensionClipJob(targetPlan);
+          for (const plan of segPlans) {
+            if (flowBridgeCancelRef.current) break;
+            const ok = await runFlowExtensionClipJob(plan);
+            if (ok) okCount += 1;
+            else if (!firstError) firstError = clipStatesRef.current[plan.id]?.error || "";
+          }
+          if (okCount === 0 && firstError) setGlobalError(firstError);
         } finally {
           setFlowBridgeQueueRunning(false);
         }
@@ -2036,81 +2067,102 @@ export default function AnimateStep({
             </button>
           </div>
 
-          {/* Collapsible Video Settings (hidden by default to reduce clutter) */}
+          {/* Visible Video Clip Mode & Panel Usage Bar (uses ALL storyboard panels by default) */}
           {engineTab !== "animatic" ? (
-            <details className="subtleDetails animateCompactDetails">
-              <summary className="animateDetailsSummary">
-                <span>
-                  Pengaturan video ({mode === "segment" ? "Per Segmen" : "Transisi Panel"}, {safeDuration} detik,{" "}
-                  {resolution})
+            <section className="panelCard animateConfigBar" aria-label="Pola klip dan pengaturan video">
+              <div className="animateConfigGroup">
+                <span className="fieldLabel">Pola Klip:</span>
+                <div className="segToggle" role="group" aria-label="Pola klip video">
+                  <button
+                    type="button"
+                    className="segBtn"
+                    aria-selected={mode === "transition"}
+                    disabled={flowBridgeQueueRunning}
+                    title="Merangkai semua panel secara berurutan (P1→P2, P2→P3, dst.) agar tidak ada gambar yang terbuang"
+                    onClick={() => {
+                      setMode("transition");
+                      setDurationSec((d) => clampOmniDuration(d, "transition"));
+                    }}
+                  >
+                    Rantai Semua Panel (P1→P2→…)
+                  </button>
+                  <button
+                    type="button"
+                    className="segBtn"
+                    aria-selected={mode === "panel"}
+                    disabled={flowBridgeQueueRunning}
+                    title="Setiap 1 gambar panel storyboard dijadikan 1 klip video tersendiri"
+                    onClick={() => {
+                      setMode("panel");
+                      setDurationSec((d) => clampOmniDuration(d, "panel"));
+                    }}
+                  >
+                    Tiap Panel 1 Klip ({renderedFrames.length || orderedFrames.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="segBtn"
+                    aria-selected={mode === "segment"}
+                    disabled={flowBridgeQueueRunning}
+                    title="Mode hemat kredit: hanya memakai Panel Awal & Akhir tiap segmen"
+                    onClick={() => {
+                      setMode("segment");
+                      setDurationSec((d) => clampOmniDuration(d, "segment"));
+                    }}
+                  >
+                    Hemat 1 Klip/Segmen ({segments.length})
+                  </button>
+                </div>
+                <span
+                  className="statusBadge"
+                  data-tone={
+                    renderedFrames.length > 0 && usedRenderedPanelCount >= renderedFrames.length
+                      ? "ok"
+                      : renderedFrames.length > 0
+                        ? "warn"
+                        : undefined
+                  }
+                >
+                  {renderedFrames.length > 0
+                    ? `Memakai ${usedRenderedPanelCount}/${renderedFrames.length} gambar · ${plans.length} klip`
+                    : `${plans.length} klip rencana`}
                 </span>
-              </summary>
-              <div className="subtleDetailsBody animateConfigBar">
-                <div className="animateConfigGroup">
-                  <span className="fieldLabel">Pola Klip:</span>
-                  <div className="segToggle" role="group" aria-label="Pola klip video">
-                    <button
-                      type="button"
-                      className="segBtn"
-                      aria-selected={mode === "segment"}
-                      disabled={flowBridgeQueueRunning}
-                      onClick={() => {
-                        setMode("segment");
-                        setDurationSec((d) => clampOmniDuration(d, "segment"));
-                      }}
-                    >
-                      Per Segmen ({segments.length})
-                    </button>
-                    <button
-                      type="button"
-                      className="segBtn"
-                      aria-selected={mode === "transition"}
-                      disabled={flowBridgeQueueRunning}
-                      onClick={() => {
-                        setMode("transition");
-                        setDurationSec((d) => clampOmniDuration(d, "transition"));
-                      }}
-                    >
-                      Transisi Panel ke Panel
-                    </button>
-                  </div>
-                </div>
-
-                <div className="actionGroup">
-                  <label className="inlineControl">
-                    <span className="fieldLabel">Durasi/Klip:</span>
-                    <select
-                      className="select inputSm"
-                      value={safeDuration}
-                      disabled={flowBridgeQueueRunning}
-                      onChange={(e) => setDurationSec(Number(e.target.value))}
-                    >
-                      {(mode === "panel" ? DURATION_OPTIONS_FULL : DURATION_OPTIONS_TRANSITION).map((sec) => (
-                        <option key={sec} value={sec}>
-                          {sec} detik
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="inlineControl">
-                    <span className="fieldLabel">Resolusi:</span>
-                    <select
-                      className="select inputSm"
-                      value={resolution}
-                      disabled={flowBridgeQueueRunning}
-                      onChange={(e) => setResolution(e.target.value as OmniResolution)}
-                    >
-                      {OMNI_RESOLUTIONS.map((r) => (
-                        <option key={r.value} value={r.value}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
               </div>
-            </details>
+
+              <div className="actionGroup">
+                <label className="inlineControl">
+                  <span className="fieldLabel">Durasi/Klip:</span>
+                  <select
+                    className="select inputSm"
+                    value={safeDuration}
+                    disabled={flowBridgeQueueRunning}
+                    onChange={(e) => setDurationSec(Number(e.target.value))}
+                  >
+                    {(mode === "panel" ? DURATION_OPTIONS_FULL : DURATION_OPTIONS_TRANSITION).map((sec) => (
+                      <option key={sec} value={sec}>
+                        {sec} detik
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="inlineControl">
+                  <span className="fieldLabel">Resolusi:</span>
+                  <select
+                    className="select inputSm"
+                    value={resolution}
+                    disabled={flowBridgeQueueRunning}
+                    onChange={(e) => setResolution(e.target.value as OmniResolution)}
+                  >
+                    {OMNI_RESOLUTIONS.map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </section>
           ) : null}
 
           {/* Shared Combined Movie Player when >= 1 clip video is attached or rendered */}
@@ -2286,10 +2338,10 @@ export default function AnimateStep({
                   </div>
                 </div>
                 <p className="fieldHint" style={{ margin: 0 }}>
-                  Otomatis mengirim <strong>Frame AWAL + AKHIR</strong> dan prompt langsung ke tab{" "}
-                  <code>https://labs.google/fx/tools/flow</code> / <code>flow.google.com</code> lewat ekstensi v2.0.0
-                  lalu menarik MP4 hasilnya ke nmcGen. Jika ada tombol Flow yang berubah, kalibrasi lewat Side Panel
-                  ekstensi (<strong>Bridge &amp; Elemen</strong> -&gt; target <strong>Google Flow</strong>).
+                  Otomatis beralih ke mode <strong>Video (Veo · Frames to Video · x1)</strong>, mengirim{" "}
+                  <strong>Frame AWAL + AKHIR</strong> dan prompt di tab latar belakang{" "}
+                  <code>https://labs.google/fx/tools/flow</code> lewat ekstensi <strong>v2.4.0</strong> lalu menarik
+                  MP4 hasilnya langsung ke nmcGen.
                 </p>
               </section>
 
@@ -2733,8 +2785,8 @@ export default function AnimateStep({
                   </h3>
                   <p className="fieldHint">
                     {localRenderMode === "story3d"
-                      ? "Animasi 3D Three.js ekspresif otomatis dari cerita & tokoh proyek ini: gerak kamera 3D, karakter berkedip/bernapas, hujan luar/dalam, Foley, serta narasi Indonesia terpisah dari dialog lip-sync."
-                      : "Render langsung dari panel gambar storyboard bergaya Showcase Motion atau mode Sinematik 2.5D tanpa Veo/Flow."}
+                      ? "Animasi 3D Three.js dinamis menyesuaikan genre, lokasi, latar, pencahayaan, dan alur cerita proyek ini (studio, ruangan, kafe/toko, aula sejarah, jalan siang, hutan, hingga malam) + narasi ID & lip-sync."
+                      : `Render langsung dari SEMUA ${motionTimeline.slides.length} panel gambar storyboard bergaya Showcase Motion atau Sinematik 2.5D tanpa membuang satu panel pun.`}
                   </p>
                 </div>
 
@@ -2751,7 +2803,7 @@ export default function AnimateStep({
                         setAnimProgress(0);
                       }}
                     >
-                      Animasi 3D Penuh + Narasi ID
+                      Animasi 3D Penuh (Sesuai Tema)
                     </button>
                     <button
                       type="button"
@@ -2764,7 +2816,7 @@ export default function AnimateStep({
                         setAnimProgress(0);
                       }}
                     >
-                      Panel Gambar (Showcase / 2.5D)
+                      Panel Storyboard (Semua {motionTimeline.slides.length} Gambar)
                     </button>
                   </div>
 

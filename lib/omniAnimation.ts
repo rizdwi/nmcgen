@@ -283,8 +283,11 @@ export function buildOmniClipPlans(
       const segFrames = ordered.filter((f) => f.segmentId === seg.id);
       if (segFrames.length === 0) return;
 
-      if (segFrames.length === 1) {
-        const f = segFrames[0];
+      const drawnSegFrames = segFrames.filter((f) => Boolean(getSelectedFrameImage(f)));
+      const chainFrames = drawnSegFrames.length >= 2 ? drawnSegFrames : drawnSegFrames.length === 1 ? drawnSegFrames : segFrames;
+
+      if (chainFrames.length === 1) {
+        const f = chainFrames[0];
         const img = getSelectedFrameImage(f);
         const dec = img ? parseDataUrlBase64(img) : null;
         plans.push({
@@ -312,9 +315,9 @@ export function buildOmniClipPlans(
         return;
       }
 
-      for (let i = 0; i < segFrames.length - 1; i++) {
-        const a = segFrames[i];
-        const b = segFrames[i + 1];
+      for (let i = 0; i < chainFrames.length - 1; i++) {
+        const a = chainFrames[i];
+        const b = chainFrames[i + 1];
         const pA = a.panelNumber ?? i + 1;
         const pB = b.panelNumber ?? i + 2;
         const imgA = getSelectedFrameImage(a);
@@ -354,7 +357,7 @@ export function buildOmniClipPlans(
             durationSec,
             visualStyle: sb.visualStyle,
           }),
-          summary: `Interpolasi First→Last Frame (${durationSec} dtk)`,
+          summary: `Interpolasi Panel ${pA} → Panel ${pB} (${durationSec} dtk)`,
         });
       }
     });

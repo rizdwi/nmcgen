@@ -391,19 +391,20 @@ export async function callFlowExtensionVideo(payload: {
   frames?: string[];
   aspectRatio?: "9:16" | "16:9";
   durationSec?: number;
+  outputCount?: number;
   timeoutMs?: number;
 }): Promise<FlowExtensionVideoResponse> {
   const ping = await probeGeminiExtensionBridge();
   if (!ping.ok) {
     return {
       ok: false,
-      error: `${ping.error} Pasang folder extension/ (v2.0.0) dari gemini-image-bridge di chrome://extensions lalu refresh halaman ini.`,
+      error: `${ping.error} Pasang ekstensi nmcGen Bridge (v2.4.0) di Orion/Chrome lalu refresh halaman ini.`,
     };
   }
   if (!ping.flowTabConnected) {
     return {
       ok: false,
-      error: `${ping.flowReason || "Tab Google Flow belum terbuka."} Klik Buka Flow di Side Panel atau buka https://labs.google/fx/tools/flow, login, lalu ulangi.`,
+      error: `${ping.flowReason || "Tab Google Flow belum terbuka."} Buka https://labs.google/fx/tools/flow, login, lalu ulangi.`,
     };
   }
 
@@ -415,8 +416,9 @@ export async function callFlowExtensionVideo(payload: {
         target: "flow",
         prompt: payload.prompt,
         frames: payload.frames || [],
-        aspectRatio: payload.aspectRatio || "16:9",
-        durationSec: payload.durationSec || 8,
+        aspectRatio: payload.aspectRatio || "9:16",
+        durationSec: payload.durationSec || 6,
+        outputCount: Math.max(1, Math.min(4, payload.outputCount || 1)),
         timeoutMs: jobTimeoutMs,
       },
       jobTimeoutMs + 60_000,

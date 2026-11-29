@@ -991,10 +991,13 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
       }
       const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.082, 0.014), torsoMat);
       pocket.position.set(-0.085, 0.36, 0.126);
-      const comb = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.048, 0.006), mats.charcoal);
-      comb.position.set(-0.085, 0.415, 0.128);
-      comb.rotation.z = 0.14;
-      torso.add(pocket, comb);
+      torso.add(pocket);
+      if (cfg.signatureProp === "scissors") {
+        const comb = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.048, 0.006), mats.charcoal);
+        comb.position.set(-0.085, 0.415, 0.128);
+        comb.rotation.z = 0.14;
+        torso.add(comb);
+      }
     } else if (cfg.jacketStyle === "hoodie") {
       const hoodBack = isVoxel
         ? new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.14), torsoMat)
@@ -1600,6 +1603,102 @@ function drawStoryHud(ctx, spec, shot, t, anchors, lamp) {
   }
 }
 
+function buildWoodenChair(THREE, matWood, matCushion) {
+  const g = new THREE.Group();
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.06, 0.46), matCushion || matWood);
+  seat.position.y = 0.48;
+  const back = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.50, 0.06), matWood);
+  back.position.set(0, 0.76, 0.21);
+  g.add(seat, back);
+  for (const sx of [-0.20, 0.20]) {
+    for (const sz of [-0.19, 0.19]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.48, 0.05), matWood);
+      leg.position.set(sx, 0.24, sz);
+      g.add(leg);
+    }
+  }
+  return g;
+}
+
+function createStageBoardTexture(THREE, title, subtitle, accentHex, variant = "studio") {
+  const { canvas, ctx } = makeCanvas(1024, 512);
+  if (variant === "cafe") {
+    ctx.fillStyle = "#1d1a16";
+    ctx.fillRect(0, 0, 1024, 512);
+    ctx.strokeStyle = "#8a6844";
+    ctx.lineWidth = 18;
+    ctx.strokeRect(14, 14, 996, 484);
+    ctx.fillStyle = "#f2dec0";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = '700 28px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(String(subtitle || "KEDAI & KAFE").toUpperCase().slice(0, 34), 512, 140);
+    ctx.font = '800 58px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(String(title || "CERITA").slice(0, 26), 512, 265);
+    ctx.fillStyle = accentHex || "#F59E0B";
+    ctx.fillRect(312, 340, 400, 6);
+  } else if (variant === "history") {
+    const g = ctx.createLinearGradient(0, 0, 0, 512);
+    g.addColorStop(0, "#3b2316");
+    g.addColorStop(1, "#21120a");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 1024, 512);
+    ctx.strokeStyle = "#d4a359";
+    ctx.lineWidth = 14;
+    ctx.strokeRect(24, 24, 976, 464);
+    ctx.strokeStyle = "rgba(212,163,89,0.45)";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(46, 46, 932, 420);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#e6be7a";
+    ctx.font = '700 26px "Georgia", serif';
+    ctx.fillText(String(subtitle || "ARSIP SEJARAH").toUpperCase().slice(0, 34), 512, 160);
+    ctx.fillStyle = "#fff6e5";
+    ctx.font = '800 54px "Georgia", serif';
+    ctx.fillText(String(title || "KISAH SEJARAH").slice(0, 26), 512, 275);
+  } else {
+    // Clean modern Science / Studio presentation screen
+    const g = ctx.createLinearGradient(0, 0, 1024, 512);
+    g.addColorStop(0, "#0f1c2e");
+    g.addColorStop(1, "#182d46");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 1024, 512);
+    ctx.strokeStyle = "rgba(56,182,232,0.16)";
+    ctx.lineWidth = 2;
+    for (let x = 64; x < 1024; x += 64) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, 512);
+      ctx.stroke();
+    }
+    for (let y = 64; y < 512; y += 64) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(1024, y);
+      ctx.stroke();
+    }
+    ctx.fillStyle = accentHex || "#38B6E8";
+    ctx.fillRect(64, 72, 14, 140);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.font = '700 26px "Consolas", monospace';
+    ctx.fillText(String(subtitle || "TOPIK UTAMA").toUpperCase().slice(0, 34), 98, 76);
+    ctx.fillStyle = "#f4f8fc";
+    ctx.font = '800 54px "Segoe UI", system-ui, sans-serif';
+    const lines = wrapLines(ctx, String(title || "STUDIO 3D"), 840).slice(0, 2);
+    lines.forEach((ln, idx) => ctx.fillText(ln, 98, 126 + idx * 66));
+    // Clean visual diagram bars
+    for (let b = 0; b < 5; b++) {
+      const h = 48 + ((b * 37 + 45) % 110);
+      ctx.fillStyle = b === 3 ? accentHex || "#38B6E8" : "rgba(180,224,248,0.28)";
+      ctx.fillRect(98 + b * 92, 438 - h, 56, h);
+    }
+  }
+  return finalizeTex(THREE, canvas, 1, 1, true);
+}
+
 // ---------- Main Exported Generic Story3D Stage Factory ----------
 
 export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv = null }) {
@@ -1613,10 +1712,10 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
   renderer.toneMappingExposure = 1.24;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(spec.mood === "horror" ? 0x04070a : spec.mood === "studio" ? 0x0c1118 : 0x090d14);
-  scene.fog = new THREE.FogExp2(spec.mood === "horror" ? 0x05090d : 0x0c121b, spec.weather === "mist" ? 0.095 : 0.062);
+  scene.background = new THREE.Color(spec.mood === "horror" ? 0x04070a : spec.mood === "studio" ? 0x101926 : 0x181c24);
+  scene.fog = new THREE.FogExp2(spec.mood === "horror" ? 0x05090d : 0x18202c, spec.weather === "mist" ? 0.085 : 0.045);
 
-  const camera = new THREE.PerspectiveCamera(48, spec.width / spec.height, 0.08, 45);
+  const camera = new THREE.PerspectiveCamera(48, spec.width / spec.height, 0.08, 48);
 
   const darkWood = createWoodPlankTextures(THREE, 101, true);
   const warmWood = createWoodPlankTextures(THREE, 202, false);
@@ -1624,14 +1723,23 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
   const mats = {
     darkWood: new THREE.MeshStandardMaterial({ map: darkWood.map, bumpMap: darkWood.bumpMap, bumpScale: 0.04, roughness: 0.86 }),
     interiorWood: new THREE.MeshStandardMaterial({ map: warmWood.map, bumpMap: warmWood.bumpMap, bumpScale: 0.03, roughness: 0.82 }),
-    studioWall: new THREE.MeshStandardMaterial({ color: 0x18202c, roughness: 0.72, metalness: 0.12 }),
+    roomWall: new THREE.MeshStandardMaterial({ color: 0x3b352f, roughness: 0.86 }),
+    roomFloor: new THREE.MeshStandardMaterial({ map: warmWood.map, roughness: 0.78 }),
+    studioWall: new THREE.MeshStandardMaterial({ color: 0x1a2536, roughness: 0.68, metalness: 0.14 }),
+    studioFloor: new THREE.MeshStandardMaterial({ color: 0x202c3d, roughness: 0.42, metalness: 0.22 }),
+    stoneFloor: new THREE.MeshStandardMaterial({ color: 0x4b4238, roughness: 0.90 }),
+    stonePillar: new THREE.MeshStandardMaterial({ color: 0x5d4c3c, roughness: 0.88 }),
+    dayFacadeA: new THREE.MeshStandardMaterial({ color: 0x9e8c7a, roughness: 0.86 }),
+    dayFacadeB: new THREE.MeshStandardMaterial({ color: 0x7b8d9a, roughness: 0.84 }),
+    dayRoad: new THREE.MeshStandardMaterial({ color: 0x4c5258, roughness: 0.90 }),
+    cushion: new THREE.MeshStandardMaterial({ color: 0x46586b, roughness: 0.84 }),
     asphalt: new THREE.MeshStandardMaterial({ map: asphalt.map, roughnessMap: asphalt.roughnessMap, roughness: 0.85, metalness: 0.16 }),
     concrete: new THREE.MeshStandardMaterial({ color: 0x1c2327, roughness: 0.92 }),
-    forestGround: new THREE.MeshStandardMaterial({ color: 0x131d16, roughness: 0.95 }),
-    bark: new THREE.MeshStandardMaterial({ color: 0x2a1f18, roughness: 0.94 }),
-    foliage: new THREE.MeshStandardMaterial({ color: 0x16291e, roughness: 0.88 }),
+    forestGround: new THREE.MeshStandardMaterial({ color: 0x1d3321, roughness: 0.94 }),
+    bark: new THREE.MeshStandardMaterial({ color: 0x3a2a1e, roughness: 0.94 }),
+    foliage: new THREE.MeshStandardMaterial({ color: 0x23472b, roughness: 0.86 }),
     crackedGlass: new THREE.MeshBasicMaterial({ map: createCrackedGlassTexture(THREE), transparent: true, opacity: 0.95, depthWrite: false }),
-    fogWindow: new THREE.MeshPhysicalMaterial({ color: 0x9ec4b8, transparent: true, opacity: 0.22, roughness: 0.35 }),
+    fogWindow: new THREE.MeshPhysicalMaterial({ color: 0x9ec4b8, transparent: true, opacity: 0.24, roughness: 0.32 }),
     phoneScreen: new THREE.MeshBasicMaterial({ map: createPhoneScreenTexture(THREE) }),
     chrome: new THREE.MeshStandardMaterial({ color: 0xd8e4ea, metalness: 0.92, roughness: 0.18 }),
     steel: new THREE.MeshStandardMaterial({ color: 0xeaf4f8, metalness: 0.96, roughness: 0.12, emissive: 0x263c44, emissiveIntensity: 0.35 }),
@@ -1660,22 +1768,23 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
 
   // Harmonize environment shading with the primary Character Anchor's 3D style (Low-Poly / Voxel / Clay / Noir)
   const worldRenderStyle = spec.renderStyle || spec.cast?.[0]?.modelStyle || "stylized";
+  const envMatKeys = ["asphalt", "concrete", "interiorWood", "darkWood", "roomWall", "roomFloor", "studioWall", "studioFloor", "stoneFloor", "stonePillar", "foliage", "bark"];
   if (worldRenderStyle === "lowpoly" || worldRenderStyle === "voxel") {
-    for (const key of ["asphalt", "concrete", "interiorWood", "darkWood", "studioWall", "foliage", "bark"]) {
+    for (const key of envMatKeys) {
       if (mats[key]) {
         mats[key].flatShading = true;
         mats[key].needsUpdate = true;
       }
     }
   } else if (worldRenderStyle === "clay") {
-    for (const key of ["asphalt", "concrete", "interiorWood", "darkWood", "studioWall", "foliage", "bark"]) {
+    for (const key of envMatKeys) {
       if (mats[key]) {
         mats[key].roughness = 0.96;
         mats[key].metalness = 0.0;
       }
     }
   } else if (worldRenderStyle === "noir") {
-    for (const key of ["asphalt", "concrete", "interiorWood", "darkWood", "studioWall", "foliage", "bark"]) {
+    for (const key of envMatKeys) {
       if (mats[key] && mats[key].color) {
         mats[key].color.setHex(toNoirHex(`#${mats[key].color.getHexString()}`));
         mats[key].map = null;
@@ -1685,12 +1794,13 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
   }
 
   // Global lights
-  const hemi = new THREE.HemisphereLight(0x5a8690, 0x0d1216, 0.62);
-  const rimDir = new THREE.DirectionalLight(0x88d4ce, 0.72);
-  rimDir.position.set(-2.5, 4.2, 5.5);
+  const hemi = new THREE.HemisphereLight(0x7aa4b8, 0x181e26, 0.85);
+  const rimDir = new THREE.DirectionalLight(0xd4ecff, 0.92);
+  rimDir.position.set(-2.5, 4.6, 5.5);
+  rimDir.castShadow = true;
   scene.add(hemi, rimDir);
 
-  const streetSpot = new THREE.SpotLight(0xaef2e6, 22.0, 16, Math.PI * 0.46, 0.65, 1.25);
+  const streetSpot = new THREE.SpotLight(0xfff0d6, 22.0, 18, Math.PI * 0.48, 0.65, 1.2);
   streetSpot.position.set(-1.38, 4.25, 4.4);
   streetSpot.target.position.set(0.05, 0.5, 2.2);
   streetSpot.castShadow = true;
@@ -1698,44 +1808,56 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
   streetSpot.shadow.bias = -0.0006;
   scene.add(streetSpot, streetSpot.target);
 
-  const interiorLight = new THREE.PointLight(0xa4ffe8, 16.0, 11.0, 1.3);
+  const interiorLight = new THREE.PointLight(0xffe8c6, 18.0, 12.0, 1.2);
   interiorLight.position.set(0, 2.48, -1.55);
   interiorLight.castShadow = true;
   interiorLight.shadow.mapSize.set(1024, 1024);
   interiorLight.shadow.bias = -0.0008;
   const redLight = new THREE.PointLight(0xff2222, 0.0, 8.5, 1.35);
   redLight.position.set(-0.35, 2.25, -1.85);
-  const mirrorLight = new THREE.PointLight(0xa8fce8, 14.0, 8.5, 1.35);
+  const mirrorLight = new THREE.PointLight(0xa8fce8, 0.0, 8.5, 1.35);
   mirrorLight.position.set(0, 2.25, -4.1);
   scene.add(interiorLight, redLight, mirrorLight);
 
-  // Environment Group A: Alley + Building Facade + Interior Room + Real 3D Mirror Portal
+  // Environment Group A: Modular Urban Street + Multi-Purpose Interior Room
   const urbanSet = new THREE.Group();
-  const road = new THREE.Mesh(new THREE.PlaneGeometry(9.0, 24), mats.asphalt);
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(10.0, 26), mats.asphalt);
   road.rotation.x = -Math.PI / 2;
   road.position.set(0, 0, 3.0);
   road.receiveShadow = true;
-  const alleyL = new THREE.Mesh(new THREE.BoxGeometry(0.35, 5.4, 18), mats.concrete);
-  alleyL.position.set(-3.05, 2.7, 5.2);
-  const alleyR = new THREE.Mesh(new THREE.BoxGeometry(0.35, 5.4, 18), mats.concrete);
-  alleyR.position.set(3.05, 2.7, 5.2);
+  const alleyL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 5.6, 18), mats.concrete);
+  alleyL.position.set(-3.15, 2.8, 5.2);
+  const alleyR = new THREE.Mesh(new THREE.BoxGeometry(0.45, 5.6, 18), mats.concrete);
+  alleyR.position.set(3.15, 2.8, 5.2);
   const lampPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 4.5, 10), mats.concrete);
   lampPole.position.set(-2.45, 2.25, 4.4);
   const lampArm = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.06, 0.06), mats.concrete);
   lampArm.position.set(-1.90, 4.42, 4.4);
-  const lampBulb = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.07, 0.16), new THREE.MeshBasicMaterial({ color: 0xcafbf0 }));
+  const lampBulb = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.07, 0.16), new THREE.MeshBasicMaterial({ color: 0xfff0d4 }));
   lampBulb.position.set(-1.38, 4.36, 4.4);
   urbanSet.add(road, alleyL, alleyR, lampPole, lampArm, lampBulb);
 
-  const floor = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.06, 3.6), mats.interiorWood);
+  // Daytime street trees & warm sidewalk accents (visible on street_day!)
+  const dayStreetDecor = new THREE.Group();
+  for (const [tx, tz] of [[-2.4, 1.8], [2.4, 2.4], [-2.5, 6.2], [2.45, 5.8]]) {
+    const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 2.2, 8), mats.bark);
+    tr.position.set(tx, 1.1, tz);
+    const crown = new THREE.Mesh(new THREE.SphereGeometry(0.72, 10, 8), mats.foliage);
+    crown.position.set(tx, 2.45, tz);
+    dayStreetDecor.add(tr, crown);
+  }
+  dayStreetDecor.visible = false;
+  urbanSet.add(dayStreetDecor);
+
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.06, 3.6), mats.roomFloor);
   floor.position.set(0, 0.01, -1.7);
   floor.receiveShadow = true;
   const ceiling = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.12, 3.6), mats.darkWood);
   ceiling.position.set(0, 2.86, -1.7);
-  const wallL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.9, 3.6), mats.interiorWood);
+  const wallL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.9, 3.6), mats.roomWall);
   wallL.position.set(-2.15, 1.45, -1.7);
   wallL.receiveShadow = true;
-  const wallR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.9, 3.6), mats.interiorWood);
+  const wallR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.9, 3.6), mats.roomWall);
   wallR.position.set(2.15, 1.45, -1.7);
   wallR.receiveShadow = true;
   const fLeft = new THREE.Mesh(new THREE.BoxGeometry(0.75, 2.9, 0.14), mats.darkWood);
@@ -1761,12 +1883,86 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
   doorPivot.add(doorSlab, doorHandle);
   urbanSet.add(doorPivot);
 
-  const neonTubeMat = new THREE.MeshBasicMaterial({ color: 0xc8fff0 });
-  const neonTube = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 1.65, 10), neonTubeMat);
+  // Clean seamless back wall (DEFAULT for all non-mirror indoor rooms!)
+  const solidBackWall = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.9, 0.14), mats.roomWall);
+  solidBackWall.position.set(0, 1.45, -3.32);
+  solidBackWall.receiveShadow = true;
+  urbanSet.add(solidBackWall);
+
+  // Dynamic ceiling lamp anchor (shared reference for HUD env pin)
+  const neonTubeMat = new THREE.MeshBasicMaterial({ color: 0xffe8c2 });
+  const neonTube = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 1.45, 10), neonTubeMat);
   neonTube.rotation.z = Math.PI / 2;
   neonTube.position.set(0, 2.66, -1.65);
   urbanSet.add(neonTube);
 
+  // Sub-set 1: Standard Indoor Room decor (wooden chair, coffee table, warm wall frame — NO barber chair!)
+  const roomDecor = new THREE.Group();
+  const normalChair = buildWoodenChair(THREE, mats.interiorWood, mats.cushion);
+  normalChair.position.set(0.0, 0.02, -1.55);
+  const normalChairOther = buildWoodenChair(THREE, mats.interiorWood, mats.cushion);
+  normalChairOther.position.set(0.0, 0.02, -0.45);
+  normalChairOther.rotation.y = Math.PI;
+  const coffeeTable = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.06, 0.56), mats.interiorWood);
+  coffeeTable.position.set(0.0, 0.56, -0.98);
+  const tableLegA = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.54, 0.44), mats.darkWood);
+  tableLegA.position.set(-0.46, 0.28, -0.98);
+  const tableLegB = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.54, 0.44), mats.darkWood);
+  tableLegB.position.set(0.46, 0.28, -0.98);
+  const wallFrame = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.82, 0.04), mats.darkWood);
+  wallFrame.position.set(0, 1.72, -3.22);
+  const wallArt = new THREE.Mesh(new THREE.PlaneGeometry(1.26, 0.68), new THREE.MeshStandardMaterial({ color: 0x5c7288, roughness: 0.7 }));
+  wallArt.position.set(0, 1.72, -3.19);
+  roomDecor.add(normalChair, normalChairOther, coffeeTable, tableLegA, tableLegB, wallFrame, wallArt);
+  urbanSet.add(roomDecor);
+
+  // Sub-set 2: Modern Science / Education Studio decor (dynamic topic screen + presenter desk)
+  const studioDecor = new THREE.Group();
+  const studioBoardMat = new THREE.MeshBasicMaterial({ color: 0x162942 });
+  const studioScreen = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.3), studioBoardMat);
+  studioScreen.position.set(0, 1.72, -3.20);
+  const studioFrame = new THREE.Mesh(new THREE.BoxGeometry(2.72, 1.42, 0.05), mats.charcoal);
+  studioFrame.position.set(0, 1.72, -3.24);
+  const studioDesk = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.86, 0.52), mats.studioFloor);
+  studioDesk.position.set(0.95, 0.43, -2.15);
+  const deskAccent = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.04, 0.54), new THREE.MeshBasicMaterial({ color: 0x38b6e8 }));
+  deskAccent.position.set(0.95, 0.86, -2.15);
+  studioDecor.add(studioFrame, studioScreen, studioDesk, deskAccent);
+  studioDecor.visible = false;
+  urbanSet.add(studioDecor);
+
+  // Sub-set 3: Warm Cafe / Warung / Shop decor (non-barbershop indoor_shop!)
+  const cafeDecor = new THREE.Group();
+  const cafeCounter = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.96, 0.56), mats.interiorWood);
+  cafeCounter.position.set(0, 0.48, -2.75);
+  const cafeBoardMat = new THREE.MeshBasicMaterial({ color: 0x221b14 });
+  const cafeBoard = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 1.02), cafeBoardMat);
+  cafeBoard.position.set(0, 1.88, -3.20);
+  const cafeTable = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.05, 18), mats.interiorWood);
+  cafeTable.position.set(0, 0.72, -1.02);
+  const cafeLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.14, 0.72, 12), mats.charcoal);
+  cafeLeg.position.set(0, 0.36, -1.02);
+  const cafeChairA = buildWoodenChair(THREE, mats.darkWood, mats.cushion);
+  cafeChairA.position.set(0, 0.02, -1.55);
+  const cafeChairB = buildWoodenChair(THREE, mats.darkWood, mats.cushion);
+  cafeChairB.position.set(0, 0.02, -0.45);
+  cafeChairB.rotation.y = Math.PI;
+  cafeDecor.add(cafeCounter, cafeBoard, cafeTable, cafeLeg, cafeChairA, cafeChairB);
+  cafeDecor.visible = false;
+  urbanSet.add(cafeDecor);
+
+  // Sub-set 4: Barbershop-specific decor (STRICTLY hidden unless shot.isBarbershop === true!)
+  const barberDecor = new THREE.Group();
+  const counter = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.08, 0.42), mats.darkWood);
+  counter.position.set(0, 0.92, -3.05);
+  const chair = buildChair(THREE, mats);
+  chair.position.set(0, 0.02, -1.65);
+  barberDecor.add(counter, chair);
+  barberDecor.visible = false;
+  urbanSet.add(barberDecor);
+
+  // Sub-set 5: Mirror Portal Wall (STRICTLY hidden unless shot.hasMirror === true!)
+  const mirrorBackGroup = new THREE.Group();
   const backL = new THREE.Mesh(new THREE.BoxGeometry(1.48, 2.9, 0.14), mats.interiorWood);
   backL.position.set(-1.46, 1.45, -3.32);
   const backR = new THREE.Mesh(new THREE.BoxGeometry(1.48, 2.9, 0.14), mats.interiorWood);
@@ -1777,11 +1973,6 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
   backTop.position.set(0, 2.78, -3.32);
   const crackPane = new THREE.Mesh(new THREE.PlaneGeometry(1.42, 1.62), mats.crackedGlass);
   crackPane.position.set(0, 1.82, -3.25);
-  const counter = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.08, 0.42), mats.darkWood);
-  counter.position.set(0, 0.92, -3.05);
-  urbanSet.add(backL, backR, backBot, backTop, crackPane, counter);
-
-  // Real 3D Portal Mirror Chamber behind z = -3.32
   const mirrorRoom = new THREE.Group();
   const mBack = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.9, 0.14), mats.darkWood);
   mBack.position.set(0, 1.45, -6.35);
@@ -1803,13 +1994,12 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
   const mirrorScissors = buildScissors(THREE, mats, 1.42);
   mirrorScissors.root.position.set(0.18, 0.02, 0.24);
   mirrorScissors.root.rotation.set(0.08, -0.92, 0.15);
+  mirrorScissors.root.visible = false;
   mirrorHands.add(mirrorScissors.root);
   mirrorRoom.add(mirrorHands);
-  urbanSet.add(mirrorRoom);
-
-  const chair = buildChair(THREE, mats);
-  chair.position.set(0, 0.02, -1.65);
-  urbanSet.add(chair);
+  mirrorBackGroup.add(backL, backR, backBot, backTop, crackPane, mirrorRoom);
+  mirrorBackGroup.visible = false;
+  urbanSet.add(mirrorBackGroup);
 
   // Dynamic wooden sign overlay (updates texture dynamically for any shot.signText!)
   const signGroup = new THREE.Group();
@@ -1831,9 +2021,9 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
   urbanSet.add(flyingCape);
   scene.add(urbanSet);
 
-  // Environment Group B: Misty Forest Clearing
+  // Environment Group B: Forest / Village / Nature Clearing
   const forestSet = new THREE.Group();
-  const fGround = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), mats.forestGround);
+  const fGround = new THREE.Mesh(new THREE.PlaneGeometry(28, 28), mats.forestGround);
   fGround.rotation.x = -Math.PI / 2;
   fGround.receiveShadow = true;
   forestSet.add(fGround);
@@ -1851,6 +2041,29 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
   }
   forestSet.visible = false;
   scene.add(forestSet);
+
+  // Environment Group C: Historical Hall / Pendopo / Classical Era Set (zero modern fixtures!)
+  const historicalSet = new THREE.Group();
+  const hFloor = new THREE.Mesh(new THREE.PlaneGeometry(18, 18), mats.stoneFloor);
+  hFloor.rotation.x = -Math.PI / 2;
+  hFloor.receiveShadow = true;
+  const hBackWall = new THREE.Mesh(new THREE.BoxGeometry(8.2, 4.2, 0.24), mats.stonePillar);
+  hBackWall.position.set(0, 2.1, -3.55);
+  const hBeam = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.32, 0.34), mats.darkWood);
+  hBeam.position.set(0, 3.65, -3.35);
+  const hBannerMat = new THREE.MeshBasicMaterial({ color: 0x3b2316 });
+  const hBanner = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 1.38), hBannerMat);
+  hBanner.position.set(0, 2.05, -3.38);
+  historicalSet.add(hFloor, hBackWall, hBeam, hBanner);
+  for (const [px, pz] of [[-2.6, -2.6], [2.6, -2.6], [-2.6, 0.4], [2.6, 0.4], [-2.6, 3.2], [2.6, 3.2]]) {
+    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 3.8, 10), mats.darkWood);
+    pillar.position.set(px, 1.9, pz);
+    const torch = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffb854 }));
+    torch.position.set(px * 0.86, 2.35, pz);
+    historicalSet.add(pillar, torch);
+  }
+  historicalSet.visible = false;
+  scene.add(historicalSet);
 
   // Build Cast + Mirror Twin of Lead Character
   const castMap = new Map();
@@ -1929,6 +2142,32 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
     activeSignLabel = label;
   }
 
+  const boardTexCache = new Map();
+  let activeBoardKey = "";
+  function ensureBoardTexture(variant, title, subtitle) {
+    const key = `${variant}|${title}|${subtitle}`;
+    if (key === activeBoardKey) return;
+    let tex = boardTexCache.get(key);
+    if (!tex) {
+      tex = createStageBoardTexture(THREE, title, subtitle, spec.accent, variant);
+      boardTexCache.set(key, tex);
+    }
+    if (variant === "studio") {
+      studioBoardMat.map = tex;
+      studioBoardMat.color.setHex(0xffffff);
+      studioBoardMat.needsUpdate = true;
+    } else if (variant === "cafe") {
+      cafeBoardMat.map = tex;
+      cafeBoardMat.color.setHex(0xffffff);
+      cafeBoardMat.needsUpdate = true;
+    } else if (variant === "history") {
+      hBannerMat.map = tex;
+      hBannerMat.color.setHex(0xffffff);
+      hBannerMat.needsUpdate = true;
+    }
+    activeBoardKey = key;
+  }
+
   // Collect all snip timestamps across all shots for crisp synchronized blade animation
   const allSnips = [];
   for (const sh of spec.shots || []) {
@@ -1956,25 +2195,102 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
     const u = clamp((t - shot.start) / Math.max(0.001, shot.duration), 0, 1);
     const lamp = lightingStateAt(t, shot.lighting);
     const snipAng = scissorOpenAngleAt(t, allSnips);
+    const isBarbershop = Boolean(shot.isBarbershop);
 
-    // 1. Environment & Lighting Switch
+    // 1. Dynamic Environment, Sky, Fog & Lighting Switch per Shot!
     const isForest = shot.environment === "forest_mist";
+    const isHistorical = shot.environment === "historical_hall";
     const isStudio = shot.environment === "modern_studio";
-    urbanSet.visible = !isForest;
+    const isDayStreet = shot.environment === "street_day";
+    const isShop = shot.environment === "indoor_shop";
+
+    urbanSet.visible = !isForest && !isHistorical;
     forestSet.visible = isForest;
-    if (!isForest) {
-      wallL.material = isStudio ? mats.studioWall : mats.interiorWood;
-      wallR.material = isStudio ? mats.studioWall : mats.interiorWood;
-      floor.material = isStudio ? mats.studioWall : mats.interiorWood;
+    historicalSet.visible = isHistorical;
+
+    if (urbanSet.visible) {
+      dayStreetDecor.visible = isDayStreet;
+      road.material = isDayStreet ? mats.dayRoad : mats.asphalt;
+      alleyL.material = isDayStreet ? mats.dayFacadeA : mats.concrete;
+      alleyR.material = isDayStreet ? mats.dayFacadeB : mats.concrete;
+
+      wallL.material = isStudio ? mats.studioWall : isBarbershop ? mats.interiorWood : mats.roomWall;
+      wallR.material = isStudio ? mats.studioWall : isBarbershop ? mats.interiorWood : mats.roomWall;
+      floor.material = isStudio ? mats.studioFloor : isBarbershop ? mats.interiorWood : mats.roomFloor;
+      solidBackWall.material = isStudio ? mats.studioWall : isBarbershop ? mats.interiorWood : mats.roomWall;
+
+      // Mirror & barber decor ONLY when explicitly required by the story!
+      mirrorBackGroup.visible = Boolean(shot.hasMirror);
+      solidBackWall.visible = !shot.hasMirror;
+      barberDecor.visible = isBarbershop;
+      studioDecor.visible = isStudio && !isBarbershop && !shot.hasMirror;
+      cafeDecor.visible = isShop && !isBarbershop && !shot.hasMirror;
+      roomDecor.visible = !isStudio && !isShop && !isBarbershop && !shot.hasMirror;
+
+      if (studioDecor.visible) {
+        ensureBoardTexture("studio", shot.title || spec.title, shot.locationLabel || spec.eyebrow);
+      } else if (cafeDecor.visible) {
+        ensureBoardTexture("cafe", shot.locationLabel || shot.title, spec.title);
+      }
+    } else if (isHistorical) {
+      ensureBoardTexture("history", shot.title || spec.title, shot.locationLabel || "KISAH SEJARAH");
     }
 
-    interiorLight.intensity = lamp.intensity * 16.0;
-    interiorLight.color.setHex(lamp.warmMix > 0.4 ? 0xffdfb0 : 0xa4ffe8);
+    // Dynamic Sky & Fog palette matching story mood and lighting (never stuck in pitch-black horror!)
+    if (shot.lighting === "daylight") {
+      scene.background.setHex(0x6eaee2);
+      scene.fog.color.setHex(0x9ac7ea);
+      scene.fog.density = 0.022;
+      hemi.color.setHex(0xdff2ff);
+      hemi.groundColor.setHex(0x52644e);
+      hemi.intensity = 1.48;
+      rimDir.color.setHex(0xfff4dd);
+      rimDir.intensity = 1.65;
+      interiorLight.color.setHex(0xfff5e4);
+      interiorLight.intensity = 16.0;
+      streetSpot.intensity = 30.0;
+    } else if (shot.lighting === "warm_lamp") {
+      scene.background.setHex(shot.isIndoor ? 0x1a1410 : 0x2d2119);
+      scene.fog.color.setHex(shot.isIndoor ? 0x221a14 : 0x3b2a1e);
+      scene.fog.density = 0.036;
+      hemi.color.setHex(0xffdfa8);
+      hemi.groundColor.setHex(0x281e16);
+      hemi.intensity = 0.96;
+      rimDir.color.setHex(0xffd092);
+      rimDir.intensity = 1.05;
+      interiorLight.color.setHex(0xffdfb0);
+      interiorLight.intensity = lamp.intensity * 19.0;
+      streetSpot.intensity = 22.0;
+    } else if (shot.lighting === "neon_cold") {
+      scene.background.setHex(0x101926);
+      scene.fog.color.setHex(0x142030);
+      scene.fog.density = 0.032;
+      hemi.color.setHex(0xb8dcff);
+      hemi.groundColor.setHex(0x1b2430);
+      hemi.intensity = 1.12;
+      rimDir.color.setHex(0xd8eeff);
+      rimDir.intensity = 1.15;
+      interiorLight.color.setHex(0xd8f0ff);
+      interiorLight.intensity = lamp.intensity * 20.0;
+      streetSpot.intensity = 24.0;
+    } else {
+      // Horror / moonlight / red_alert / dark_abandoned
+      scene.background.setHex(0x04070a);
+      scene.fog.color.setHex(0x05090d);
+      scene.fog.density = spec.weather === "mist" ? 0.09 : 0.062;
+      hemi.color.setHex(0x5a8690);
+      hemi.groundColor.setHex(0x0d1216);
+      hemi.intensity = 0.62;
+      rimDir.color.setHex(0x88d4ce);
+      rimDir.intensity = 0.72;
+      interiorLight.color.setHex(lamp.warmMix > 0.4 ? 0xffdfb0 : 0xa4ffe8);
+      interiorLight.intensity = lamp.intensity * 16.0;
+      streetSpot.intensity = 22.0;
+    }
+
     redLight.intensity = lamp.redMix * 16.5;
     mirrorLight.intensity = shot.hasMirror ? lamp.intensity * 14.0 : 0;
-    neonTubeMat.color.setHex(!lamp.alive ? 0x161b1c : lamp.redMix > 0.4 ? 0xff7066 : lamp.warmMix > 0.4 ? 0xffe8c2 : 0xc8fff0);
-    streetSpot.intensity = shot.lighting === "daylight" ? 32.0 : 22.0;
-    hemi.intensity = shot.lighting === "daylight" ? 1.35 : 0.62;
+    neonTubeMat.color.setHex(!lamp.alive ? 0x161b1c : lamp.redMix > 0.4 ? 0xff7066 : lamp.warmMix > 0.4 ? 0xffe8c2 : 0xd8f4ff);
 
     if (shot.signText) {
       ensureSignTexture(shot.signText);
@@ -1993,6 +2309,8 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
     }
     mirrorLead.root.visible = false;
     mirrorHands.visible = false;
+    mirrorScissors.root.visible = false;
+    mChair.visible = isBarbershop;
     flyingCape.visible = false;
     chair.position.set(0, 0.02, -1.65);
     chair.rotation.set(0, 0, 0);
@@ -2030,11 +2348,16 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
       applyFaceRig(other, emotionExpressionAt(t, shot.emotion, other.isAntag, otherVoice, 1.3), false);
     }
 
-    // 4. Per-Action 3D Choreography
+    // 4. Per-Action Story-Faithful 3D Choreography
     const act = shot.action;
+    const openStageZ = isForest || isHistorical ? 0.0 : shot.isIndoor ? -1.35 : 2.65;
+    const openFacing = shot.isIndoor && !isForest && !isHistorical ? Math.PI : 0;
+
     if (act === "walk_in" && lead) {
       const walk = walkPoseAt(t, shot.start, shot.end, 5.4);
-      lead.root.position.set(0.35, walk.bob, lerp(4.6, 2.2, easeOutCubic(u)));
+      const zStart = isForest ? 1.8 : 4.6;
+      const zEnd = isForest ? -0.4 : 2.2;
+      lead.root.position.set(0.35, walk.bob, lerp(zStart, zEnd, easeOutCubic(u)));
       lead.root.rotation.y = Math.PI + 0.12;
       lead.hips.rotation.z = walk.hipRoll;
       lead.torso.rotation.y = walk.torsoYaw;
@@ -2057,8 +2380,8 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
         host.root.visible = true;
         host.root.position.set(-0.92, 0.02, -0.92);
         host.root.rotation.y = 0.12;
-        host.rightArm.shoulder.rotation.set(-0.98 + Math.sin(t * 2.2) * 0.04, 0.12, 0.18);
-        host.rightArm.elbow.rotation.x = -0.68;
+        host.rightArm.shoulder.rotation.set(-0.62 + Math.sin(t * 2.2) * 0.06, 0.12, 0.16);
+        host.rightArm.elbow.rotation.x = -0.52;
         const inv = smoothstep(0.15, 0.55, u);
         host.leftArm.shoulder.rotation.set(-0.46 * inv, 0.14 * inv, -0.48 * inv);
         host.leftArm.elbow.rotation.x = -0.42 * inv;
@@ -2066,7 +2389,7 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
         host.head.rotation.x = 0.04 + (host === other ? otherVoice : leadVoice) * 0.05;
         if (shot.prop !== "none") {
           host.props.setProp(shot.prop);
-          host.props.scissors.setOpen(snipAng);
+          if (shot.prop === "scissors") host.props.scissors.setOpen(snipAng);
         }
       }
       if (other && lead && other !== lead) {
@@ -2074,58 +2397,100 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
         lead.root.rotation.y = Math.PI;
       }
     } else if (act === "sit_chair" && lead) {
-      lead.root.position.set(0.0, -0.18, -1.72);
-      lead.root.rotation.y = Math.PI;
-      lead.cape.visible = shot.hasCape;
-      lead.leftLeg.hipJoint.rotation.x = -1.45;
-      lead.rightLeg.hipJoint.rotation.x = -1.45;
-      lead.leftLeg.knee.rotation.x = 1.45;
-      lead.rightLeg.knee.rotation.x = 1.45;
-      lead.head.rotation.x = 0.18 + leadVoice * 0.03;
-      lead.head.rotation.y = -0.22 * Math.sin(u * Math.PI);
-      if (other && other !== lead) {
-        other.root.position.set(0.32, 0.02, -1.08);
-        other.root.rotation.y = Math.PI + 0.34;
-        other.torso.rotation.x = 0.14;
-        other.rightArm.shoulder.rotation.set(-1.18 + Math.sin(t * 2.4) * 0.05, 0.18, 0.12);
-        other.rightArm.elbow.rotation.x = -0.56 + Math.sin(t * 4.5) * 0.12;
-        other.leftArm.shoulder.rotation.set(-0.74, -0.18, -0.15);
-        if (shot.prop !== "none") {
-          other.props.setProp(shot.prop);
-          other.props.scissors.setOpen(snipAng);
+      if (isBarbershop) {
+        // Explicit barbershop story only
+        lead.root.position.set(0.0, -0.18, -1.72);
+        lead.root.rotation.y = Math.PI;
+        lead.cape.visible = Boolean(shot.hasCape);
+        lead.leftLeg.hipJoint.rotation.x = -1.45;
+        lead.rightLeg.hipJoint.rotation.x = -1.45;
+        lead.leftLeg.knee.rotation.x = 1.45;
+        lead.rightLeg.knee.rotation.x = 1.45;
+        lead.head.rotation.x = 0.18 + leadVoice * 0.03;
+        lead.head.rotation.y = -0.22 * Math.sin(u * Math.PI);
+        if (other && other !== lead) {
+          other.root.position.set(0.32, 0.02, -1.08);
+          other.root.rotation.y = Math.PI + 0.34;
+          other.torso.rotation.x = 0.14;
+          other.rightArm.shoulder.rotation.set(-1.18 + Math.sin(t * 2.4) * 0.05, 0.18, 0.12);
+          other.rightArm.elbow.rotation.x = -0.56 + Math.sin(t * 4.5) * 0.12;
+          other.leftArm.shoulder.rotation.set(-0.74, -0.18, -0.15);
+          if (shot.prop !== "none") {
+            other.props.setProp(shot.prop);
+            if (shot.prop === "scissors") other.props.scissors.setOpen(snipAng);
+          }
+        }
+      } else {
+        // Normal seated scene (cafe, living room, classroom, interview — NO barber cape, NO haircutting!)
+        lead.root.position.set(0.0, -0.22, -1.52);
+        lead.root.rotation.y = 0.08;
+        lead.cape.visible = false;
+        lead.leftLeg.hipJoint.rotation.x = -1.42;
+        lead.rightLeg.hipJoint.rotation.x = -1.42;
+        lead.leftLeg.knee.rotation.x = 1.42;
+        lead.rightLeg.knee.rotation.x = 1.42;
+        lead.rightArm.shoulder.rotation.set(-0.42 - leadVoice * 0.18, 0.12, 0.06);
+        lead.rightArm.elbow.rotation.x = -0.74;
+        lead.leftArm.shoulder.rotation.set(-0.36, -0.08, -0.06);
+        lead.leftArm.elbow.rotation.x = -0.68;
+        lead.head.rotation.y = Math.sin(t * 1.1) * 0.14;
+        lead.head.rotation.x = leadVoice * 0.05;
+        if (shot.prop !== "none") lead.props.setProp(shot.prop);
+
+        if (other && other !== lead) {
+          // Co-star sits across the table facing lead in natural conversation
+          other.root.position.set(0.0, -0.22, -0.48);
+          other.root.rotation.y = Math.PI - 0.08;
+          other.leftLeg.hipJoint.rotation.x = -1.42;
+          other.rightLeg.hipJoint.rotation.x = -1.42;
+          other.leftLeg.knee.rotation.x = 1.42;
+          other.rightLeg.knee.rotation.x = 1.42;
+          other.rightArm.shoulder.rotation.set(-0.46 - otherVoice * 0.22, -0.12, -0.06);
+          other.rightArm.elbow.rotation.x = -0.70;
+          other.head.rotation.x = otherVoice * 0.05;
         }
       }
     } else if (act === "mirror_reveal" && lead) {
-      lead.root.position.set(0.0, -0.18, -1.72);
+      lead.root.position.set(0.0, isBarbershop ? -0.18 : 0.02, -1.72);
       lead.root.rotation.y = Math.PI;
-      lead.cape.visible = shot.hasCape;
-      lead.leftLeg.hipJoint.rotation.x = -1.45;
-      lead.rightLeg.hipJoint.rotation.x = -1.45;
-      lead.leftLeg.knee.rotation.x = 1.45;
-      lead.rightLeg.knee.rotation.x = 1.45;
+      lead.cape.visible = Boolean(shot.hasCape);
+      if (isBarbershop) {
+        lead.leftLeg.hipJoint.rotation.x = -1.45;
+        lead.rightLeg.hipJoint.rotation.x = -1.45;
+        lead.leftLeg.knee.rotation.x = 1.45;
+        lead.rightLeg.knee.rotation.x = 1.45;
+      }
       if (other && other !== lead) other.root.visible = false;
 
       mirrorLead.root.visible = true;
       resetPose(mirrorLead);
-      mirrorLead.root.position.set(0.0, -0.18, -4.52);
-      mirrorLead.cape.visible = shot.hasCape;
-      mirrorLead.leftLeg.hipJoint.rotation.x = -1.45;
-      mirrorLead.rightLeg.hipJoint.rotation.x = -1.45;
-      mirrorLead.leftLeg.knee.rotation.x = 1.45;
-      mirrorLead.rightLeg.knee.rotation.x = 1.45;
-      mirrorLead.head.rotation.y = Math.sin(t * 14.0) * 0.022;
+      mirrorLead.root.position.set(0.0, isBarbershop ? -0.18 : 0.02, -4.52);
+      mirrorLead.cape.visible = Boolean(shot.hasCape);
+      if (isBarbershop) {
+        mirrorLead.leftLeg.hipJoint.rotation.x = -1.45;
+        mirrorLead.rightLeg.hipJoint.rotation.x = -1.45;
+        mirrorLead.leftLeg.knee.rotation.x = 1.45;
+        mirrorLead.rightLeg.knee.rotation.x = 1.45;
+      }
+      mirrorLead.head.rotation.y = Math.sin(t * 10.0) * 0.022;
       applyFaceRig(mirrorLead, emotionExpressionAt(t, shot.emotion, false, leadVoice, 0), true);
 
       mirrorHands.visible = spec.mood === "horror";
       mirrorHands.position.y = 1.36 + Math.sin(t * 2.2) * 0.032;
       mirrorHands.position.x = Math.sin(t * 1.4) * 0.035;
-      mirrorScissors.setOpen(snipAng);
+      mirrorScissors.root.visible = spec.mood === "horror" && shot.prop === "scissors";
+      if (mirrorScissors.root.visible) mirrorScissors.setOpen(snipAng);
     } else if (act === "run_escape" && lead) {
       if (other && other !== lead) other.root.visible = false;
       const walk = walkPoseAt(t, shot.start, shot.end, 10.2);
-      doorPivot.rotation.y = -smoothstep(0.18, 0.52, u) * 1.62;
-      lead.root.position.set(lerp(-0.10, -0.96, easeOutCubic(u)), 0.02 + walk.bob * 1.4, lerp(-1.55, 1.55, u));
-      lead.root.rotation.y = lerp(Math.PI, -0.28, smoothstep(0.0, 0.25, u));
+      if (shot.isIndoor && !isForest && !isHistorical) {
+        doorPivot.rotation.y = -smoothstep(0.18, 0.52, u) * 1.62;
+        lead.root.position.set(lerp(-0.10, -0.96, easeOutCubic(u)), 0.02 + walk.bob * 1.4, lerp(-1.55, 1.55, u));
+        lead.root.rotation.y = lerp(Math.PI, -0.28, smoothstep(0.0, 0.25, u));
+      } else {
+        lead.root.position.set(lerp(-0.4, 0.4, u), 0.02 + walk.bob * 1.4, lerp(3.0, 0.4, easeOutCubic(u)));
+        lead.root.rotation.y = Math.PI + 0.14;
+      }
       lead.hips.rotation.z = walk.hipRoll * 1.3;
       lead.torso.rotation.y = walk.torsoYaw * 1.35;
       lead.torso.rotation.x = 0.25;
@@ -2139,43 +2504,47 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
       lead.rightArm.elbow.rotation.x = -0.9;
       lead.head.rotation.y = Math.sin(u * Math.PI) * 0.32;
 
-      flyingCape.visible = shot.hasCape;
-      flyingCape.position.set(lerp(-0.12, -0.82, u), lerp(0.92, 0.16, u) + Math.sin(u * Math.PI) * 0.24, lerp(-1.55, -1.95, u));
-      flyingCape.rotation.set(u * 1.5, u * 1.1, u * 1.8);
-      const tipU = easeOutCubic(clamp(u * 1.6, 0, 1));
-      chair.rotation.set(-tipU * 0.25, tipU * 0.35, -tipU * 1.18);
-      chair.position.set(tipU * 0.18, 0.02 + tipU * 0.18, -1.82);
+      if (isBarbershop || shot.hasCape) {
+        flyingCape.visible = Boolean(shot.hasCape);
+        flyingCape.position.set(lerp(-0.12, -0.82, u), lerp(0.92, 0.16, u) + Math.sin(u * Math.PI) * 0.24, lerp(-1.55, -1.95, u));
+        flyingCape.rotation.set(u * 1.5, u * 1.1, u * 1.8);
+        const tipU = easeOutCubic(clamp(u * 1.6, 0, 1));
+        chair.rotation.set(-tipU * 0.25, tipU * 0.35, -tipU * 1.18);
+        chair.position.set(tipU * 0.18, 0.02 + tipU * 0.18, -1.82);
+      }
     } else if (act === "stalk_behind" || act === "inspect_phone") {
       if (shot.isIndoor && act === "stalk_behind") {
-        // Indoor horror whisper behind seated lead (mirrors cukur-tengah-malem-3d Act 3a!)
         if (lead) {
-          lead.root.position.set(-0.15, -0.18, -1.72);
+          lead.root.position.set(-0.15, isBarbershop ? -0.18 : 0.02, -1.68);
           lead.root.rotation.y = Math.PI;
-          lead.cape.visible = shot.hasCape;
-          lead.leftLeg.hipJoint.rotation.x = -1.45;
-          lead.rightLeg.hipJoint.rotation.x = -1.45;
-          lead.leftLeg.knee.rotation.x = 1.45;
-          lead.rightLeg.knee.rotation.x = 1.45;
-          lead.head.rotation.y = Math.sin(t * 24.0) * 0.025 + u * 0.05;
-          lead.head.rotation.z = Math.cos(t * 18.0) * 0.02;
+          lead.cape.visible = Boolean(shot.hasCape);
+          if (isBarbershop) {
+            lead.leftLeg.hipJoint.rotation.x = -1.45;
+            lead.rightLeg.hipJoint.rotation.x = -1.45;
+            lead.leftLeg.knee.rotation.x = 1.45;
+            lead.rightLeg.knee.rotation.x = 1.45;
+          }
+          lead.head.rotation.y = Math.sin(t * 16.0) * 0.025 + u * 0.05;
+          lead.head.rotation.z = Math.cos(t * 14.0) * 0.02;
         }
         if (other && other !== lead) {
           const leanU = smoothstep(0.05, 0.82, u);
-          other.root.position.set(lerp(0.36, 0.20, leanU), 0.02 + Math.sin(t * 2.4) * 0.015, lerp(-1.42, -1.58, leanU));
+          other.root.position.set(lerp(0.36, 0.20, leanU), 0.02 + Math.sin(t * 2.4) * 0.015, lerp(-1.12, -1.32, leanU));
           other.root.rotation.y = Math.PI - 0.14;
-          other.root.rotation.z = lerp(0.0, -0.14, leanU);
-          other.rightArm.shoulder.rotation.set(-1.15, 0.22, 0.12);
-          other.rightArm.elbow.rotation.x = -0.62;
+          other.root.rotation.z = lerp(0.0, -0.12, leanU);
+          other.rightArm.shoulder.rotation.set(-0.95, 0.22, 0.12);
+          other.rightArm.elbow.rotation.x = -0.56;
           if (shot.prop !== "none") {
             other.props.setProp(shot.prop);
-            other.props.scissors.setOpen(snipAng);
+            if (shot.prop === "scissors") other.props.scissors.setOpen(snipAng);
           }
         }
       } else {
-        // Outdoor stalk behind shoulder / phone reveal (mirrors cukur-tengah-malem-3d Act 4b!)
+        const zLead = shot.isIndoor && !isForest && !isHistorical ? -1.35 : 3.25;
+        const rotLead = shot.isIndoor && !isForest && !isHistorical ? Math.PI : Math.PI;
         if (lead) {
-          lead.root.position.set(0.02, 0.02, 3.25);
-          lead.root.rotation.y = Math.PI;
+          lead.root.position.set(0.02, 0.02, zLead);
+          lead.root.rotation.y = rotLead;
           const lift = smoothstep(0.08, 0.42, u);
           if (act === "inspect_phone" || shot.prop === "phone") {
             lead.rightArm.shoulder.rotation.set(-1.12 * lift, 0.34 * lift, -0.14 * lift);
@@ -2187,7 +2556,7 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
           lead.head.rotation.x = lerp(0.08, -0.06, u) + leadVoice * 0.03;
           lead.head.rotation.z = shot.emotion === "fear" ? Math.sin(t * 20.0) * 0.025 : 0;
         }
-        if (other && other !== lead) {
+        if (other && other !== lead && act === "stalk_behind") {
           const stalkU = smoothstep(0.05, 0.85, u);
           const sw = walkPoseAt(t, shot.start, shot.end, 3.8);
           other.root.position.set(lerp(0.84, 0.52, stalkU), 0.02 + sw.bob * 0.4, lerp(4.85, 3.84, stalkU));
@@ -2199,29 +2568,80 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
           other.head.rotation.z = lerp(0.0, 0.09, stalkU);
           if (shot.prop !== "none" && shot.prop !== "phone") {
             other.props.setProp(shot.prop);
-            other.props.scissors.setOpen(snipAng);
+            if (shot.prop === "scissors") other.props.scissors.setOpen(snipAng);
           }
         }
       }
+    } else if (act === "present_explain" && lead) {
+      // Science / Education / Studio presenter facing camera cleanly with expressive gestures
+      lead.root.position.set(other && other !== lead ? -0.40 : 0.0, 0.02, openStageZ);
+      lead.root.rotation.y = openFacing + 0.08;
+      const gWave = Math.sin(t * 2.8);
+      lead.rightArm.shoulder.rotation.set(-0.68 - Math.abs(gWave) * 0.24, 0.22, 0.22 + gWave * 0.12);
+      lead.rightArm.elbow.rotation.x = -0.82;
+      lead.leftArm.shoulder.rotation.set(-0.36 - leadVoice * 0.22, -0.14, -0.14);
+      lead.leftArm.elbow.rotation.x = -0.68;
+      lead.head.rotation.y = Math.sin(t * 1.5) * 0.14;
+      lead.head.rotation.x = -0.02 + leadVoice * 0.06;
+      if (shot.prop !== "none") lead.props.setProp(shot.prop);
+      if (other && other !== lead) {
+        other.root.position.set(0.55, 0.02, openStageZ);
+        other.root.rotation.y = openFacing - 0.35;
+        other.head.rotation.y = -0.18;
+      }
+    } else if (act === "celebrate_react" && lead) {
+      // Lively Comedy / Happy expressive reaction
+      const bounce = Math.abs(Math.sin(t * 5.2)) * 0.06;
+      lead.root.position.set(other && other !== lead ? -0.44 : 0.0, 0.02 + bounce, openStageZ);
+      lead.root.rotation.y = openFacing + (other && other !== lead ? 0.32 : 0.04);
+      lead.rightArm.shoulder.rotation.set(-1.35 + Math.sin(t * 5.2) * 0.18, 0.15, 0.28);
+      lead.rightArm.elbow.rotation.x = -0.45;
+      lead.leftArm.shoulder.rotation.set(-1.15 - Math.sin(t * 5.2) * 0.18, -0.15, -0.28);
+      lead.leftArm.elbow.rotation.x = -0.45;
+      lead.head.rotation.z = Math.sin(t * 3.6) * 0.08;
+      if (shot.prop !== "none") lead.props.setProp(shot.prop);
+      if (other && other !== lead) {
+        other.root.position.set(0.46, 0.02 + bounce * 0.5, openStageZ);
+        other.root.rotation.y = openFacing - 0.38;
+        other.rightArm.shoulder.rotation.set(-0.65, -0.15, -0.12);
+        other.rightArm.elbow.rotation.x = -0.82;
+        other.head.rotation.z = -Math.sin(t * 3.2) * 0.07;
+      }
+    } else if (act === "investigate" && lead) {
+      // Curious inspection / History / Mystery clue examination
+      lead.root.position.set(other && other !== lead ? -0.38 : 0.0, 0.02, openStageZ);
+      lead.root.rotation.y = openFacing + 0.20;
+      lead.torso.rotation.x = 0.14;
+      lead.rightArm.shoulder.rotation.set(-0.88 + Math.sin(t * 1.8) * 0.06, 0.26, -0.05);
+      lead.rightArm.elbow.rotation.x = -0.95;
+      lead.leftArm.shoulder.rotation.set(-0.48, -0.18, 0.10);
+      lead.leftArm.elbow.rotation.x = -0.78;
+      lead.head.rotation.x = 0.18;
+      lead.head.rotation.y = Math.sin(t * 1.4) * 0.22;
+      if (shot.prop !== "none") lead.props.setProp(shot.prop);
+      if (other && other !== lead) {
+        other.root.position.set(0.52, 0.02, openStageZ);
+        other.root.rotation.y = openFacing - 0.45;
+        other.torso.rotation.x = 0.08;
+        other.head.rotation.x = 0.10;
+      }
     } else {
-      // stand_talk / confront positioned safely AWAY from the z=0 facade wall (indoors at z=-1.35, outdoors at z=2.65)!
-      const stageZ = isForest ? 0.0 : shot.isIndoor ? -1.35 : 2.65;
-      const facing = shot.isIndoor && !isForest ? Math.PI : 0;
+      // stand_talk / confront positioned safely AWAY from the z=0 facade wall (indoors at z=-1.35, outdoors at z=2.65)
       if (lead) {
-        lead.root.position.set(other && other !== lead ? -0.44 : 0.0, 0.02, stageZ);
-        lead.root.rotation.y = facing + (other && other !== lead ? 0.48 : 0.06);
+        lead.root.position.set(other && other !== lead ? -0.44 : 0.0, 0.02, openStageZ);
+        lead.root.rotation.y = openFacing + (other && other !== lead ? 0.48 : 0.06);
         lead.rightArm.shoulder.rotation.set(-0.32 - leadVoice * 0.25, 0.1, 0.08);
         lead.rightArm.elbow.rotation.x = -0.62 - leadVoice * 0.22;
         lead.head.rotation.y = Math.sin(t * 1.2) * 0.12;
         lead.head.rotation.x = leadVoice * 0.05;
         if (shot.prop !== "none") {
           lead.props.setProp(shot.prop);
-          lead.props.scissors.setOpen(snipAng);
+          if (shot.prop === "scissors") lead.props.scissors.setOpen(snipAng);
         }
       }
       if (other && other !== lead) {
-        other.root.position.set(0.48, 0.02, stageZ - (shot.isIndoor ? -0.15 : 0.15));
-        other.root.rotation.y = facing - 0.52;
+        other.root.position.set(0.48, 0.02, openStageZ - (shot.isIndoor ? -0.15 : 0.15));
+        other.root.rotation.y = openFacing - 0.52;
         other.rightArm.shoulder.rotation.set(-0.36 - otherVoice * 0.25, -0.1, -0.08);
         other.rightArm.elbow.rotation.x = -0.58;
         other.head.rotation.x = otherVoice * 0.05;
@@ -2231,7 +2651,7 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
     // 5. Camera spline + subtle handheld breathing
     const cu = easeInOutCubic(u);
     const cam = shot.camera;
-    const breathAmp = act === "run_escape" ? 0.030 : spec.mood === "horror" ? 0.014 : 0.009;
+    const breathAmp = act === "run_escape" ? 0.030 : spec.mood === "horror" ? 0.014 : 0.008;
     camera.fov = lerp(cam.startFov, cam.endFov, cu);
     camera.updateProjectionMatrix();
     camera.position.set(
@@ -2249,7 +2669,7 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
     renderer.render(scene, camera);
 
     const propAnchorObj =
-      act === "mirror_reveal"
+      act === "mirror_reveal" && mirrorScissors.root.visible
         ? mirrorScissors.root
         : other && other.root.visible && shot.prop !== "none"
           ? other.props.holder
@@ -2271,6 +2691,8 @@ export function createStory3DStage(THREE, { glCanvas, hudCanvas, spec, voiceEnv 
     renderer.dispose();
     for (const tex of signTexCache.values()) tex.dispose();
     signTexCache.clear();
+    for (const tex of boardTexCache.values()) tex.dispose();
+    boardTexCache.clear();
   }
 
   return { setTime, dispose };

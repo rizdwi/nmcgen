@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nmcGen Gemini & Flow Bridge (Safari Userscript)
 // @namespace    https://nmcgen.rizdwi.workers.dev/
-// @version      2.3.0
+// @version      2.4.0
 // @description  Menghubungkan nmcGen dengan tab Gemini Web dan Google Flow di Safari (iOS/iPadOS/macOS) tanpa API key dan tanpa Xcode.
 // @author       nmcGen
 // @match        https://nmcgen.rizdwi.workers.dev/*
@@ -32,7 +32,7 @@
   "use strict";
 
   const CHANNEL = "NMCGEN_GEMINI_IMAGE_BRIDGE_V1";
-  const VERSION = "2.3.0-safari-userscript";
+  const VERSION = "2.4.0-safari-userscript";
   const KEY_HB_GEMINI = "nmcgen_hb_gemini_v1";
   const KEY_HB_FLOW = "nmcgen_hb_flow_v1";
   const KEY_JOB_REQ = "nmcgen_job_req_v1";
@@ -941,32 +941,168 @@
       return imgs.length;
     }
 
+    function extractVideoSrc(v) {
+      if (!v) return "";
+      const direct = v.currentSrc || v.src || v.getAttribute?.("src") || "";
+      if (direct) return direct;
+      const source = v.querySelector?.("source");
+      return source ? source.src || source.getAttribute?.("src") || "" : "";
+    }
+
+    async function ensureFlowVideoSettings(promptEl, hasFrames, aspectRatio, outputCount = 1) {
+      let curPrompt = promptEl;
+      let curBar = findComposerContainer(curPrompt) || document;
+      const refresh = () => {
+        curPrompt = findPromptInput() || curPrompt;
+        curBar = findComposerContainer(curPrompt) || document;
+      };
+      try {
+        const aspectRe =
+          aspectRatio === "16:9"
+            ? /\b(16:9|landscape|lanskap|widescreen|crop_landscape)\b/i
+            : /\b(9:16|portrait|potret|vertical|vertikal|crop_portrait)\b/i;
+
+        await trySelectMode("video", hasFrames, curBar);
+        refresh();
+
+        const triggers = deepQueryAll('button[aria-haspopup], [role="combobox"], button', curBar).filter((el) => {
+          if (!isFlowVisible(el) || !isEnabledControl(el)) return false;
+          const txt = `${normText(el)} ${getIconTokens(el)}`;
+          if (txt.length > 68 || /\b(arrow_forward|arrow_upward|close|delete|remove|add_2|attach|upload|mic)\b/i.test(txt)) return false;
+          return /\b(nano\s*banana|imagen|veo|model|settings|tune|aspect|16:9|9:16|landscape|portrait|potret|x[1-4]|video|image|frames?)\b/i.test(txt);
+        });
+        for (const t of triggers.slice(0, 3)) {
+          humanClick(t);
+          await sleep(340);
+          await trySelectMode("video", hasFrames, document);
+          if (hasFrames) {
+            const fOpt = findClickable((el, txt) => el !== t && /\b(frames?\s*to\s*video|image\s*to\s*video)\b/i.test(txt));
+            if (fOpt && !isSelected(fOpt)) {
+              humanClick(fOpt);
+              await sleep(320);
+            }
+          }
+          const aOpt = findClickable((el, txt, icons) => el !== t && (aspectRe.test(txt) || aspectRe.test(icons)));
+          if (aOpt && !isSelected(aOpt)) {
+            humanClick(aOpt);
+            await sleep(220);
+          }
+          await trySelectOutputCount(outputCount, document);
+          for (const re of [/veo\s*3\.1\s*[-–]?\s*fast/i, /veo\s*3\.1\s*[-–]?\s*lite/i, /veo\s*3\.1/i, /\bveo\b/i]) {
+            const vOpt = findClickable((el, txt) => el !== t && re.test(txt) && !/\b(nano\s*banana|imagen)\b/i.test(txt));
+            if (vOpt) {
+              if (!isSelected(vOpt)) {
+                humanClick(vOpt);
+                await sleep(240);
+              }
+              break;
+            }
+          }
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          await sleep(240);
+          refresh();
+        }
+      } catch {
+        // non-fatal
+      }
+      refresh();
+      return { promptEl: curPrompt, composerBar: curBar };
+    }
+
+    async function attachVideoFrames(promptEl, composerBar, dataUrls) {
+      if (!Array.isArray(dataUrls) || dataUrls.length === 0) return "none";
+      const files = dataUrls
+        .slice(0, 2)
+        .map((u, i) => dataUrlToFile(u, i === 0 ? "nmcgen_frame_start.jpg" : "nmcgen_frame_end.jpg"))
+        .filter(Boolean);
+      if (files.length === 0) return "none";
+
+      const getInputs = () => {
+        const bar = findComposerContainer(findPromptInput() || promptEl) || composerBar;
+        const inBar = bar ? deepQueryAll('input[type="file"]', bar).filter((i) => !i.disabled) : [];
+        return inBar.length > 0 ? inBar : deepQueryAll('input[type="file"]').filter((i) => !i.disabled);
+      };
+      const feed = (inp, list) => {
+        const dt = new DataTransfer();
+        for (const f of list) dt.items.add(f);
+        inp.files = dt.files;
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+        inp.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+
+      const inputs = getInputs();
+      if (inputs.length > 0) {
+        if (files.length === 1) {
+          feed(inputs[0], [files[0]]);
+          await sleep(1100);
+          return "file-input-single";
+        }
+        const first = inputs[0];
+        feed(first, [files[0]]);
+        await sleep(1300);
+        const refreshed = getInputs();
+        const second = refreshed.find((el) => el !== first) || refreshed[1];
+        if (second) {
+          feed(second, [files[1]]);
+          await sleep(1100);
+          return "file-input-2slots";
+        }
+        if (first.isConnected && (!first.files || first.files.length === 0)) {
+          feed(first, [files[1]]);
+          await sleep(1100);
+          return "file-input-sequential";
+        }
+        if (first.multiple) {
+          feed(first, files);
+          await sleep(1100);
+          return "file-input-multi";
+        }
+      }
+      return attachFiles(findPromptInput() || promptEl, dataUrls);
+    }
+
     async function runFlowJob(action, payload) {
-      const promptEl = await ensureFlowProjectOpen();
+      let promptEl = await ensureFlowProjectOpen();
       if (!promptEl) {
-        return { ok: false, error: "Kolom prompt Google Flow tidak ditemukan. Buka proyek Flow (mode Image · Nano Banana) terlebih dahulu." };
+        return { ok: false, error: "Kolom prompt Google Flow tidak ditemukan. Buka proyek Flow terlebih dahulu." };
       }
 
-      const composerBar = findComposerContainer(promptEl);
+      let composerBar = findComposerContainer(promptEl);
 
       if (action === "GENERATE_VIDEO_JOB") {
-        const frames = Array.isArray(payload.frames) ? payload.frames : [];
-        await trySelectMode("video", frames.length > 0);
+        const frames = Array.isArray(payload.frames) ? payload.frames.filter(Boolean) : [];
+        const setup = await ensureFlowVideoSettings(
+          promptEl,
+          frames.length > 0,
+          String(payload.aspectRatio || "9:16"),
+          Math.max(1, Math.min(4, Number(payload.outputCount) || 1)),
+        );
+        promptEl = setup.promptEl || findPromptInput() || promptEl;
+        composerBar = setup.composerBar || findComposerContainer(promptEl);
+
         await clearPromptAttachments(promptEl);
+        await sleep(300);
+        promptEl = findPromptInput() || promptEl;
+        composerBar = findComposerContainer(promptEl);
+
         lastFlowMode = "video";
         lastFlowRefSig = "";
         lastFlowPrimaryAnchorSig = "";
         lastFlowAttachObserved = false;
 
-        const beforeVids = new Set(
-          deepQueryAll("video")
-            .map((v) => v.currentSrc || v.src || v.querySelector("source")?.src || "")
-            .filter(Boolean),
-        );
-        const refAttachMethod = await attachFiles(promptEl, frames);
+        const beforeVids = new Set(deepQueryAll("video").map(extractVideoSrc).filter(Boolean));
+        const refAttachMethod = await attachVideoFrames(promptEl, composerBar, frames);
+        promptEl = findPromptInput() || promptEl;
+        composerBar = findComposerContainer(promptEl);
+
         await setPromptValue(promptEl, String(payload.prompt || "").trim());
-        await sleep(500);
-        const btn = findGenerateButton(promptEl, false);
+        await sleep(700);
+        let btn = null;
+        for (let i = 0; i < 40; i++) {
+          btn = findGenerateButton(promptEl, false);
+          if (btn) break;
+          await sleep(350);
+        }
         if (btn) humanClick(btn);
         else promptEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
 
@@ -974,21 +1110,23 @@
         while (Date.now() < deadline) {
           await sleep(2000);
           const vids = deepQueryAll("video").filter((v) => {
-            const src = v.currentSrc || v.src || v.querySelector("source")?.src || "";
+            if (composerBar && composerBar.contains(v)) return false;
+            const src = extractVideoSrc(v);
             return Boolean(src) && !beforeVids.has(src);
           });
           if (vids.length > 0) {
             const v = vids[vids.length - 1];
-            const src = v.currentSrc || v.src || v.querySelector("source")?.src || "";
-            await sleep(1500);
-            const fetched = src.startsWith("data:video/")
-              ? { dataUrl: src, mimeType: "video/mp4" }
-              : await gmFetchAsDataUrl(src, "video/mp4");
+            const src = extractVideoSrc(v);
+            await sleep(1600);
+            const settledSrc = extractVideoSrc(v) || src;
+            const fetched = settledSrc.startsWith("data:video/")
+              ? { dataUrl: settledSrc, mimeType: "video/mp4" }
+              : await gmFetchAsDataUrl(settledSrc, "video/mp4");
             return {
               ok: true,
               videoDataUrl: fetched.dataUrl,
               mimeType: fetched.mimeType || "video/mp4",
-              src,
+              src: settledSrc,
               width: v.videoWidth || undefined,
               height: v.videoHeight || undefined,
               durationMs: Number.isFinite(v.duration) && v.duration > 0 ? Math.round(v.duration * 1000) : undefined,
@@ -1025,6 +1163,8 @@
         lastFlowUsedModel = usedModel;
         lastFlowAspect = aspectRatio;
         lastFlowOutputCount = outputCount;
+        promptEl = findPromptInput() || promptEl;
+        composerBar = findComposerContainer(promptEl);
       }
 
       let uploadedNewRef = false;

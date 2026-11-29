@@ -12,6 +12,7 @@ import type {
   StoryAsset,
   StoryboardData,
   StoryFrame,
+  StoryGenre,
 } from "./types.ts";
 import { getStoryboardSegments, reindexStoryboardFrames } from "./storyboard.ts";
 import { getGenreRulebook } from "./genreRules.ts";
@@ -26,7 +27,8 @@ export type Story3DEnvironment =
   | "indoor_room"
   | "forest_mist"
   | "modern_studio"
-  | "street_day";
+  | "street_day"
+  | "historical_hall";
 export type Story3DLighting =
   | "neon_cold"
   | "neon_flicker"
@@ -56,7 +58,10 @@ export type Story3DAction =
   | "stalk_behind"
   | "run_escape"
   | "inspect_phone"
-  | "confront";
+  | "confront"
+  | "present_explain"
+  | "celebrate_react"
+  | "investigate";
 export type Story3DEmotion =
   | "neutral"
   | "curious"
@@ -145,6 +150,8 @@ export interface Story3DShot {
   duration: number;
   environment: Story3DEnvironment;
   isIndoor: boolean;
+  isBarbershop: boolean;
+  locationLabel: string;
   lighting: Story3DLighting;
   hasMirror: boolean;
   hasCape: boolean;
@@ -166,6 +173,7 @@ export interface Story3DSpec {
   version: 1;
   engine: "story3d";
   projectName: string;
+  genre?: StoryGenre;
   eyebrow: string;
   title: string;
   width: number;
@@ -320,7 +328,9 @@ function inferCharacterFromAsset(asset: StoryAsset, idx: number, mood: Story3DMo
   const isElder = /(pak |bu |kakek|nenek|tua|lansia|uban|old|elder|barber|tukang cukur|pendeta|dukun)/.test(blob);
   const isFemale = /(wanita|perempuan|gadis|ibu|cewek|mbak|siti|ayu|putri|rina|dewi|sari|woman|girl|female|hijab|gaun)/.test(blob);
   const isAntagonist =
-    isShadow || /(antagonis|penjahat|musuh|misterius|teror|hantu|villain|stalker|tarno|pembunuh|seram)/.test(blob) || idx === 1;
+    isShadow ||
+    /(antagonis|penjahat|musuh|villain|stalker|pembunuh|seram|teror|hantu)/.test(blob) ||
+    (mood === "horror" && idx === 1);
 
   let role: Story3DCharacter["role"] = idx === 0 ? "protagonist" : isAntagonist ? "antagonist" : "supporting";
   if (isShadow) role = "shadow";
@@ -586,83 +596,216 @@ export function classifySpeechLine(params: {
   };
 }
 
-function inferEnvironment(text: string, mood: Story3DMood): { env: Story3DEnvironment; isIndoor: boolean } {
-  const s = text.toLowerCase();
-  if (/(hutan|rimba|pepohonan|gunung|kebun|forest|woods|taman malam)/.test(s)) {
-    return { env: "forest_mist", isIndoor: false };
-  }
-  if (/(pangkas|barber|kios|warung|toko|kafe|cafe|kedai|kursi cukur|cermin)/.test(s) && !/(depan kios|luar kios|papan tutup|terbengkalai|gang)/.test(s)) {
-    return { env: "indoor_shop", isIndoor: true };
-  }
-  if (/(ruang tunggu|di dalam|dalam ruang|kamar|lorong|koridor|kelas|ruang tamu|indoor)/.test(s) && !/(di luar|keluar ke gang|halaman luar)/.test(s)) {
-    return { env: "indoor_room", isIndoor: true };
-  }
-  if (/(studio|kantor|office|lab|ruang kerja|panggung|modern|presentasi)/.test(s)) {
-    return { env: "modern_studio", isIndoor: true };
-  }
-  if (/(gang|jalan|trotoar|peron|luar|depan kios|depan toko|halaman|parkir|alley|street|asphalt|aspal|papan tutup|terbengkalai)/.test(s)) {
-    return { env: mood === "studio" || /(siang|pagi|cerah|daylight)/.test(s) ? "street_day" : "night_alley", isIndoor: false };
-  }
-  if (/(rumah|ruang|dalam|pintu dalam)/.test(s)) {
-    return { env: "indoor_room", isIndoor: true };
-  }
-  return mood === "studio" ? { env: "modern_studio", isIndoor: true } : { env: "indoor_room", isIndoor: true };
+function isBarbershopContext(text: string): boolean {
+  return /(pangkas|barber|tukang cukur|potong rambut|gunting rambut|cukur tengah|salon cukur|kursi cukur)/.test(
+    text.toLowerCase(),
+  );
 }
 
-function inferProp(text: string, propAssets: StoryAsset[]): Story3DPropKind {
-  const combined = `${text} ${propAssets.map((a) => `${a.name} ${a.visualDesc}`).join(" ")}`.toLowerCase();
-  if (/(gunting|scissors|cukur)/.test(combined)) return "scissors";
-  if (/(hp|ponsel|handphone|telepon|smartphone|layar hp|kamera depan|phone)/.test(combined)) return "phone";
+function matchExplicitEnvironment(
+  s: string,
+  mood: Story3DMood,
+  genre?: StoryGenre,
+): { env: Story3DEnvironment; isIndoor: boolean; isBarbershop: boolean } | null {
+  const isBarbershop = isBarbershopContext(s);
+
+  if (/(hutan|rimba|pepohonan|gunung|kebun|sawah|desa|kampung|ladang|pantai|sungai|danau|forest|woods|meadow)/.test(s)) {
+    return { env: "forest_mist", isIndoor: false, isBarbershop: false };
+  }
+  if (
+    isBarbershop ||
+    (/(kios|warung|toko|kafe|cafe|kedai|restoran|minimarket|pasar dalam)/.test(s) &&
+      !/(depan kios|luar kios|depan toko|papan tutup|terbengkalai|gang)/.test(s))
+  ) {
+    return { env: "indoor_shop", isIndoor: true, isBarbershop };
+  }
+  if (
+    /(studio|kantor|office|lab|laboratorium|ruang kerja|panggung|modern|presentasi|kelas|sekolah|universitas|observatorium|eksperimen)/.test(
+      s,
+    )
+  ) {
+    return { env: "modern_studio", isIndoor: true, isBarbershop: false };
+  }
+  if (
+    /(kerajaan|istana|candi|pendopo|desa kuno|kolonial|keraton|benteng|kuil|padepokan|tempo dulu|zaman dulu|sejarah|balai adat)/.test(
+      s,
+    )
+  ) {
+    const outdoorHist = /(halaman|alun-alun|lapangan|jalan|medan|pelabuhan|luar)/.test(s);
+    return { env: "historical_hall", isIndoor: !outdoorHist, isBarbershop: false };
+  }
+  if (
+    /(ruang tunggu|di dalam|dalam ruang|kamar|lorong|koridor|ruang tamu|rumah|apartemen|perpustakaan|gerbong|indoor)/.test(s) &&
+    !/(di luar|keluar ke gang|halaman luar|outdoor)/.test(s)
+  ) {
+    return { env: genre === "history" ? "historical_hall" : "indoor_room", isIndoor: true, isBarbershop: false };
+  }
+  if (
+    /(gang|jalan|trotoar|peron|luar|depan kios|depan toko|halaman|taman|\bpark\b|outdoor|parkir|kota|pasar|stasiun|alley|street|asphalt|aspal|papan tutup|terbengkalai)/.test(
+      s,
+    )
+  ) {
+    const isNight =
+      mood === "horror" || /(malam|tengah malam|gelap|dini hari|angker|terbengkalai|night|midnight|hujan malam)/.test(s);
+    const isExplicitDay = /(siang|pagi|cerah|sore|matahari|daylight|sunny)/.test(s);
+    return {
+      env:
+        isExplicitDay || (!isNight && (mood === "studio" || genre === "komedi" || genre === "science" || genre === "umum"))
+          ? "street_day"
+          : "night_alley",
+      isIndoor: false,
+      isBarbershop: false,
+    };
+  }
+  return null;
+}
+
+function inferEnvironment(
+  frameOwnText: string,
+  mood: Story3DMood,
+  genre?: StoryGenre,
+  fallbackText = "",
+): { env: Story3DEnvironment; isIndoor: boolean; isBarbershop: boolean } {
+  const fromFrame = matchExplicitEnvironment(frameOwnText.toLowerCase(), mood, genre);
+  if (fromFrame) return fromFrame;
+
+  if (fallbackText) {
+    const fromFallback = matchExplicitEnvironment(fallbackText.toLowerCase(), mood, genre);
+    if (fromFallback) return fromFallback;
+  }
+
+  if (genre === "science" || mood === "studio") {
+    return { env: "modern_studio", isIndoor: true, isBarbershop: false };
+  }
+  if (genre === "history") {
+    return { env: "historical_hall", isIndoor: true, isBarbershop: false };
+  }
+  return { env: "indoor_room", isIndoor: true, isBarbershop: false };
+}
+
+function inferProp(frameText: string, linkedPropAssets: StoryAsset[], isBarbershop: boolean): Story3DPropKind {
+  const shotLower = frameText.toLowerCase();
+  const linkedLower = linkedPropAssets.map((a) => `${a.name} ${a.visualDesc}`).join(" ").toLowerCase();
+  const combined = `${shotLower} ${linkedLower}`;
+
+  // Scissors ONLY when the shot text itself or an explicitly barbershop scene mentions them
+  if (/(gunting|scissors|pisau cukur)/.test(shotLower) || (isBarbershop && /(cukur|gunting|scissors)/.test(combined))) {
+    return "scissors";
+  }
+  if (/(hp|ponsel|handphone|telepon|smartphone|layar hp|kamera depan|\bphone\b)/.test(combined)) return "phone";
   if (/(senter|flashlight|lampu senter)/.test(combined)) return "flashlight";
-  if (/(pisau|belati|knife|parang)/.test(combined)) return "knife";
+  if (/(pisau|belati|knife|parang|pedang|keris)/.test(combined)) return "knife";
   if (/(lentera|lampu minyak|obor|lantern|lilin)/.test(combined)) return "lantern";
   if (/(payung|umbrella)/.test(combined)) return "umbrella";
-  if (/(buku|catatan|kitab|book|dokumen)/.test(combined)) return "book";
-  if (/(kopi|gelas|cangkir|teh|cup|mug)/.test(combined)) return "cup";
+  if (/(buku|catatan|kitab|book|dokumen|surat|peta|naskah|arsip|mikroskop|tabung)/.test(combined)) return "book";
+  if (/(kopi|gelas|cangkir|teh|cup|mug|minuman|es teh)/.test(combined)) return "cup";
   if (/(tas|ransel|koper|bag)/.test(combined)) return "bag";
   return "none";
 }
 
-function inferAction(text: string, idx: number, total: number, isIndoor: boolean, prop: Story3DPropKind): Story3DAction {
+function inferAction(
+  text: string,
+  idx: number,
+  total: number,
+  isIndoor: boolean,
+  prop: Story3DPropKind,
+  mood: Story3DMood,
+  genre?: StoryGenre,
+): Story3DAction {
   const s = text.toLowerCase();
   if (/(cermin|mirror|pantulan|tangan melayang)/.test(s)) return "mirror_reveal";
-  if (/(kabur|lari|berlari|dobrak|melompat|panik keluar|escape|sprint)/.test(s)) return "run_escape";
+  if (/(kabur|lari|berlari|dobrak|melompat|panik keluar|escape|sprint|kejar)/.test(s)) return "run_escape";
   if (/(di belakang|belakang bahu|mengintai|berbisik|bisikan|sosok bayangan|stalk|behind)/.test(s)) return "stalk_behind";
-  if (/(layar hp|cek hp|kamera depan|melihat ponsel|smartphone|phone)/.test(s) || prop === "phone") return "inspect_phone";
-  if (/(duduk|kursi|jubah|sit|chair)/.test(s)) return "sit_chair";
+  if (/(layar hp|cek hp|kamera depan|melihat ponsel|smartphone|\bphone\b|chat|pesan hp)/.test(s) || prop === "phone") {
+    return "inspect_phone";
+  }
+  if (/(duduk|kursi|bangku|sofa|meja makan|meja kerja|\bsit\b|\bchair\b)/.test(s)) return "sit_chair";
   if (/(pintu|masuk|menyambut|persilakan|invite|membuka pintu)/.test(s)) return "gesture_invite";
-  if (/(berjalan|melangkah|menuju|walk|gang|menyusuri)/.test(s) || (!isIndoor && idx === 0)) return "walk_in";
-  if (/(berhadapan|konfrontasi|tatap|marah|bertengkar)/.test(s)) return "confront";
-  return idx === total - 1 && !isIndoor ? "stalk_behind" : "stand_talk";
+  if (
+    /(jelaskan|menjelaskan|menunjuk|eksperimen|presentasi|demonstrasi|peraga|fakta|skala|analogi|membuktikan|explain)/.test(s) ||
+    (genre === "science" && (idx === 0 || idx === 1 || idx === total - 1))
+  ) {
+    return "present_explain";
+  }
+  if (
+    /(tertawa|tawa|kocak|konyol|hore|menang|berhasil|senyum lebar|tepuk tangan|celebrate|laugh|punchline)/.test(s) &&
+    mood !== "horror"
+  ) {
+    return "celebrate_react";
+  }
+  if (/(teliti|amati|mengamati|periksa|memeriksa|cari|mencari|petunjuk|membaca|dokumen|surat|peta|kitab|arsip|investigate|examine)/.test(s)) {
+    return "investigate";
+  }
+  if (/(berjalan|melangkah|menuju|walk|gang|menyusuri|tiba|datang)/.test(s) || (!isIndoor && idx === 0)) return "walk_in";
+  if (/(berhadapan|konfrontasi|tatap|marah|bertengkar|debat|tantang)/.test(s)) return "confront";
+
+  // Theme-faithful fallbacks (never force horror stalking onto non-horror stories!)
+  if (mood === "horror" && idx === total - 1 && !isIndoor) return "stalk_behind";
+  if (genre === "science" || mood === "studio") return "present_explain";
+  if (genre === "komedi" && idx === total - 1) return "celebrate_react";
+  if (genre === "history" && idx === 1) return "investigate";
+  return "stand_talk";
 }
 
-function inferEmotion(text: string, mood: Story3DMood, action: Story3DAction): Story3DEmotion {
+function inferEmotion(text: string, mood: Story3DMood, action: Story3DAction, genre?: StoryGenre): Story3DEmotion {
   const s = text.toLowerCase();
-  if (/(kaget|terkejut|shock|nggak mungkin|tidak mungkin|terbelalak|tangan siapa)/.test(s) || action === "mirror_reveal") {
+  if (/(kaget|terkejut|shock|nggak mungkin|tidak mungkin|terbelalak|melongo|tangan siapa)/.test(s) || action === "mirror_reveal") {
     return "shock";
   }
   if (/(takut|panik|gemetar|merinding|kabur|lepas|jangan|ngeri|fear|terror)/.test(s) || action === "run_escape") {
     return "fear";
   }
-  if (/(marah|geram|bentak|angry|emosi)/.test(s)) return "angry";
-  if (/(sedih|menangis|duka|pilu|sad|air mata)/.test(s)) return "sad";
-  if (/(senyum|bahagia|tertawa|lega|happy|cerah)/.test(s) && mood !== "horror") return "happy";
+  if (/(marah|geram|bentak|kesal|angry|emosi)/.test(s)) return "angry";
+  if (/(sedih|menangis|duka|pilu|haru|sad|air mata)/.test(s)) return "sad";
+  if (
+    (/(senyum|bahagia|tertawa|lega|happy|cerah|lucu|kocak|berhasil|hore)/.test(s) || action === "celebrate_react") &&
+    mood !== "horror"
+  ) {
+    return "happy";
+  }
   if (/(ancam|jahat|seringai|menace|mengintai)/.test(s)) return "menace";
-  if (/(aneh|heran|bingung|curiga|penasaran|tanya|curious)/.test(s)) return "curious";
+  if (
+    /(aneh|heran|bingung|curiga|penasaran|tanya|curious|kenapa|mengapa|bagaimana)/.test(s) ||
+    action === "present_explain" ||
+    action === "investigate"
+  ) {
+    return "curious";
+  }
+  if (genre === "komedi") return "happy";
+  if (genre === "science") return "curious";
   if (mood === "horror") return "suspense";
   return "neutral";
 }
 
-function inferLighting(text: string, mood: Story3DMood, env: Story3DEnvironment, action: Story3DAction): Story3DLighting {
+function inferLighting(
+  text: string,
+  mood: Story3DMood,
+  env: Story3DEnvironment,
+  action: Story3DAction,
+  genre?: StoryGenre,
+): Story3DLighting {
   const s = text.toLowerCase();
-  if (/(padam|mati lampu|kedip|berkedip|konslet|merah|darurat|bisikan)/.test(s)) return "red_alert";
-  if (/(terbengkalai|tutup sejak|rusak|papan kayu|gelap gulita|abandoned)/.test(s)) return "dark_abandoned";
+  if (/(padam|mati lampu|kedip|berkedip|konslet|darurat|alarm merah|bisikan)/.test(s) && mood !== "studio" && genre !== "komedi") {
+    return "red_alert";
+  }
+  if (/(terbengkalai|tutup sejak|rusak|papan kayu|gelap gulita|abandoned)/.test(s) && mood === "horror") {
+    return "dark_abandoned";
+  }
   if (env === "street_day") return "daylight";
-  if (env === "night_alley" || env === "forest_mist") return "moonlight";
+  if (env === "historical_hall") {
+    return /(siang|pagi|cerah|matahari)/.test(s) ? "daylight" : "warm_lamp";
+  }
+  if (env === "forest_mist") {
+    if (/(siang|pagi|cerah|matahari|sore)/.test(s) || genre === "komedi" || genre === "science") return "daylight";
+    if (mood === "cinema" && !/(malam|gelap|horor)/.test(s)) return "warm_lamp";
+    return "moonlight";
+  }
+  if (env === "night_alley") return "moonlight";
+  if (env === "modern_studio" || genre === "science" || mood === "studio") return "neon_cold";
+  if (genre === "komedi") return "warm_lamp";
   if (mood === "horror") return action === "stalk_behind" ? "red_alert" : "neon_flicker";
   if (mood === "cinema") return "warm_lamp";
-  if (mood === "studio") return "neon_cold";
-  return "neon_cold";
+  return "warm_lamp";
 }
 
 function extractSignText(text: string): string | null {
@@ -682,14 +825,19 @@ function computeShotCamera(
   isPortrait: boolean,
   env: Story3DEnvironment = "indoor_room",
   isIndoor = true,
+  isBarbershop = false,
 ): Story3DCameraTrack {
   const fovBoost = isPortrait ? 6 : 0;
+  const isOpenOutdoor = env === "forest_mist" || env === "historical_hall";
   if (action === "walk_in") {
+    const zBase = env === "forest_mist" ? 3.8 : 6.4;
+    const zEnd = env === "forest_mist" ? 2.1 : 4.1;
+    const lookZ = env === "forest_mist" ? 0.0 : 0.2;
     return {
-      startPos: [1.05, 1.80, 6.4],
-      endPos: [0.65, 1.64, 4.1],
-      startLook: [-0.20, 1.48, 0.2],
-      endLook: [-0.28, 1.46, -0.2],
+      startPos: [1.05, 1.80, zBase],
+      endPos: [0.65, 1.64, zEnd],
+      startLook: [-0.20, 1.48, lookZ],
+      endLook: [-0.28, 1.46, lookZ - 0.3],
       startFov: 48 + fovBoost,
       endFov: 44 + fovBoost,
     };
@@ -705,13 +853,24 @@ function computeShotCamera(
     };
   }
   if (action === "sit_chair") {
+    if (isBarbershop) {
+      return {
+        startPos: [1.55, 1.58, -2.85],
+        endPos: [1.28, 1.62, -2.42],
+        startLook: [0.06, 1.38, -1.55],
+        endLook: [0.04, 1.42, -1.55],
+        startFov: 46 + fovBoost,
+        endFov: 42 + fovBoost,
+      };
+    }
+    // Natural conversation / seated drama / cafe / room camera
     return {
-      startPos: [1.55, 1.58, -2.85],
-      endPos: [1.28, 1.62, -2.42],
-      startLook: [0.06, 1.38, -1.55],
-      endLook: [0.04, 1.42, -1.55],
-      startFov: 46 + fovBoost,
-      endFov: 42 + fovBoost,
+      startPos: [1.28, 1.52, -2.88],
+      endPos: [0.92, 1.48, -2.62],
+      startLook: [0.0, 1.26, -1.52],
+      endLook: [0.0, 1.28, -1.52],
+      startFov: 44 + fovBoost,
+      endFov: 40 + fovBoost,
     };
   }
   if (action === "mirror_reveal") {
@@ -729,8 +888,8 @@ function computeShotCamera(
       return {
         startPos: [0.02, 1.50, -3.14],
         endPos: [0.02, 1.48, -2.90],
-        startLook: [0.04, 1.40, -1.65],
-        endLook: [0.04, 1.40, -1.65],
+        startLook: [0.04, 1.42, -1.65],
+        endLook: [0.04, 1.42, -1.65],
         startFov: 38 + fovBoost,
         endFov: 34 + fovBoost,
       };
@@ -745,6 +904,16 @@ function computeShotCamera(
     };
   }
   if (action === "run_escape") {
+    if (!isIndoor) {
+      return {
+        startPos: [1.65, 1.62, 4.65],
+        endPos: [1.15, 1.56, 3.15],
+        startLook: [0.0, 1.32, 2.55],
+        endLook: [0.0, 1.32, 1.25],
+        startFov: 50 + fovBoost,
+        endFov: 46 + fovBoost,
+      };
+    }
     return {
       startPos: [1.52, 1.72, -2.52],
       endPos: [1.14, 1.62, -1.35],
@@ -755,12 +924,48 @@ function computeShotCamera(
     };
   }
   if (action === "inspect_phone") {
+    if (isIndoor && !isOpenOutdoor) {
+      return {
+        startPos: [0.58, 1.52, -2.65],
+        endPos: [0.42, 1.48, -2.42],
+        startLook: [0.0, 1.38, -1.35],
+        endLook: [0.0, 1.38, -1.35],
+        startFov: 40 + fovBoost,
+        endFov: 36 + fovBoost,
+      };
+    }
     return {
       startPos: [-0.34, 1.56, 1.44],
       endPos: [-0.14, 1.54, 1.90],
       startLook: [0.16, 1.44, 3.35],
       endLook: [0.18, 1.45, 3.45],
       startFov: 42 + fovBoost,
+      endFov: 38 + fovBoost,
+    };
+  }
+  if (action === "present_explain") {
+    const stageZ = isOpenOutdoor ? 0.0 : isIndoor ? -1.35 : 2.65;
+    const camZ = isIndoor && !isOpenOutdoor ? -2.92 : stageZ + 2.35;
+    const endZ = isIndoor && !isOpenOutdoor ? -2.68 : stageZ + 2.05;
+    return {
+      startPos: [0.28, 1.52, camZ],
+      endPos: [-0.12, 1.50, endZ],
+      startLook: [0.0, 1.44, stageZ],
+      endLook: [0.0, 1.46, stageZ],
+      startFov: 44 + fovBoost,
+      endFov: 40 + fovBoost,
+    };
+  }
+  if (action === "celebrate_react" || action === "investigate") {
+    const stageZ = isOpenOutdoor ? 0.0 : isIndoor ? -1.35 : 2.65;
+    const camZ = isIndoor && !isOpenOutdoor ? -2.85 : stageZ + 2.15;
+    const endZ = isIndoor && !isOpenOutdoor ? -2.55 : stageZ + 1.85;
+    return {
+      startPos: [action === "investigate" ? 0.68 : -0.35, 1.54, camZ],
+      endPos: [action === "investigate" ? 0.42 : 0.25, 1.48, endZ],
+      startLook: [0.0, 1.38, stageZ],
+      endLook: [0.0, 1.42, stageZ],
+      startFov: 43 + fovBoost,
       endFov: 38 + fovBoost,
     };
   }
@@ -893,6 +1098,7 @@ export function compileProjectToStory3DSpec(
     .filter(Boolean)
     .join(" ");
 
+  const activeGenre: StoryGenre = sb.genre || "umum";
   const genreRule = sb.genre && sb.genre !== "umum" ? getGenreRulebook(sb.genre) : null;
   const mood: Story3DMood =
     opts.mood && opts.mood !== "auto"
@@ -907,7 +1113,7 @@ export function compileProjectToStory3DSpec(
         ? genreRule.story3dWeather
         : detectStoryWeather(projectBlob, mood);
   const cast = buildDefaultCast(sb, mood);
-  const propAssets = (sb.assets ?? []).filter((a) => a.category === "prop");
+  const allPropAssets = (sb.assets ?? []).filter((a) => a.category === "prop");
   const leadDefault = cast[0]?.id || "char_lead";
   const otherDefault = cast.length > 1 ? cast[1].id : null;
 
@@ -950,6 +1156,13 @@ export function compileProjectToStory3DSpec(
             },
           ];
 
+  const accentByGenre: Record<StoryGenre, string> = {
+    science: "#38B6E8",
+    komedi: "#F59E0B",
+    horror: "#E86A35",
+    history: "#D4A359",
+    umum: "#E8A235",
+  };
   const accentByMood: Record<Story3DMood, string> = {
     horror: "#E86A35",
     cinema: "#E8A235",
@@ -968,7 +1181,9 @@ export function compileProjectToStory3DSpec(
     const segTitle = cleanText(seg?.title || fr.title || `Babak ${segIdx}`);
     const tag = `BABAK ${String(segIdx).padStart(2, "0")} · ${segTitle.slice(0, 34).toUpperCase()}`;
 
-    const frameText = `${seg?.locationHint || ""} ${fr.title} ${fr.sceneSummary} ${fr.narration || ""} ${fr.dialogue} ${fr.visualPrompt}`;
+    const frameOwnText = `${fr.title} ${fr.sceneSummary} ${fr.narration || ""} ${fr.dialogue} ${fr.visualPrompt}`;
+    const frameText = `${seg?.locationHint || ""} ${frameOwnText}`;
+    const frameLower = frameText.toLowerCase();
     const spokenSample = cleanText(fr.dialogue || fr.narration || fr.sceneSummary);
     const wordCount = spokenSample.split(/\s+/).filter(Boolean).length;
     const minDur = fr.durationSec && Number.isFinite(fr.durationSec) ? clamp(fr.durationSec, 1.8, 8.0) : baseSec;
@@ -977,15 +1192,20 @@ export function compileProjectToStory3DSpec(
     const end = Number((cursor + duration).toFixed(3));
     cursor = end;
 
-    const { env, isIndoor } = inferEnvironment(frameText, mood);
-    const sceneProp = inferProp(frameText, propAssets);
-    const action = inferAction(frameText, i, sourceFrames.length, isIndoor, sceneProp);
-    const emotion: Story3DEmotion = fr.emotion ? fr.emotion : inferEmotion(frameText, mood, action);
-    const lighting = inferLighting(frameText, mood, env, action);
-    const hasMirror = action === "mirror_reveal" || /(cermin|mirror|pantulan)/.test(frameText.toLowerCase());
-    const hasCape = action === "sit_chair" || action === "mirror_reveal" || /(jubah|kain cukur|cape)/.test(frameText.toLowerCase());
-    const signText: string | null = extractSignText(frameText) || (lighting === "dark_abandoned" ? prevSign || "TUTUP" : null);
+    const { env, isIndoor, isBarbershop } = inferEnvironment(frameOwnText, mood, activeGenre, seg?.locationHint || "");
+    const linkedProps = allPropAssets.filter((p) => fr.assetIds.includes(p.id));
+    const sceneProp = inferProp(frameText, linkedProps, isBarbershop);
+    const action = inferAction(frameText, i, sourceFrames.length, isIndoor, sceneProp, mood, activeGenre);
+    const emotion: Story3DEmotion = fr.emotion ? fr.emotion : inferEmotion(frameText, mood, action, activeGenre);
+    const lighting = inferLighting(frameText, mood, env, action, activeGenre);
+    const hasMirror = action === "mirror_reveal" || /(cermin|mirror|pantulan)/.test(frameLower);
+    const hasCape =
+      /(jubah cukur|kain cukur|\bcape\b|jubah)/.test(frameLower) ||
+      (isBarbershop && (action === "sit_chair" || action === "mirror_reveal"));
+    const signText: string | null =
+      extractSignText(frameText) || (lighting === "dark_abandoned" && mood === "horror" ? prevSign || "TUTUP" : null);
     if (signText) prevSign = signText;
+    const locationLabel = cleanText(seg?.locationHint || fr.title || project.name || "ADEGAN").slice(0, 28);
 
     // Resolve cast present in this shot (locked Character Anchor takes lead priority)
     const linkedChars = cast.filter((c) => fr.assetIds.includes(c.id));
@@ -998,14 +1218,25 @@ export function compileProjectToStory3DSpec(
         : null);
 
     // Carry anchor signatureProp cleanly when the scene text does not dictate another prop
+    // (never inject scissors into non-barbershop stories!)
     const leadChar = cast.find((c) => c.id === leadId);
     const otherChar = otherId ? cast.find((c) => c.id === otherId) : undefined;
     let prop: Story3DPropKind = sceneProp;
     if (prop === "none") {
-      if (otherChar?.signatureProp && (action === "gesture_invite" || action === "sit_chair" || action === "stalk_behind")) {
-        prop = otherChar.signatureProp;
-      } else if (leadChar?.signatureProp && (action === "walk_in" || action === "stand_talk" || action === "confront")) {
-        prop = leadChar.signatureProp;
+      const otherSig = otherChar?.signatureProp;
+      const leadSig = leadChar?.signatureProp;
+      if (
+        otherSig &&
+        (otherSig !== "scissors" || isBarbershop) &&
+        (action === "gesture_invite" || action === "sit_chair" || action === "stalk_behind")
+      ) {
+        prop = otherSig;
+      } else if (
+        leadSig &&
+        (leadSig !== "scissors" || isBarbershop) &&
+        (action === "walk_in" || action === "stand_talk" || action === "confront" || action === "present_explain" || action === "investigate")
+      ) {
+        prop = leadSig;
       }
     }
 
@@ -1062,6 +1293,8 @@ export function compileProjectToStory3DSpec(
       duration,
       environment: env,
       isIndoor,
+      isBarbershop,
+      locationLabel,
       lighting,
       hasMirror,
       hasCape,
@@ -1073,7 +1306,7 @@ export function compileProjectToStory3DSpec(
       prop,
       shotSize: fr.shotSize || "MS",
       cameraAngle: fr.cameraAngle || "Front",
-      camera: computeShotCamera(action, fr.shotSize || "MS", fr.cameraAngle || "Front", isPortrait, env, isIndoor),
+      camera: computeShotCamera(action, fr.shotSize || "MS", fr.cameraAngle || "Front", isPortrait, env, isIndoor, isBarbershop),
       speech,
       callout,
       sfx: buildShotSfx(action, emotion, prop, start, duration, signText),
@@ -1081,6 +1314,13 @@ export function compileProjectToStory3DSpec(
   }
 
   const totalDur = Number(Math.max(0.5, cursor).toFixed(3));
+  const eyebrowByGenre: Record<StoryGenre, string> = {
+    science: "SAINS & EDUKASI 3D · NMCGEN",
+    komedi: "SKETSA KOMEDI 3D · NMCGEN",
+    horror: "CERITA HOROR 3D · NMCGEN",
+    history: "DOKUMENTER SEJARAH 3D · NMCGEN",
+    umum: "FILM PENDEK 3D · NMCGEN",
+  };
   const eyebrowByMood: Record<Story3DMood, string> = {
     horror: "CERITA HOROR 3D · NMCGEN",
     cinema: "FILM PENDEK 3D · NMCGEN",
@@ -1114,7 +1354,8 @@ export function compileProjectToStory3DSpec(
     version: 1,
     engine: "story3d",
     projectName: project.name || "nmcGen Story 3D",
-    eyebrow: eyebrowByMood[mood],
+    genre: activeGenre,
+    eyebrow: genreRule ? eyebrowByGenre[activeGenre] : eyebrowByMood[mood],
     title: cleanText(project.name || "Proyek nmcGen"),
     width,
     height,
@@ -1123,7 +1364,7 @@ export function compileProjectToStory3DSpec(
     mood,
     weather,
     renderStyle: inferredRenderStyle,
-    accent: accentByMood[mood],
+    accent: genreRule ? accentByGenre[activeGenre] : accentByMood[mood],
     narratorVoice: opts.narratorVoice ?? "id-ID-ArdiNeural",
     showHeader: opts.showHeader !== false,
     showPins: opts.showPins !== false,

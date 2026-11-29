@@ -1976,4 +1976,257 @@ assert.deepEqual(
   "stableAnchorMode must keep the exact same anchor reference list across panels without previous-frame churn",
 );
 
+// 27. Story3D compiler must faithfully follow project theme/genre/storyline (ZERO hardcoded barbershop/haircut leaks!)
+const scienceProjBase = createStoryboardProject("Misteri Fotosintesis", {
+  aspectRatio: "9:16",
+  genre: "science",
+  idea: "Rina menjelaskan cara daun mengubah cahaya matahari menjadi energi di studio sains modern.",
+});
+const scienceProj: NmcProject = {
+  ...scienceProjBase,
+  storyboard: {
+    ...scienceProjBase.storyboard!,
+    genre: "science",
+    assets: [
+      {
+        id: "sci_a1",
+        name: "Rina",
+        category: "character",
+        roleInScript: "Presenter sains muda",
+        visualDesc: "Wanita muda memakai jas lab putih dan kacamata",
+        approved: true,
+        candidates: [],
+      },
+      {
+        id: "sci_a2",
+        name: "Budi",
+        category: "character",
+        roleInScript: "Asisten peneliti",
+        visualDesc: "Pria muda berkemeja biru rapi",
+        approved: true,
+        candidates: [],
+      },
+    ],
+    segments: [
+      {
+        id: "sci_seg1",
+        index: 1,
+        title: "Eksperimen di Studio Sains",
+        scriptContent: "Rina dan Budi menjelaskan fotosintesis di studio sains modern.",
+        locationHint: "Studio sains modern",
+        targetPanels: 4,
+      },
+    ],
+    frames: [
+      {
+        id: "sci_f1",
+        segmentId: "sci_seg1",
+        index: 1,
+        panelNumber: 1,
+        title: "Pembukaan di Studio",
+        sceneSummary: "Rina menyapa penonton di studio sains terang.",
+        scriptExcerpt: "Tahukah kamu bagaimana daun memasak makanannya sendiri?",
+        dialogue: "Tahukah kamu bagaimana daun memasak makanannya sendiri?",
+        visualPrompt: "Rina presenting science topic in bright modern studio with display screen",
+        shotSize: "MS",
+        cameraAngle: "Front",
+        assetIds: ["sci_a1"],
+        sameLocationAsPrev: false,
+        approved: true,
+        candidates: [],
+      },
+      {
+        id: "sci_f2",
+        segmentId: "sci_seg1",
+        index: 2,
+        panelNumber: 2,
+        title: "Mengamati Daun",
+        sceneSummary: "Rina dan Budi memeriksa sampel daun di meja laboratorium.",
+        scriptExcerpt: "Budi menyorot klorofil di bawah mikroskop.",
+        dialogue: "Lihat pigmen hijau ini, inilah klorofil!",
+        visualPrompt: "Rina and Budi examining green leaf on lab table",
+        shotSize: "CU",
+        cameraAngle: "Front",
+        assetIds: ["sci_a1", "sci_a2"],
+        sameLocationAsPrev: true,
+        approved: true,
+        candidates: [],
+      },
+      {
+        id: "sci_f3",
+        segmentId: "sci_seg1",
+        index: 3,
+        panelNumber: 3,
+        title: "Cahaya Matahari di Taman",
+        sceneSummary: "Di halaman taman siang cerah, pohon rindang menyerap cahaya.",
+        scriptExcerpt: "Sinar matahari siang memicu reaksi oksigen di udara terbuka.",
+        dialogue: "Oksigen yang kita hirup berasal dari proses ini.",
+        visualPrompt: "Sunny outdoor park street with green trees in bright daylight",
+        shotSize: "WS",
+        cameraAngle: "Front",
+        assetIds: ["sci_a1"],
+        sameLocationAsPrev: false,
+        approved: true,
+        candidates: [],
+      },
+    ],
+  },
+};
+const sciSpec = compileProjectToStory3DSpec(scienceProj, scienceProj.storyboard!);
+assert.equal(sciSpec.genre, "science");
+assert.equal(sciSpec.cast[1]?.role, "supporting", "Second character in non-horror story must NOT be forced antagonist");
+assert.equal(sciSpec.shots[0].environment, "modern_studio", "Science studio shot must render modern_studio environment");
+assert.equal(sciSpec.shots[0].action, "present_explain", "Science presenter shot must use present_explain action");
+assert.equal(sciSpec.shots[2].environment, "street_day", "Daytime outdoor park/street shot must use street_day");
+assert.equal(sciSpec.shots[2].lighting, "daylight", "Daytime outdoor shot must use bright daylight sky");
+assert.notEqual(sciSpec.shots[2].action, "stalk_behind", "Non-horror ending shot must NEVER force stalk_behind");
+for (const shot of sciSpec.shots) {
+  assert.equal(shot.isBarbershop, false, `Science shot ${shot.id} must never enable barbershop props`);
+  assert.equal(shot.hasCape, false, `Science shot ${shot.id} must never put barber cape on character`);
+  assert.equal(shot.hasMirror, false, `Science shot ${shot.id} must never spawn cracked barber mirror`);
+  assert.notEqual(shot.prop, "scissors", `Science shot ${shot.id} must never spawn haircut scissors`);
+}
+
+// History story -> historical_hall, warm lighting, zero barbershop leaks
+const historyProjBase = createStoryboardProject("Sumpah Palapa Majapahit", {
+  aspectRatio: "9:16",
+  genre: "history",
+  idea: "Gajah Mada berpidato di pendopo istana kerajaan kuno.",
+});
+const historyProj: NmcProject = {
+  ...historyProjBase,
+  storyboard: {
+    ...historyProjBase.storyboard!,
+    genre: "history",
+    segments: [
+      {
+        id: "hist_seg1",
+        index: 1,
+        title: "Aula Istana Kerajaan",
+        scriptContent: "Di aula istana kerajaan kuno, para patih berkumpul.",
+        locationHint: "Pendopo Istana Kerajaan Kuno",
+        targetPanels: 4,
+      },
+    ],
+    frames: [
+      {
+        id: "hist_f1",
+        segmentId: "hist_seg1",
+        index: 1,
+        panelNumber: 1,
+        title: "Deklarasi di Pendopo",
+        sceneSummary: "Patih berdiri di aula istana kerajaan dengan obor menyala.",
+        scriptExcerpt: "Di aula kerajaan kuno, sumpah persatuan Nusantara diucapkan.",
+        dialogue: "Nusantara akan bersatu!",
+        visualPrompt: "Ancient Javanese royal palace hall with stone pillars and warm torches",
+        shotSize: "WS",
+        cameraAngle: "Front",
+        assetIds: [],
+        sameLocationAsPrev: false,
+        approved: true,
+        candidates: [],
+      },
+    ],
+  },
+};
+const histSpec = compileProjectToStory3DSpec(historyProj, historyProj.storyboard!);
+assert.equal(histSpec.shots[0].environment, "historical_hall", "History palace shot must use historical_hall set");
+assert.equal(histSpec.shots[0].isBarbershop, false);
+assert.equal(histSpec.shots[0].hasCape, false);
+assert.equal(histSpec.shots[0].lighting, "warm_lamp");
+
+// Comedy cafe story -> warm cafe indoor_shop (NOT barbershop!) + bright lighting + celebrate_react
+const comedyProjBase = createStoryboardProject("Ngopi Salah Pesan", {
+  aspectRatio: "9:16",
+  genre: "komedi",
+  idea: "Dito tertawa heboh di kedai kopi siang hari karena salah memesan es kopi super pahit.",
+});
+const comedyProj: NmcProject = {
+  ...comedyProjBase,
+  storyboard: {
+    ...comedyProjBase.storyboard!,
+    genre: "komedi",
+    segments: [
+      {
+        id: "kom_seg1",
+        index: 1,
+        title: "Kedai Kopi Siang",
+        scriptContent: "Dito duduk di kedai kopi lalu tertawa kocak bersama sahabatnya.",
+        locationHint: "Kedai kopi hangat",
+        targetPanels: 4,
+      },
+    ],
+    frames: [
+      {
+        id: "kom_f1",
+        segmentId: "kom_seg1",
+        index: 1,
+        panelNumber: 1,
+        title: "Tawa di Kedai Kopi",
+        sceneSummary: "Dito tertawa terbahak-bahak sambil merayakan kejutan lucu di kedai kopi.",
+        scriptExcerpt: "Haha, aku pesan es teh malah datang espresso tiga shot!",
+        dialogue: "Haha, kok pahit banget sih!",
+        visualPrompt: "Dito laughing happily inside cozy bright coffee shop",
+        shotSize: "MS",
+        cameraAngle: "Front",
+        assetIds: [],
+        sameLocationAsPrev: false,
+        approved: true,
+        candidates: [],
+      },
+    ],
+  },
+};
+const comedySpec = compileProjectToStory3DSpec(comedyProj, comedyProj.storyboard!);
+assert.equal(comedySpec.shots[0].environment, "indoor_shop", "Cafe story must use indoor_shop");
+assert.equal(comedySpec.shots[0].isBarbershop, false, "Cafe indoor_shop must render cafe decor, NOT barbershop");
+assert.equal(comedySpec.shots[0].hasCape, false);
+assert.equal(comedySpec.shots[0].action, "celebrate_react", "Laughing comedy beat must trigger celebrate_react");
+assert.notEqual(comedySpec.shots[0].lighting, "dark_abandoned", "Comedy cafe shot must not force horror dark_abandoned lighting");
+
+// 28. Transition clip mode must chain ALL drawn storyboard panels (zero wasted middle panels!)
+const sixPanelFrames = Array.from({ length: 6 }, (_, i) => ({
+  ...renderedSegmented.storyboard!.frames[0],
+  id: `p6-${i + 1}`,
+  segmentId: seg1Target.id,
+  panelNumber: i + 1,
+  index: i + 1,
+  title: `Panel ${i + 1}`,
+  candidates: [{ id: `c6-${i + 1}`, dataUrl: `data:image/jpeg;base64,PANEL_${i + 1}`, createdAt: 10 }],
+  selectedCandidateId: `c6-${i + 1}`,
+}));
+const sixPanelProject: NmcProject = {
+  ...renderedSegmented,
+  storyboard: {
+    ...renderedSegmented.storyboard!,
+    segments: [{ ...seg1Target, targetPanels: 6 }],
+    frames: sixPanelFrames,
+  },
+};
+const allSixTransPlans = buildOmniClipPlans(sixPanelProject, { mode: "transition", durationSec: 6, resolution: "720p" });
+assert.equal(allSixTransPlans.length, 5, "6 drawn panels must generate 5 chained transition clips (P1->P2..P5->P6)");
+const usedSixFiles = new Set(allSixTransPlans.flatMap((p) => p.images.map((im) => im.fileName)));
+assert.equal(usedSixFiles.size, 6, "ALL 6 out of 6 storyboard panels must be used with zero wasted panels");
+for (const p of allSixTransPlans) {
+  assert.equal(p.images.length, 2, `Transition clip ${p.id} must have both Start and End frame`);
+}
+
+// Sparse drawn panels (4 of 6 drawn: P1, P2, P4, P6) -> chains all 4 drawn panels cleanly without gaps
+const sparseSixProject: NmcProject = {
+  ...sixPanelProject,
+  storyboard: {
+    ...sixPanelProject.storyboard!,
+    frames: sixPanelFrames.map((f, idx) =>
+      idx === 2 || idx === 4 ? { ...f, candidates: [], selectedCandidateId: undefined } : f,
+    ),
+  },
+};
+const sparseTransPlans = buildOmniClipPlans(sparseSixProject, { mode: "transition", durationSec: 6, resolution: "720p" });
+assert.equal(sparseTransPlans.length, 3, "4 drawn panels out of 6 must produce 3 chained clips (P1->P2, P2->P4, P4->P6)");
+const usedSparseFiles = new Set(sparseTransPlans.flatMap((p) => p.images.map((im) => im.fileName)));
+assert.equal(usedSparseFiles.size, 4, "All 4 drawn panels must be used cleanly without empty half-clips");
+for (const p of sparseTransPlans) {
+  assert.equal(p.images.length, 2, `Sparse transition clip ${p.id} must still pair two drawn frames`);
+}
+
 console.log("nmcGen pipeline tests: all passed");
