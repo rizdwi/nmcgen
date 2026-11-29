@@ -2338,10 +2338,9 @@ export default function AnimateStep({
                   </div>
                 </div>
                 <p className="fieldHint" style={{ margin: 0 }}>
-                  Otomatis beralih ke mode <strong>Video (Veo · Frames to Video · x1)</strong>, mengirim{" "}
-                  <strong>Frame AWAL + AKHIR</strong> dan prompt di tab latar belakang{" "}
-                  <code>https://labs.google/fx/tools/flow</code> lewat ekstensi <strong>v2.4.0</strong> lalu menarik
-                  MP4 hasilnya langsung ke nmcGen.
+                  Otomatis beralih ke mode <strong>Video (Veo · Frames to Video · x1)</strong>, fokus ke tab{" "}
+                  <code>https://labs.google/fx/tools/flow</code> 1x tanpa bolak-balik tab lewat ekstensi{" "}
+                  <strong>v2.5.0</strong>, lalu menarik MP4 hasilnya langsung ke nmcGen.
                 </p>
               </section>
 
