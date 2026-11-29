@@ -1406,29 +1406,30 @@ export function drawMotionFrame(params: {
       ctx.font = `600 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
       const maxWidth = W * 0.84;
 
-      const wrapText = (txt: string, maxLines: number): string[] => {
+      const wrapText = (txt: string): string[] => {
         if (!txt) return [];
-        const words = txt.split(/\s+/);
         const out: string[] = [];
-        let cur = "";
-        for (const wd of words) {
-          const cand = cur ? `${cur} ${wd}` : wd;
-          if (ctx.measureText(cand).width > maxWidth && cur) {
-            out.push(cur);
-            cur = wd;
-            if (out.length >= maxLines - 1) break;
-          } else {
-            cur = cand;
+        for (const para of txt.split("\n")) {
+          const words = para.trim().split(/\s+/).filter(Boolean);
+          let cur = "";
+          for (const wd of words) {
+            const cand = cur ? `${cur} ${wd}` : wd;
+            if (ctx.measureText(cand).width > maxWidth && cur) {
+              out.push(cur);
+              cur = wd;
+            } else {
+              cur = cand;
+            }
           }
+          if (cur) out.push(cur);
         }
-        if (cur && out.length < maxLines) out.push(cur);
         return out;
       };
 
-      const capLines = wrapText(slide.caption, 2);
+      const capLines = wrapText(slide.caption);
       const subFontSize = Math.max(13, Math.round(21 * scale));
       ctx.font = `500 ${subFontSize}px "Segoe UI", system-ui, sans-serif`;
-      const subLines = useEditorial && slide.subCaption ? wrapText(slide.subCaption, 1) : [];
+      const subLines = useEditorial && slide.subCaption ? wrapText(slide.subCaption) : [];
 
       const lineH = Math.round(fontSize * 1.32);
       const subLineH = Math.round(subFontSize * 1.32);

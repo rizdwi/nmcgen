@@ -14,10 +14,12 @@ interface RenderImagePayload {
 }
 
 interface LocalRenderBody {
+  engine?: "motion" | "story3d";
   spec?: Record<string, unknown>;
   images?: RenderImagePayload[];
   audioDataUrl?: string;
   audioExt?: string;
+  enableTts?: boolean;
 }
 
 function sanitizeRelativePath(raw: string): string | null {
@@ -59,33 +61,48 @@ export async function POST(req: Request) {
   }
 
   const spec = body.spec;
+  const isStory3d = body.engine === "story3d" || (spec && typeof spec === "object" && spec.engine === "story3d");
   const images = Array.isArray(body.images) ? body.images : [];
-  if (!spec || typeof spec !== "object" || images.length === 0) {
+  if (!spec || typeof spec !== "object") {
+    return Response.json({ ok: false, error: "Spesifikasi storyboard/3D kosong." }, { status: 400 });
+  }
+  if (!isStory3d && images.length === 0) {
     return Response.json({ ok: false, error: "Storyboard atau daftar gambar kosong." }, { status: 400 });
   }
   if (images.length > 60) {
     return Response.json({ ok: false, error: "Maksimal 60 panel gambar per render lokal." }, { status: 400 });
   }
 
-  const scriptPath = path.resolve(process.cwd(), "public", "scripts", "render_motion_cdp.py");
-  const workDir = await mkdtemp(path.join(os.tmpdir(), "nmcgen-local-render-"));
+  const scriptPath = path.resolve(
+    process.cwd(),
+    "public",
+    "scripts",
+    isStory3d ? "render_story3d_cdp.py" : "render_motion_cdp.py",
+  );
+  const workDir = await mkdtemp(path.join(os.tmpdir(), isStory3d ? "nmcgen-story3d-render-" : "nmcgen-local-render-"));
 
   try {
-    for (const im of images) {
-      const rel = sanitizeRelativePath(String(im.fileName || ""));
-      if (!rel) {
-        return Response.json({ ok: false, error: `Nama file gambar tidak valid: ${im.fileName}` }, { status: 400 });
+    if (!isStory3d) {
+      for (const im of images) {
+        const rel = sanitizeRelativePath(String(im.fileName || ""));
+        if (!rel) {
+          return Response.json({ ok: false, error: `Nama file gambar tidak valid: ${im.fileName}` }, { status: 400 });
+        }
+        const parsed = parseDataUrlBase64(String(im.dataUrl || ""));
+        if (!parsed) {
+          return Response.json({ ok: false, error: `Data URL gambar rusak pada ${rel}.` }, { status: 400 });
+        }
+        const dst = path.join(/*turbopackIgnore: true*/ workDir, rel);
+        await mkdir(path.dirname(dst), { recursive: true });
+        await writeFile(dst, Buffer.from(parsed.data, "base64"));
       }
-      const parsed = parseDataUrlBase64(String(im.dataUrl || ""));
-      if (!parsed) {
-        return Response.json({ ok: false, error: `Data URL gambar rusak pada ${rel}.` }, { status: 400 });
-      }
-      const dst = path.join(/*turbopackIgnore: true*/ workDir, rel);
-      await mkdir(path.dirname(dst), { recursive: true });
-      await writeFile(dst, Buffer.from(parsed.data, "base64"));
     }
 
-    const args = [scriptPath, "--spec", path.join(workDir, "storyboard.json"), "--out", path.join(workDir, "final.mp4"), "--json"];
+    const specFileName = isStory3d ? "story3d.json" : "storyboard.json";
+    const args = [scriptPath, "--spec", path.join(workDir, specFileName), "--out", path.join(workDir, "final.mp4"), "--json"];
+    if (isStory3d && body.enableTts === false) {
+      args.push("--no-tts");
+    }
 
     if (body.audioDataUrl && typeof body.audioDataUrl === "string") {
       const parsedAudio = parseDataUrlBase64(body.audioDataUrl);
@@ -97,7 +114,7 @@ export async function POST(req: Request) {
       }
     }
 
-    await writeFile(path.join(workDir, "storyboard.json"), JSON.stringify(spec, null, 2), "utf-8");
+    await writeFile(path.join(workDir, specFileName), JSON.stringify(spec, null, 2), "utf-8");
 
     const { stdout, stderr } = await execFileAsync(pyBin, args, {
       cwd: workDir,

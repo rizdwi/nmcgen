@@ -1,4 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  buildStory3DRenderPackZip,
+  classifySpeechLine,
+  compileProjectToStory3DSpec,
+  detectStoryMood,
+} from "./story3dCompiler.ts";
+import { blinkAt, breathAt, emotionExpressionAt } from "./story3dRuntime.mjs";
 import {
   canConnect,
   createDefaultNode,
@@ -1215,5 +1223,152 @@ assert.ok(localPackText.includes("storyboard.json"));
 assert.ok(localPackText.includes("render_motion_cdp.py"));
 assert.ok(localPackText.includes("render_mp4.bat"));
 assert.ok(localPackText.includes("images/panel_001.jpg"));
+
+// 27. Generic Story3D Compiler + strict Narration vs Character Dialogue Lip-Sync separation + ZIP pack
+assert.equal(detectStoryMood("Cerita horor malam di rumah angker"), "horror");
+assert.equal(detectStoryMood("Drama keluarga hangat di kedai kopi senja"), "cinema");
+
+const genericStory3dSpec = compileProjectToStory3DSpec(
+  { ...renderedSegmented, name: "Misteri Gerbong Terakhir" },
+  {
+    ...renderedSegmented.storyboard!,
+    aspectRatio: "9:16",
+    idea: "Seorang pemuda naik kereta malam di tengah hujan dan bertemu penjaga tua misterius.",
+    assets: [
+      {
+        id: "c_bima",
+        name: "Bima",
+        category: "character",
+        roleInScript: "Protagonis pemuda",
+        visualDesc: "Pemuda jaket denim biru tua rambut hitam",
+        approved: true,
+        candidates: [],
+      },
+      {
+        id: "c_pak",
+        name: "Pak Hasan",
+        category: "character",
+        roleInScript: "Penjaga tua misterius",
+        visualDesc: "Pria tua berkemeja putih beruban",
+        approved: true,
+        candidates: [],
+      },
+    ],
+    frames: [
+      {
+        id: "f_nar",
+        index: 1,
+        title: "Peron Hujan",
+        scriptExcerpt: "Malam itu hujan turun deras di peron kosong.",
+        sceneSummary: "Bima berjalan di gang stasiun basah saat hujan malam.",
+        dialogue: "Malam itu hujan turun deras di peron kosong.",
+        shotSize: "WS",
+        cameraAngle: "Front",
+        assetIds: ["c_bima"],
+        sameLocationAsPrev: false,
+        visualPrompt: "Rainy night station alley",
+        approved: true,
+        candidates: [],
+      },
+      {
+        id: "f_dlg",
+        index: 2,
+        title: "Sapaan Penjaga",
+        scriptExcerpt: 'Pak Hasan: "Masuk, Nak. Gerbong terakhir baru saja berangkat."',
+        sceneSummary: "Pak Hasan menyapa dari pintu ruang tunggu sambil memegang lentera.",
+        dialogue: 'Pak Hasan: "Masuk, Nak. Gerbong terakhir baru saja berangkat."',
+        shotSize: "MCU",
+        cameraAngle: "Front",
+        assetIds: ["c_bima", "c_pak"],
+        sameLocationAsPrev: false,
+        visualPrompt: "Old guard at doorway with lantern",
+        approved: true,
+        candidates: [],
+      },
+      {
+        id: "f_batin",
+        index: 3,
+        title: "Batin Bima",
+        scriptExcerpt: "BATIN BIMA: Aneh, kenapa jam dinding berhenti di 1998?",
+        sceneSummary: "Bima membatin dalam hati menatap papan tua TUTUP SEJAK 1998.",
+        dialogue: "BATIN BIMA: Aneh, kenapa jam dinding berhenti di 1998?",
+        shotSize: "CU",
+        cameraAngle: "Front",
+        assetIds: ["c_bima"],
+        sameLocationAsPrev: false,
+        visualPrompt: "Bima stunned looking at old sign",
+        approved: true,
+        candidates: [],
+      },
+    ],
+  },
+  { secPerShot: 3.2 },
+);
+
+assert.equal(genericStory3dSpec.engine, "story3d");
+assert.equal(genericStory3dSpec.width, 1080);
+assert.equal(genericStory3dSpec.height, 1920);
+assert.equal(genericStory3dSpec.cast.length, 2);
+assert.equal(genericStory3dSpec.shots.length, 3);
+assert.equal(genericStory3dSpec.weather, "rain");
+
+// Shot 1: unquoted narrative -> strictly narration (NO character lip-sync!)
+assert.equal(genericStory3dSpec.shots[0].speech.kind, "narration");
+assert.equal(genericStory3dSpec.shots[0].speech.lipSync, false);
+assert.equal(genericStory3dSpec.shots[0].speech.speakerId, "narrator");
+assert.equal(genericStory3dSpec.shots[0].isIndoor, false);
+
+// Shot 2: explicit "Pak Hasan: ..." -> strictly dialogue WITH lip-sync on Pak Hasan!
+assert.equal(genericStory3dSpec.shots[1].speech.kind, "dialogue");
+assert.equal(genericStory3dSpec.shots[1].speech.lipSync, true);
+assert.equal(genericStory3dSpec.shots[1].speech.speakerId, "c_pak");
+assert.equal(genericStory3dSpec.shots[1].isIndoor, true);
+
+// Shot 3: explicit "BATIN BIMA: ..." -> strictly narration (NO character lip-sync!) + extracted signText
+assert.equal(genericStory3dSpec.shots[2].speech.kind, "narration");
+assert.equal(genericStory3dSpec.shots[2].speech.lipSync, false);
+assert.equal(genericStory3dSpec.shots[2].signText, "TUTUP SEJAK 1998");
+
+// Override check: director can flip narration shot to dialogue with lip-sync explicitly
+const overriddenSpeech = classifySpeechLine({
+  rawDialogue: "Malam itu hujan turun deras.",
+  sceneSummary: "Hujan di jalan.",
+  cast: genericStory3dSpec.cast,
+  leadId: "c_bima",
+  otherId: "c_pak",
+  shotStart: 0,
+  shotEnd: 3.2,
+  override: { kind: "dialogue", speakerId: "c_bima" },
+});
+assert.equal(overriddenSpeech.kind, "dialogue");
+assert.equal(overriddenSpeech.lipSync, true);
+assert.equal(overriddenSpeech.speakerId, "c_bima");
+
+// Runtime expression math + byte-exact sync between lib/story3dRuntime.mjs and public/scripts/story3d_runtime.mjs
+assert.ok(blinkAt(0.07, 0) > 0.9);
+assert.ok(breathAt(1.0, 1.0).chestScale >= 1.0);
+const silentFace = emotionExpressionAt(1.0, "neutral", false, 0);
+const talkingFace = emotionExpressionAt(1.0, "neutral", false, 0.9);
+assert.ok(talkingFace.mouthOpen > silentFace.mouthOpen + 0.5);
+const libRuntimeBytes = readFileSync(new URL("./story3dRuntime.mjs", import.meta.url), "utf-8");
+const pubRuntimeBytes = readFileSync(new URL("../public/scripts/story3d_runtime.mjs", import.meta.url), "utf-8");
+assert.equal(libRuntimeBytes, pubRuntimeBytes, "public/scripts/story3d_runtime.mjs must stay identical to lib/story3dRuntime.mjs");
+
+// Portable Story3D ZIP pack verification
+const story3dZip = buildStory3DRenderPackZip({
+  spec: genericStory3dSpec,
+  renderPyText: "#!/usr/bin/env python3\nprint('story3d')\n",
+  runtimeJsText: libRuntimeBytes,
+  threeCoreBytes: new Uint8Array([1, 2, 3]),
+  threeModuleBytes: new Uint8Array([4, 5, 6]),
+});
+assert.equal(story3dZip[0], 0x50);
+assert.equal(story3dZip[1], 0x4b);
+const story3dZipText = new TextDecoder("latin1").decode(story3dZip);
+assert.ok(story3dZipText.includes("story3d.json"));
+assert.ok(story3dZipText.includes("render_story3d_cdp.py"));
+assert.ok(story3dZipText.includes("story3d_runtime.mjs"));
+assert.ok(story3dZipText.includes("vendor/three/three.module.js"));
+assert.ok(story3dZipText.includes("render_3d_mp4.bat"));
 
 console.log("nmcGen pipeline tests: all passed");

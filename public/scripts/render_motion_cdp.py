@@ -828,25 +828,26 @@ void main(){
             const fs = Math.max(16, Math.round(31 * scale));
             ctx.font = `600 ${fs}px "Segoe UI", system-ui, sans-serif`;
             const maxW = W * 0.84;
-            const wrapLines = (txt, maxL) => {
+            const wrapLines = (txt) => {
               if (!txt) return [];
-              const words = txt.split(/\s+/);
               const out = [];
-              let cur = "";
-              for (const w of words) {
-                const cand = cur ? cur + " " + w : w;
-                if (ctx.measureText(cand).width > maxW && cur) {
-                  out.push(cur); cur = w;
-                  if (out.length >= maxL - 1) break;
-                } else cur = cand;
+              for (const para of txt.split("\n")) {
+                const words = para.trim().split(/\s+/).filter(Boolean);
+                let cur = "";
+                for (const w of words) {
+                  const cand = cur ? cur + " " + w : w;
+                  if (ctx.measureText(cand).width > maxW && cur) {
+                    out.push(cur); cur = w;
+                  } else cur = cand;
+                }
+                if (cur) out.push(cur);
               }
-              if (cur && out.length < maxL) out.push(cur);
               return out;
             };
-            const capLines = wrapLines(slide.caption, 2);
+            const capLines = wrapLines(slide.caption);
             const subFs = Math.max(13, Math.round(21 * scale));
             ctx.font = `500 ${subFs}px "Segoe UI", system-ui, sans-serif`;
-            const subLines = showHeader && slide.subCaption ? wrapLines(slide.subCaption, 1) : [];
+            const subLines = showHeader && slide.subCaption ? wrapLines(slide.subCaption) : [];
 
             const lh = Math.round(fs * 1.32);
             const slh = Math.round(subFs * 1.32);

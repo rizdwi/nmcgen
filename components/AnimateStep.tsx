@@ -55,6 +55,18 @@ import {
   type TransitionPreset,
 } from "@/lib/motionEngine";
 import {
+  buildStory3DRenderPackZip,
+  compileProjectToStory3DSpec,
+  STORY3D_MOOD_OPTIONS,
+  STORY3D_NARRATOR_OPTIONS,
+  STORY3D_WEATHER_OPTIONS,
+  type Story3DMood,
+  type Story3DNarratorVoice,
+  type Story3DSpeechOverride,
+  type Story3DWeather,
+} from "@/lib/story3dCompiler";
+import { createStory3DStage, type Story3DStageController } from "@/lib/story3dRuntime";
+import {
   CheckIcon,
   CopyIcon,
   DownloadIcon,
@@ -249,6 +261,11 @@ export default function AnimateStep({
   const [localMp4Blob, setLocalMp4Blob] = useState<Blob | null>(null);
   const [localMp4Meta, setLocalMp4Meta] = useState("");
   const [localPackBusy, setLocalPackBusy] = useState(false);
+  const [localRenderMode, setLocalRenderMode] = useState<"story3d" | "panel-motion">("story3d");
+  const [story3dMood, setStory3dMood] = useState<Story3DMood | "auto">("auto");
+  const [story3dWeather, setStory3dWeather] = useState<Story3DWeather>("auto");
+  const [story3dNarrator, setStory3dNarrator] = useState<Story3DNarratorVoice>("id-ID-ArdiNeural");
+  const [story3dSpeechOverrides, setStory3dSpeechOverrides] = useState<Record<string, Story3DSpeechOverride>>({});
   const [cinemaLook, setCinemaLook] = useState<CinemaLook>("showcase");
   const [animAtmosphere, setAnimAtmosphere] = useState<AnimaticAtmosphere>("none");
   const [depthParallax, setDepthParallax] = useState(false);
@@ -265,6 +282,12 @@ export default function AnimateStep({
   const animRafRef = useRef<number | null>(null);
   const animImageMapRef = useRef<Map<string, HTMLImageElement | null>>(new Map());
   const parallaxRef = useRef<WebGL2ParallaxRenderer | null>(null);
+  const story3dStageRef = useRef<Story3DStageController | null>(null);
+  const story3dGlRef = useRef<HTMLCanvasElement | null>(null);
+  const story3dHudRef = useRef<HTMLCanvasElement | null>(null);
+  const story3dSpecKeyRef = useRef<string>("");
+  const localRenderModeRef = useRef<"story3d" | "panel-motion">(localRenderMode);
+  localRenderModeRef.current = localRenderMode;
 
   const animAtmosphereRef = useRef<AnimaticAtmosphere>(animAtmosphere);
   animAtmosphereRef.current = animAtmosphere;
@@ -356,6 +379,10 @@ export default function AnimateStep({
       if (parallaxRef.current) {
         parallaxRef.current.dispose();
         parallaxRef.current = null;
+      }
+      if (story3dStageRef.current) {
+        story3dStageRef.current.dispose();
+        story3dStageRef.current = null;
       }
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         try {
@@ -1460,7 +1487,89 @@ export default function AnimateStep({
     [project, sb, segments, orderedFrames, motionOptions],
   );
 
+  const story3dSpec = useMemo(
+    () =>
+      compileProjectToStory3DSpec(
+        project,
+        { ...sb, segments, frames: orderedFrames },
+        {
+          segmentId: motionSegmentId === "all" ? null : motionSegmentId,
+          secPerShot: secPerPanel,
+          mood: story3dMood,
+          weather: story3dWeather,
+          narratorVoice: story3dNarrator,
+          showHeader,
+          showPins,
+          showProgress: showProgressBar,
+          showSubtitles: true,
+          audioVolume: bgmVolume,
+          customAudioFile: bgmName ? "bgm.mp3" : null,
+          speechOverrides: story3dSpeechOverrides,
+        },
+      ),
+    [
+      project,
+      sb,
+      segments,
+      orderedFrames,
+      motionSegmentId,
+      secPerPanel,
+      story3dMood,
+      story3dWeather,
+      story3dNarrator,
+      showHeader,
+      showPins,
+      showProgressBar,
+      bgmVolume,
+      bgmName,
+      story3dSpeechOverrides,
+    ],
+  );
+  const story3dSpecKey = useMemo(() => JSON.stringify(story3dSpec), [story3dSpec]);
+  const activeTotalDuration =
+    localRenderMode === "story3d" ? story3dSpec.duration : motionTimeline.totalDuration;
+  const activeCanRender =
+    localRenderMode === "story3d" ? story3dSpec.shots.length > 0 : motionTimeline.slides.length > 0;
+
   const localCdpReady = Boolean(runtime?.mode === "local-hybrid" && runtime?.localChrome);
+
+  const ensureStory3DStage = async (): Promise<Story3DStageController | null> => {
+    if (typeof document === "undefined") return null;
+    if (story3dStageRef.current && story3dSpecKeyRef.current === story3dSpecKey) {
+      return story3dStageRef.current;
+    }
+    if (story3dStageRef.current) {
+      story3dStageRef.current.dispose();
+      story3dStageRef.current = null;
+    }
+    const THREE = await import("three");
+    if (!story3dGlRef.current) story3dGlRef.current = document.createElement("canvas");
+    if (!story3dHudRef.current) story3dHudRef.current = document.createElement("canvas");
+    story3dGlRef.current.width = story3dSpec.width;
+    story3dGlRef.current.height = story3dSpec.height;
+    story3dHudRef.current.width = story3dSpec.width;
+    story3dHudRef.current.height = story3dSpec.height;
+    const ctrl = createStory3DStage(THREE, {
+      glCanvas: story3dGlRef.current,
+      hudCanvas: story3dHudRef.current,
+      spec: story3dSpec,
+      voiceEnv: null,
+    });
+    story3dStageRef.current = ctrl;
+    story3dSpecKeyRef.current = story3dSpecKey;
+    return ctrl;
+  };
+
+  const drawStory3DFrameToCtx = (ctx: CanvasRenderingContext2D, elapsedSec: number) => {
+    const stage = story3dStageRef.current;
+    const gl = story3dGlRef.current;
+    const hud = story3dHudRef.current;
+    if (!stage || !gl || !hud) return;
+    stage.setTime(elapsedSec);
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.drawImage(gl, 0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.drawImage(hud, 0, 0, ctx.canvas.width, ctx.canvas.height);
+  };
 
   const ensureOffscreenCanvases = () => {
     if (!offFromRef.current) offFromRef.current = document.createElement("canvas");
@@ -1618,10 +1727,25 @@ export default function AnimateStep({
     }
   };
 
-  // Draw static preview whenever entering tab or tweaking settings
+  // Draw static preview whenever entering tab or tweaking settings (supports both Story3D and Panel Motion)
   useEffect(() => {
-    if (engineTab !== "animatic" || motionTimeline.slides.length === 0 || animPlaying || animRecording) return;
+    if (engineTab !== "animatic" || !activeCanRender || animPlaying || animRecording) return;
     let active = true;
+    if (localRenderMode === "story3d") {
+      void ensureStory3DStage().then((stage) => {
+        if (!active || !stage || !canvasRef.current) return;
+        const ctx = canvasRef.current.getContext("2d");
+        if (!ctx) return;
+        const previewSec =
+          animElapsedSec > 0
+            ? Math.min(animElapsedSec, Math.max(0, story3dSpec.duration - 0.01))
+            : Math.min(story3dSpec.duration * 0.2, 1.4);
+        drawStory3DFrameToCtx(ctx, previewSec);
+      });
+      return () => {
+        active = false;
+      };
+    }
     void loadAnimaticImages().then((imgMap) => {
       if (!active || !canvasRef.current) return;
       const ctx = canvasRef.current.getContext("2d");
@@ -1636,7 +1760,7 @@ export default function AnimateStep({
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engineTab, motionTimeline, sb.aspectRatio, animAtmosphere, cinemaLook, depthParallax, showHeader, showPins, showTitleCard, showPanelBadge, showProgressBar]);
+  }, [engineTab, localRenderMode, story3dSpecKey, motionTimeline, sb.aspectRatio, animAtmosphere, cinemaLook, depthParallax, showHeader, showPins, showTitleCard, showPanelBadge, showProgressBar]);
 
   const stopAnimatic = () => {
     if (animRafRef.current) {
@@ -1669,23 +1793,42 @@ export default function AnimateStep({
   const handleScrubPreview = (nextSec: number) => {
     if (animPlaying || animRecording) stopAnimatic();
     setAnimElapsedSec(nextSec);
-    setAnimProgress(motionTimeline.totalDuration > 0 ? (nextSec / motionTimeline.totalDuration) * 100 : 0);
+    setAnimProgress(activeTotalDuration > 0 ? (nextSec / activeTotalDuration) * 100 : 0);
     if (!canvasRef.current) return;
     const ctx = canvasRef.current.getContext("2d");
     if (!ctx) return;
-    drawAnimaticFrame(ctx, canvasRef.current.width, canvasRef.current.height, nextSec, animImageMapRef.current);
+    if (localRenderMode === "story3d") {
+      drawStory3DFrameToCtx(ctx, nextSec);
+    } else {
+      drawAnimaticFrame(ctx, canvasRef.current.width, canvasRef.current.height, nextSec, animImageMapRef.current);
+    }
   };
 
   const runAnimaticPlayback = async (recordVideo: boolean) => {
-    if (!canvasRef.current || motionTimeline.slides.length === 0) return;
+    if (!canvasRef.current || !activeCanRender) return;
     stopAnimatic();
     setGlobalError("");
-    const imgMap = await loadAnimaticImages();
+    const is3d = localRenderModeRef.current === "story3d";
+    const imgMap = is3d ? new Map<string, HTMLImageElement | null>() : await loadAnimaticImages();
+    if (is3d) {
+      const stage = await ensureStory3DStage();
+      if (!stage) {
+        setGlobalError("Gagal menginisialisasi WebGL Three.js untuk pratinjau 3D.");
+        return;
+      }
+    }
     const canvas = canvasRef.current;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const totalDur = motionTimeline.totalDuration;
+    const totalDur = is3d ? story3dSpec.duration : motionTimeline.totalDuration;
+    const activeScore: AnimaticScorePreset = is3d
+      ? story3dSpec.mood === "horror"
+        ? "horror_drone"
+        : story3dSpec.mood === "studio"
+          ? "studio_showcase"
+          : "cinematic_pad"
+      : animScore;
     let recorder: MediaRecorder | null = null;
     let audioCtx: AudioContext | null = null;
     const chunks: BlobPart[] = [];
@@ -1699,7 +1842,7 @@ export default function AnimateStep({
       bgmAudioRef.current = audioEl;
     }
 
-    const useBuiltInScore = !audioEl && animScore !== "none";
+    const useBuiltInScore = !audioEl && activeScore !== "none";
     let mediaAudioDest: MediaStreamAudioDestinationNode | null = null;
 
     if (recordVideo) {
@@ -1727,7 +1870,7 @@ export default function AnimateStep({
           scoreCtrlRef.current = startBuiltInAnimaticScore(
             audioCtx,
             [mediaAudioDest, audioCtx.destination],
-            animScore,
+            activeScore,
             totalDur,
             bgmVolume,
           );
@@ -1743,13 +1886,13 @@ export default function AnimateStep({
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunks.push(ev.data);
       };
-      const scoreMeta = ANIMATIC_SCORES.find((s) => s.value === animScore);
+      const scoreMeta = ANIMATIC_SCORES.find((s) => s.value === activeScore);
       const audioLabel = bgmName ? " + Musik" : useBuiltInScore ? ` + ${scoreMeta?.label.split(" (")[0] || "Musik"}` : "";
       recorder.onstop = () => {
         const blob = new Blob(chunks, { type: ext === "mp4" ? "video/mp4" : "video/webm" });
         const safeName =
           (project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen") +
-          `-cinema-1080p.${ext}`;
+          `-${is3d ? "3d" : "cinema"}-1080p.${ext}`;
         downloadBlob(blob, safeName);
         setAnimRecording(false);
         if (scoreCtrlRef.current) {
@@ -1761,7 +1904,7 @@ export default function AnimateStep({
           if (animAudioCtxRef.current === audioCtx) animAudioCtxRef.current = null;
         }
         setGlobalNotice(
-          `Video 1080p (${ext.toUpperCase()}, ${totalDur.toFixed(1)} dtk${audioLabel}) berhasil diunduh tanpa Veo/Flow!`,
+          `Video ${is3d ? "3D " : ""}1080p (${ext.toUpperCase()}, ${totalDur.toFixed(1)} dtk${audioLabel}) berhasil diunduh tanpa Veo/Flow!`,
         );
       };
       setAnimRecording(true);
@@ -1773,7 +1916,7 @@ export default function AnimateStep({
       scoreCtrlRef.current = startBuiltInAnimaticScore(
         audioCtx,
         [audioCtx.destination],
-        animScore,
+        activeScore,
         totalDur,
         bgmVolume,
       );
@@ -1792,14 +1935,26 @@ export default function AnimateStep({
       const clamped = Math.min(totalDur, elapsed);
       setAnimElapsedSec(clamped);
       setAnimProgress(totalDur > 0 ? Math.min(100, (clamped / totalDur) * 100) : 0);
-      drawAnimaticFrame(ctx, canvas.width, canvas.height, clamped, imgMap);
+      if (is3d) {
+        drawStory3DFrameToCtx(ctx, clamped);
+      } else {
+        drawAnimaticFrame(ctx, canvas.width, canvas.height, clamped, imgMap);
+      }
 
       if (!recordVideo && speakDialogueRef.current && typeof window !== "undefined" && "speechSynthesis" in window) {
-        const sampled = sampleMotionTimeline(motionTimeline, clamped);
-        const curIdx = sampled?.primary.index ?? 0;
+        let curIdx = -1;
+        let dlg = "";
+        if (is3d) {
+          const sh = story3dSpec.shots.find((s) => clamped >= s.start && clamped < s.end) ?? story3dSpec.shots[story3dSpec.shots.length - 1];
+          curIdx = sh ? sh.index : -1;
+          dlg = sh?.speech.spokenText || "";
+        } else {
+          const sampled = sampleMotionTimeline(motionTimeline, clamped);
+          curIdx = sampled?.primary.index ?? 0;
+          dlg = sampled?.primary.caption || "";
+        }
         if (curIdx !== lastSpokenPanelIdxRef.current) {
           lastSpokenPanelIdxRef.current = curIdx;
-          const dlg = sampled?.primary.caption || "";
           try {
             window.speechSynthesis.cancel();
             if (dlg) {
@@ -1840,14 +1995,20 @@ export default function AnimateStep({
     animRafRef.current = requestAnimationFrame(tick);
   };
 
-  // Render deterministic 1080p H.264/AAC MP4 via local Chrome Headless CDP + FFmpeg API route
+  // Render deterministic 1080p H.264/AAC MP4 via local Chrome Headless CDP + FFmpeg API route (Story3D or Panel Motion)
   const handleRenderLocalCdpMp4 = async () => {
-    if (motionTimeline.slides.length === 0) return;
+    if (!activeCanRender) return;
     stopAnimatic();
     setLocalMp4Busy(true);
     setGlobalError("");
+    const is3d = localRenderMode === "story3d";
+    const targetW = is3d ? story3dSpec.width : motionTimeline.width;
+    const targetH = is3d ? story3dSpec.height : motionTimeline.height;
+    const targetDur = is3d ? story3dSpec.duration : motionTimeline.totalDuration;
     setGlobalNotice(
-      `Merender ${motionTimeline.slides.length} panel (${motionTimeline.totalDuration.toFixed(1)} dtk @ 30fps, ${motionTimeline.width}x${motionTimeline.height}) memakai Chrome D3D11 + FFmpeg lokal...`,
+      is3d
+        ? `Merender film animasi 3D (${story3dSpec.shots.length} babak · ${targetDur.toFixed(1)} dtk @ 30fps, ${targetW}x${targetH}) + narasi Indonesia + Foley via Three.js Chrome D3D11 + FFmpeg...`
+        : `Merender ${motionTimeline.slides.length} panel (${targetDur.toFixed(1)} dtk @ 30fps, ${targetW}x${targetH}) memakai Chrome D3D11 + FFmpeg lokal...`,
     );
 
     try {
@@ -1864,22 +2025,34 @@ export default function AnimateStep({
         });
       }
 
-      const spec = buildLocalCdpStoryboardSpec(
-        project,
-        motionTimeline,
-        motionOptions,
-        audioDataUrl ? `bgm.${audioExt || "mp3"}` : null,
-      );
+      const payload = is3d
+        ? {
+            engine: "story3d" as const,
+            spec: {
+              ...story3dSpec,
+              customAudioFile: audioDataUrl ? `bgm.${audioExt || "mp3"}` : null,
+            },
+            audioDataUrl,
+            audioExt,
+            enableTts: story3dNarrator !== "none" || story3dSpec.shots.some((s) => s.speech.kind === "dialogue"),
+          }
+        : {
+            engine: "motion" as const,
+            spec: buildLocalCdpStoryboardSpec(
+              project,
+              motionTimeline,
+              motionOptions,
+              audioDataUrl ? `bgm.${audioExt || "mp3"}` : null,
+            ),
+            images: motionTimeline.slides.map((s) => ({ fileName: s.fileName, dataUrl: s.imageUrl })),
+            audioDataUrl,
+            audioExt,
+          };
 
       const res = await fetch("/api/render/local", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          spec,
-          images: motionTimeline.slides.map((s) => ({ fileName: s.fileName, dataUrl: s.imageUrl })),
-          audioDataUrl,
-          audioExt,
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (!res.ok) {
@@ -1894,7 +2067,7 @@ export default function AnimateStep({
       setLocalMp4Url(url);
 
       const metaHeader = res.headers.get("X-Nmcgen-Render-Meta");
-      let metaText = `${motionTimeline.width}x${motionTimeline.height} · ${motionTimeline.totalDuration.toFixed(1)} dtk`;
+      let metaText = `${targetW}x${targetH} · ${targetDur.toFixed(1)} dtk`;
       if (metaHeader) {
         try {
           const m = JSON.parse(metaHeader) as {
@@ -1904,13 +2077,13 @@ export default function AnimateStep({
             durationSec?: number;
             renderSec?: number;
           };
-          metaText = `${m.width || motionTimeline.width}x${m.height || motionTimeline.height} @ ${m.fps || 30}fps · ${m.durationSec ?? motionTimeline.totalDuration.toFixed(1)} dtk (selesai ${m.renderSec ?? "?"} dtk)`;
+          metaText = `${m.width || targetW}x${m.height || targetH} @ ${m.fps || 30}fps · ${m.durationSec ?? targetDur.toFixed(1)} dtk (selesai ${m.renderSec ?? "?"} dtk)`;
         } catch {
           // ignore
         }
       }
       setLocalMp4Meta(metaText);
-      setGlobalNotice(`Render MP4 1080p lokal selesai! (${metaText}).`);
+      setGlobalNotice(`Render MP4 ${is3d ? "3D " : ""}1080p lokal selesai! (${metaText}).`);
     } catch (err) {
       setGlobalError(`Render MP4 lokal gagal: ${(err as Error).message}`);
     } finally {
@@ -1920,30 +2093,60 @@ export default function AnimateStep({
 
   // Download self-contained local Chrome CDP + FFmpeg render pack (.zip) usable even from Cloudflare Web deploy
   const handleDownloadLocalRenderPackZip = async () => {
-    if (motionTimeline.slides.length === 0) return;
+    if (!activeCanRender) return;
     setLocalPackBusy(true);
     setGlobalError("");
     try {
-      const scriptRes = await fetch("/scripts/render_motion_cdp.py");
-      if (!scriptRes.ok) {
-        throw new Error("Gagal mengambil skrip render_motion_cdp.py.");
+      const slugBase =
+        project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen";
+      if (localRenderMode === "story3d") {
+        const [pyRes, rtRes, coreRes, modRes] = await Promise.all([
+          fetch("/scripts/render_story3d_cdp.py"),
+          fetch("/scripts/story3d_runtime.mjs"),
+          fetch("/vendor/three/three.core.js"),
+          fetch("/vendor/three/three.module.js"),
+        ]);
+        if (!pyRes.ok || !rtRes.ok || !coreRes.ok || !modRes.ok) {
+          throw new Error("Gagal mengambil aset runtime Story3D (skrip / Three.js offline).");
+        }
+        const [renderPyText, runtimeJsText, coreBuf, modBuf] = await Promise.all([
+          pyRes.text(),
+          rtRes.text(),
+          coreRes.arrayBuffer(),
+          modRes.arrayBuffer(),
+        ]);
+        const bytes = buildStory3DRenderPackZip({
+          spec: story3dSpec,
+          renderPyText,
+          runtimeJsText,
+          threeCoreBytes: new Uint8Array(coreBuf),
+          threeModuleBytes: new Uint8Array(modBuf),
+        });
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        downloadBlob(new Blob([copy], { type: "application/zip" }), `${slugBase}-story3d-pack.zip`);
+        setGlobalNotice(
+          `Paket Render 3D Lokal (${story3dSpec.shots.length} babak + Three.js offline + Neural TTS Indonesia + render_3d_mp4.bat) berhasil diunduh.`,
+        );
+      } else {
+        const scriptRes = await fetch("/scripts/render_motion_cdp.py");
+        if (!scriptRes.ok) {
+          throw new Error("Gagal mengambil skrip render_motion_cdp.py.");
+        }
+        const renderScriptText = await scriptRes.text();
+        const bytes = buildLocalMotionRenderPackZip({
+          project,
+          timeline: motionTimeline,
+          options: motionOptions,
+          renderScriptText,
+        });
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        downloadBlob(new Blob([copy], { type: "application/zip" }), `${slugBase}-render-mp4-pack.zip`);
+        setGlobalNotice(
+          `Paket Render MP4 Lokal (${motionTimeline.slides.length} panel + render_motion_cdp.py + render_mp4.bat) berhasil diunduh.`,
+        );
       }
-      const renderScriptText = await scriptRes.text();
-      const bytes = buildLocalMotionRenderPackZip({
-        project,
-        timeline: motionTimeline,
-        options: motionOptions,
-        renderScriptText,
-      });
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      const slug =
-        (project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen") +
-        "-render-mp4-pack.zip";
-      downloadBlob(new Blob([copy], { type: "application/zip" }), slug);
-      setGlobalNotice(
-        `Paket Render MP4 Lokal (${motionTimeline.slides.length} panel + render_motion_cdp.py + render_mp4.bat) berhasil diunduh.`,
-      );
     } catch (err) {
       setGlobalError(`Gagal membuat paket ZIP render lokal: ${(err as Error).message}`);
     } finally {
@@ -1951,8 +2154,8 @@ export default function AnimateStep({
     }
   };
 
-  const canvasW = motionTimeline.width;
-  const canvasH = motionTimeline.height;
+  const canvasW = localRenderMode === "story3d" ? story3dSpec.width : motionTimeline.width;
+  const canvasH = localRenderMode === "story3d" ? story3dSpec.height : motionTimeline.height;
 
   return (
     <div className="stepContainer">
@@ -2000,10 +2203,10 @@ export default function AnimateStep({
         onChange={(e) => void handleBatchVideoInputChange(e)}
       />
 
-      {orderedFrames.length === 0 ? (
+      {orderedFrames.length === 0 && segments.length === 0 && !sb.idea.trim() ? (
         <div className="emptyPanel">
-          <h3>Belum ada panel storyboard untuk dibuat video</h3>
-          <p>Buat minimal 1 panel di Tahap 3 (Storyboard) terlebih dahulu.</p>
+          <h3>Belum ada naskah atau panel storyboard untuk dibuat video</h3>
+          <p>Buat minimal 1 segmen cerita atau panel di Tahap 1 sampai 3 terlebih dahulu.</p>
           <button type="button" className="btn btnPrimary btnLg" onClick={onBackToStoryboard}>
             Buka Tahap 3: Storyboard
           </button>
@@ -2021,12 +2224,12 @@ export default function AnimateStep({
               onClick={() => selectEngineTab("animatic")}
             >
               <div className="animateEngineTop">
-                <strong>Mesin Render Lokal (0 Kredit)</strong>
+                <strong>Mesin Render 3D &amp; Lokal (0 Kredit)</strong>
                 <span className="metaTag mono" data-tone="ok">
-                  {localCdpReady ? "MP4 1080p Siap" : "Tanpa Veo/Flow"}
+                  {localCdpReady ? "3D + Narasi ID Siap" : "Tanpa Veo/Flow"}
                 </span>
               </div>
-              <span>Render langsung dari panel gambar dengan gerak kamera, transisi, efek atmosfer &amp; audio.</span>
+              <span>Render animasi 3D penuh (Three.js + Narasi ID + Lip-Sync Dialog + Foley) atau mode Panel Gambar.</span>
             </button>
 
             <button
@@ -2992,35 +3195,49 @@ export default function AnimateStep({
               <div className="panelHead">
                 <div>
                   <h3>
-                    Mesin Render Lokal &amp; Cinema Animatic ({motionTimeline.slides.length} Panel ·{" "}
-                    {motionTimeline.totalDuration.toFixed(1)} dtk · {canvasW}×{canvasH})
+                    {localRenderMode === "story3d"
+                      ? `Mesin Animasi 3D Penuh (${story3dSpec.shots.length} Adegan · ${story3dSpec.duration.toFixed(1)} dtk · ${canvasW}×${canvasH})`
+                      : `Mesin Render Panel Gambar (${motionTimeline.slides.length} Panel · ${motionTimeline.totalDuration.toFixed(1)} dtk · ${canvasW}×${canvasH})`}
                   </h3>
                   <p className="fieldHint">
-                    Render langsung dari panel gambar storyboard bergaya Showcase Motion (header editorial, pin callout,
-                    transisi slide/wipe/zoom, kartu blur, audio studio) atau mode Sinematik 2.5D tanpa Veo/Flow.
+                    {localRenderMode === "story3d"
+                      ? "Animasi 3D Three.js ekspresif otomatis dari cerita & tokoh proyek ini: gerak kamera 3D, karakter berkedip/bernapas, hujan luar/dalam, Foley, serta narasi Indonesia terpisah dari dialog lip-sync."
+                      : "Render langsung dari panel gambar storyboard bergaya Showcase Motion atau mode Sinematik 2.5D tanpa Veo/Flow."}
                   </p>
                 </div>
 
                 <div className="actionGroup">
-                  <label className="inlineControl">
-                    <span className="fieldLabel">Musik Bawaan:</span>
-                    <select
-                      className="select inputSm"
-                      value={bgmName ? "none" : animScore}
-                      disabled={animPlaying || animRecording || localMp4Busy || Boolean(bgmName)}
-                      onChange={(e) => setAnimScore(e.target.value as AnimaticScorePreset)}
-                      aria-label="Pilih musik latar bawaan 0 kredit"
+                  <div className="segToggle" role="group" aria-label="Pilih jenis mesin render lokal">
+                    <button
+                      type="button"
+                      className="segBtn"
+                      aria-selected={localRenderMode === "story3d"}
+                      disabled={animPlaying || animRecording || localMp4Busy}
+                      onClick={() => {
+                        setLocalRenderMode("story3d");
+                        setAnimElapsedSec(0);
+                        setAnimProgress(0);
+                      }}
                     >
-                      {ANIMATIC_SCORES.map((sc) => (
-                        <option key={sc.value} value={sc.value}>
-                          {sc.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      Animasi 3D Penuh + Narasi ID
+                    </button>
+                    <button
+                      type="button"
+                      className="segBtn"
+                      aria-selected={localRenderMode === "panel-motion"}
+                      disabled={animPlaying || animRecording || localMp4Busy}
+                      onClick={() => {
+                        setLocalRenderMode("panel-motion");
+                        setAnimElapsedSec(0);
+                        setAnimProgress(0);
+                      }}
+                    >
+                      Panel Gambar (Showcase / 2.5D)
+                    </button>
+                  </div>
 
                   <label className="inlineControl">
-                    <span className="fieldLabel">Durasi/Panel:</span>
+                    <span className="fieldLabel">Durasi/Adegan:</span>
                     <select
                       className="select inputSm"
                       value={secPerPanel}
@@ -3036,128 +3253,292 @@ export default function AnimateStep({
                 </div>
               </div>
 
-              <div className="animaticControlGrid">
-                <label className="inlineControl">
-                  <span className="fieldLabel">Cakupan:</span>
-                  <select
-                    className="select inputSm"
-                    value={motionSegmentId}
-                    disabled={animPlaying || animRecording || localMp4Busy}
-                    onChange={(e) => {
-                      setMotionSegmentId(e.target.value);
-                      setAnimElapsedSec(0);
-                      setAnimProgress(0);
-                    }}
-                  >
-                    <option value="all">Semua Segmen ({renderedFrames.length} panel)</option>
-                    {segments.map((seg) => (
-                      <option key={seg.id} value={seg.id}>
-                        Segmen {String(seg.index).padStart(2, "0")}: {seg.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              {localRenderMode === "story3d" ? (
+                <>
+                  <div className="animaticControlGrid">
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Cakupan:</span>
+                      <select
+                        className="select inputSm"
+                        value={motionSegmentId}
+                        disabled={animPlaying || animRecording || localMp4Busy}
+                        onChange={(e) => {
+                          setMotionSegmentId(e.target.value);
+                          setAnimElapsedSec(0);
+                          setAnimProgress(0);
+                        }}
+                      >
+                        <option value="all">Semua Babak ({story3dSpec.shots.length} adegan)</option>
+                        {segments.map((seg) => (
+                          <option key={seg.id} value={seg.id}>
+                            Babak {String(seg.index).padStart(2, "0")}: {seg.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                <label className="inlineControl">
-                  <span className="fieldLabel">Gerak Kamera:</span>
-                  <select
-                    className="select inputSm"
-                    value={motionPreset}
-                    disabled={animPlaying || animRecording || localMp4Busy}
-                    onChange={(e) => setMotionPreset(e.target.value as MotionPreset)}
-                  >
-                    {MOTION_PRESET_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Suasana 3D:</span>
+                      <select
+                        className="select inputSm"
+                        value={story3dMood}
+                        disabled={animPlaying || animRecording || localMp4Busy}
+                        onChange={(e) => setStory3dMood(e.target.value as Story3DMood | "auto")}
+                      >
+                        {STORY3D_MOOD_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                <label className="inlineControl">
-                  <span className="fieldLabel">Transisi:</span>
-                  <select
-                    className="select inputSm"
-                    value={transitionPreset}
-                    disabled={animPlaying || animRecording || localMp4Busy}
-                    onChange={(e) => setTransitionPreset(e.target.value as TransitionPreset)}
-                  >
-                    {TRANSITION_PRESET_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Cuaca 3D:</span>
+                      <select
+                        className="select inputSm"
+                        value={story3dWeather}
+                        disabled={animPlaying || animRecording || localMp4Busy}
+                        onChange={(e) => setStory3dWeather(e.target.value as Story3DWeather)}
+                      >
+                        {STORY3D_WEATHER_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                <label className="inlineControl">
-                  <span className="fieldLabel">Gaya Video:</span>
-                  <select
-                    className="select inputSm"
-                    value={cinemaLook}
-                    disabled={animPlaying || animRecording || localMp4Busy}
-                    onChange={(e) => {
-                      const next = e.target.value as CinemaLook;
-                      setCinemaLook(next);
-                      if (next === "showcase") {
-                        setShowHeader(true);
-                        setShowPins(true);
-                        setShowProgressBar(true);
-                        setShowTitleCard(false);
-                        setDepthParallax(false);
-                        setAnimAtmosphere("none");
-                        setAnimScore("studio_showcase");
-                      } else {
-                        setShowHeader(false);
-                        setShowPins(false);
-                        setShowProgressBar(false);
-                        setShowTitleCard(true);
-                        setDepthParallax(true);
-                        if (next === "horror") setAnimScore("horror_drone");
-                      }
-                    }}
-                  >
-                    {CINEMA_LOOK_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Suara Narator:</span>
+                      <select
+                        className="select inputSm"
+                        value={story3dNarrator}
+                        disabled={animPlaying || animRecording || localMp4Busy}
+                        onChange={(e) => setStory3dNarrator(e.target.value as Story3DNarratorVoice)}
+                      >
+                        {STORY3D_NARRATOR_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
 
-                <label className="inlineControl">
-                  <span className="fieldLabel">Bingkai:</span>
-                  <select
-                    className="select inputSm"
-                    value={fitMode}
-                    disabled={animPlaying || animRecording || localMp4Busy}
-                    onChange={(e) => setFitMode(e.target.value as MotionFitMode)}
-                  >
-                    <option value="auto">Otomatis (Cover + Kartu Blur)</option>
-                    <option value="cover">Penuh (Cover)</option>
-                    <option value="contain-blur">Utuh + Blur Latar</option>
-                  </select>
-                </label>
-              </div>
+                  {/* Per-shot Narration vs Character Dialogue Lip-Sync control */}
+                  <details className="subtleDetails animateCompactDetails">
+                    <summary className="animateDetailsSummary">
+                      <span>Atur Narasi vs Dialog Lip-Sync Karakter ({story3dSpec.shots.length} Adegan · {story3dSpec.cast.length} Tokoh 3D)</span>
+                      <span className="metaTag mono">
+                        {story3dSpec.shots.filter((s) => s.speech.kind === "narration").length} Narasi ·{" "}
+                        {story3dSpec.shots.filter((s) => s.speech.kind === "dialogue").length} Dialog
+                      </span>
+                    </summary>
+                    <div className="subtleDetailsBody" style={{ display: "grid", gap: 8 }}>
+                      <p className="fieldHint" style={{ margin: 0 }}>
+                        Baris <strong>Narasi</strong> hanya dibacakan narator dengan mulut karakter diam. Baris{" "}
+                        <strong>Dialog</strong> diucapkan tokoh terkait dan menggerakkan lip-sync mulut 3D-nya.
+                      </p>
+                      {story3dSpec.shots.map((sh) => (
+                        <div
+                          key={sh.id}
+                          style={{
+                            display: "flex",
+                            flexWrap: "wrap",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            padding: "6px 10px",
+                            borderRadius: 8,
+                            background: "rgba(255,255,255,0.03)",
+                            border: "1px solid rgba(255,255,255,0.08)",
+                          }}
+                        >
+                          <div style={{ minWidth: 200, flex: "1 1 260px" }}>
+                            <strong style={{ fontSize: 12 }}>
+                              #{String(sh.index + 1).padStart(2, "0")} · {sh.title}
+                            </strong>
+                            <div className="fieldHint" style={{ margin: "2px 0 0", fontSize: 11.5 }}>
+                              {sh.speech.text ? sh.speech.text.slice(0, 88) : "(Tanpa teks)"}
+                            </div>
+                          </div>
+                          <select
+                            className="select inputSm"
+                            aria-label={`Mode suara adegan ${sh.index + 1}`}
+                            disabled={animRecording || localMp4Busy}
+                            value={
+                              sh.speech.kind === "dialogue"
+                                ? `dialogue:${sh.speech.speakerId}`
+                                : sh.speech.kind
+                            }
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setStory3dSpeechOverrides((prev) => {
+                                if (val === "narration" || val === "none") {
+                                  return { ...prev, [sh.frameId]: { kind: val } };
+                                }
+                                const spkId = val.replace(/^dialogue:/, "");
+                                return { ...prev, [sh.frameId]: { kind: "dialogue", speakerId: spkId } };
+                              });
+                            }}
+                          >
+                            <option value="narration">Narasi (Mulut Diam)</option>
+                            {story3dSpec.cast.map((ch) => (
+                              <option key={ch.id} value={`dialogue:${ch.id}`}>
+                                Dialog: {ch.name} (Lip-Sync)
+                              </option>
+                            ))}
+                            <option value="none">Hening (Tanpa Suara)</option>
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                </>
+              ) : (
+                <>
+                  <div className="animaticControlGrid">
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Musik Bawaan:</span>
+                      <select
+                        className="select inputSm"
+                        value={bgmName ? "none" : animScore}
+                        disabled={animPlaying || animRecording || localMp4Busy || Boolean(bgmName)}
+                        onChange={(e) => setAnimScore(e.target.value as AnimaticScorePreset)}
+                        aria-label="Pilih musik latar bawaan 0 kredit"
+                      >
+                        {ANIMATIC_SCORES.map((sc) => (
+                          <option key={sc.value} value={sc.value}>
+                            {sc.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-              {/* Atmosphere quick pills */}
-              <div className="animaticOptionRow">
-                <span className="fieldLabel">Atmosfer:</span>
-                <div className="segToggle" role="group" aria-label="Pilih efek atmosfer animatic">
-                  {ANIMATIC_ATMOSPHERES.map((atm) => (
-                    <button
-                      key={atm.value}
-                      type="button"
-                      className="segBtn"
-                      aria-selected={animAtmosphere === atm.value}
-                      disabled={animRecording || localMp4Busy}
-                      onClick={() => setAnimAtmosphere(atm.value)}
-                    >
-                      {atm.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Cakupan:</span>
+                      <select
+                        className="select inputSm"
+                        value={motionSegmentId}
+                        disabled={animPlaying || animRecording || localMp4Busy}
+                        onChange={(e) => {
+                          setMotionSegmentId(e.target.value);
+                          setAnimElapsedSec(0);
+                          setAnimProgress(0);
+                        }}
+                      >
+                        <option value="all">Semua Segmen ({renderedFrames.length} panel)</option>
+                        {segments.map((seg) => (
+                          <option key={seg.id} value={seg.id}>
+                            Segmen {String(seg.index).padStart(2, "0")}: {seg.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Gerak Kamera:</span>
+                      <select
+                        className="select inputSm"
+                        value={motionPreset}
+                        disabled={animPlaying || animRecording || localMp4Busy}
+                        onChange={(e) => setMotionPreset(e.target.value as MotionPreset)}
+                      >
+                        {MOTION_PRESET_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Transisi:</span>
+                      <select
+                        className="select inputSm"
+                        value={transitionPreset}
+                        disabled={animPlaying || animRecording || localMp4Busy}
+                        onChange={(e) => setTransitionPreset(e.target.value as TransitionPreset)}
+                      >
+                        {TRANSITION_PRESET_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Gaya Video:</span>
+                      <select
+                        className="select inputSm"
+                        value={cinemaLook}
+                        disabled={animPlaying || animRecording || localMp4Busy}
+                        onChange={(e) => {
+                          const next = e.target.value as CinemaLook;
+                          setCinemaLook(next);
+                          if (next === "showcase") {
+                            setShowHeader(true);
+                            setShowPins(true);
+                            setShowProgressBar(true);
+                            setShowTitleCard(false);
+                            setDepthParallax(false);
+                            setAnimAtmosphere("none");
+                            setAnimScore("studio_showcase");
+                          } else {
+                            setShowHeader(false);
+                            setShowPins(false);
+                            setShowProgressBar(false);
+                            setShowTitleCard(true);
+                            setDepthParallax(true);
+                            if (next === "horror") setAnimScore("horror_drone");
+                          }
+                        }}
+                      >
+                        {CINEMA_LOOK_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Bingkai:</span>
+                      <select
+                        className="select inputSm"
+                        value={fitMode}
+                        disabled={animPlaying || animRecording || localMp4Busy}
+                        onChange={(e) => setFitMode(e.target.value as MotionFitMode)}
+                      >
+                        <option value="auto">Otomatis (Cover + Kartu Blur)</option>
+                        <option value="cover">Penuh (Cover)</option>
+                        <option value="contain-blur">Utuh + Blur Latar</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {/* Atmosphere quick pills */}
+                  <div className="animaticOptionRow">
+                    <span className="fieldLabel">Atmosfer:</span>
+                    <div className="segToggle" role="group" aria-label="Pilih efek atmosfer animatic">
+                      {ANIMATIC_ATMOSPHERES.map((atm) => (
+                        <button
+                          key={atm.value}
+                          type="button"
+                          className="segBtn"
+                          aria-selected={animAtmosphere === atm.value}
+                          disabled={animRecording || localMp4Busy}
+                          onClick={() => setAnimAtmosphere(atm.value)}
+                        >
+                          {atm.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
 
               <input
                 ref={bgmInputRef}
@@ -3186,9 +3567,13 @@ export default function AnimateStep({
                 </div>
               ) : null}
 
-              {motionTimeline.slides.length === 0 ? (
+              {!activeCanRender ? (
                 <div className="emptyPanel">
-                  <p>Buat minimal 1 gambar panel di Tahap 3 untuk memutar dan merender video lokal.</p>
+                  <p>
+                    {localRenderMode === "story3d"
+                      ? "Buat minimal 1 babak cerita atau panel untuk memutar dan merender film animasi 3D."
+                      : "Buat minimal 1 gambar panel di Tahap 3 untuk memutar dan merender video panel gambar."}
+                  </p>
                 </div>
               ) : (
                 <>
@@ -3208,13 +3593,13 @@ export default function AnimateStep({
                       aria-label="Geser posisi waktu preview video"
                       className="animaticScrubber"
                       min={0}
-                      max={Math.max(0.1, motionTimeline.totalDuration)}
+                      max={Math.max(0.1, activeTotalDuration)}
                       step={0.05}
-                      value={Math.min(animElapsedSec, motionTimeline.totalDuration)}
+                      value={Math.min(animElapsedSec, activeTotalDuration)}
                       disabled={animRecording || localMp4Busy}
                       onChange={(e) => handleScrubPreview(Number(e.target.value))}
                     />
-                    <span className="fieldHint mono">{motionTimeline.totalDuration.toFixed(1)}s</span>
+                    <span className="fieldHint mono">{activeTotalDuration.toFixed(1)}s</span>
                   </div>
 
                   <div className="animaticProgressTrack" aria-label="Progres animatic">
@@ -3234,7 +3619,7 @@ export default function AnimateStep({
                         onClick={() => void runAnimaticPlayback(false)}
                       >
                         <PlayIcon size={14} />
-                        <span>Putar Preview ({motionTimeline.totalDuration.toFixed(1)} dtk)</span>
+                        <span>Putar Preview ({activeTotalDuration.toFixed(1)} dtk)</span>
                       </button>
                     )}
 
@@ -3249,8 +3634,12 @@ export default function AnimateStep({
                         <FilmIcon size={14} />
                         <span>
                           {localMp4Busy
-                            ? "Merender MP4 1080p..."
-                            : "Render MP4 1080p (Chrome + FFmpeg)"}
+                            ? localRenderMode === "story3d"
+                              ? "Merender 3D + Narasi ID..."
+                              : "Merender MP4 1080p..."
+                            : localRenderMode === "story3d"
+                              ? "Render MP4 3D + Narasi ID (Chrome + FFmpeg)"
+                              : "Render MP4 1080p (Chrome + FFmpeg)"}
                         </span>
                       </button>
                     ) : null}
@@ -3265,7 +3654,7 @@ export default function AnimateStep({
                       <span>
                         {animRecording
                           ? "Merekam 1080p..."
-                          : `Rekam & Unduh 1080p${bgmName || animScore !== "none" ? " + Audio" : ""}`}
+                          : `Rekam & Unduh ${localRenderMode === "story3d" ? "3D " : ""}1080p`}
                       </span>
                     </button>
 
@@ -3274,10 +3663,20 @@ export default function AnimateStep({
                       className="btn btnGhost"
                       disabled={animPlaying || animRecording || localMp4Busy || localPackBusy}
                       onClick={() => void handleDownloadLocalRenderPackZip()}
-                      title="Unduh paket ZIP berisi gambar, storyboard.json, render_motion_cdp.py, dan render_mp4.bat"
+                      title={
+                        localRenderMode === "story3d"
+                          ? "Unduh paket ZIP 3D mandiri berisi story3d.json, Three.js offline, render_story3d_cdp.py, dan render_3d_mp4.bat"
+                          : "Unduh paket ZIP berisi gambar, storyboard.json, render_motion_cdp.py, dan render_mp4.bat"
+                      }
                     >
-                      <DownloadIcon size={14} />
-                      <span>{localPackBusy ? "Menyiapkan ZIP..." : "Unduh Paket Render MP4 (.zip)"}</span>
+                      <DownloadIcon size={13} />
+                      <span>
+                        {localPackBusy
+                          ? "Menyiapkan ZIP..."
+                          : localRenderMode === "story3d"
+                            ? "Unduh Paket Render 3D MP4 (.zip)"
+                            : "Unduh Paket Render MP4 (.zip)"}
+                      </span>
                     </button>
                   </div>
 
