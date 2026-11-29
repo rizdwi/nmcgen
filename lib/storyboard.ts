@@ -1106,7 +1106,7 @@ export function selectFrameReferences(
   frame: StoryFrame,
   assets: StoryAsset[],
   previousFrame?: StoryFrame | null,
-  options?: { approvedOnly?: boolean },
+  options?: { approvedOnly?: boolean; stableAnchorMode?: boolean },
 ): ResolvedFrameReference[] {
   const hasApproved = assets.some((a) => a.approved);
   const eligibleAssets = options?.approvedOnly && hasApproved ? assets.filter((a) => a.approved) : assets;
@@ -1114,14 +1114,6 @@ export function selectFrameReferences(
   const selectedAssets = frame.assetIds
     .map((id) => assetMap.get(id))
     .filter((a): a is StoryAsset => Boolean(a));
-
-  const isTightShot = frame.shotSize === "CU" || frame.shotSize === "ECU";
-
-  const chars = selectedAssets
-    .filter((a) => a.category === "character" && Boolean(getSelectedAssetImage(a)))
-    .sort((a, b) => Number(Boolean(b.isAnchor)) - Number(Boolean(a.isAnchor)));
-  const props = selectedAssets.filter((a) => a.category === "prop" && Boolean(getSelectedAssetImage(a)));
-  const locs = selectedAssets.filter((a) => a.category === "location" && Boolean(getSelectedAssetImage(a)));
 
   const refs: ResolvedFrameReference[] = [];
   const pushAsset = (a: StoryAsset) => {
@@ -1138,6 +1130,31 @@ export function selectFrameReferences(
       dataUrl: url,
     });
   };
+
+  // In Google Flow Nano Banana stable-anchor mode, pin the project's locked character anchor(s)
+  // consistently across panels without rotating previous-frame or per-panel props, so the
+  // extension uploads the anchor image(s) ONCE and only swaps the prompt text on subsequent shots.
+  if (options?.stableAnchorMode) {
+    const allCharsWithImg = eligibleAssets
+      .filter((a) => a.category === "character" && Boolean(getSelectedAssetImage(a)))
+      .sort((a, b) => Number(Boolean(b.isAnchor)) - Number(Boolean(a.isAnchor)));
+    const lockedAnchors = allCharsWithImg.filter((a) => a.isAnchor || Boolean(a.anchorProfile));
+    const stableChars = (lockedAnchors.length > 0 ? lockedAnchors : allCharsWithImg).slice(0, 2);
+    for (const c of stableChars) pushAsset(c);
+    if (refs.length === 0) {
+      const fallbackAssets = eligibleAssets.filter((a) => Boolean(getSelectedAssetImage(a))).slice(0, 2);
+      for (const a of fallbackAssets) pushAsset(a);
+    }
+    return refs;
+  }
+
+  const isTightShot = frame.shotSize === "CU" || frame.shotSize === "ECU";
+
+  const chars = selectedAssets
+    .filter((a) => a.category === "character" && Boolean(getSelectedAssetImage(a)))
+    .sort((a, b) => Number(Boolean(b.isAnchor)) - Number(Boolean(a.isAnchor)));
+  const props = selectedAssets.filter((a) => a.category === "prop" && Boolean(getSelectedAssetImage(a)));
+  const locs = selectedAssets.filter((a) => a.category === "location" && Boolean(getSelectedAssetImage(a)));
 
   // Up to 2 primary characters first
   for (const c of chars.slice(0, 2)) pushAsset(c);
@@ -1183,12 +1200,13 @@ export function composeStoryboardFramePrompt(
   frame: StoryFrame,
   sb: Pick<StoryboardData, "visualStyle" | "assets" | "genre">,
   previousFrame?: StoryFrame | null,
-  options?: { approvedOnly?: boolean; refStyle?: "flux2" | "natural" },
+  options?: { approvedOnly?: boolean; refStyle?: "flux2" | "natural"; stableAnchorMode?: boolean },
 ): { prompt: string; refs: ResolvedFrameReference[] } {
   const style = (sb.visualStyle || DEFAULT_VISUAL_STYLE).trim();
   const refStyle = options?.refStyle ?? "flux2";
   const refs = selectFrameReferences(frame, sb.assets, previousFrame, {
     approvedOnly: options?.approvedOnly,
+    stableAnchorMode: options?.stableAnchorMode,
   });
   const shotLabel = SHOT_SIZE_META[frame.shotSize]?.en || "medium shot";
   const angleLabel = CAMERA_ANGLE_META[frame.cameraAngle]?.en || "eye-level angle";

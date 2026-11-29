@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nmcGen Gemini & Flow Bridge (Safari Userscript)
 // @namespace    https://nmcgen.rizdwi.workers.dev/
-// @version      2.1.0
+// @version      2.3.0
 // @description  Menghubungkan nmcGen dengan tab Gemini Web dan Google Flow di Safari (iOS/iPadOS/macOS) tanpa API key dan tanpa Xcode.
 // @author       nmcGen
 // @match        https://nmcgen.rizdwi.workers.dev/*
@@ -9,6 +9,7 @@
 // @match        http://127.0.0.1/*
 // @match        https://gemini.google.com/*
 // @match        https://labs.google/fx/tools/flow*
+// @match        https://labs.google/fx/*/tools/flow*
 // @match        https://flow.google.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -31,7 +32,7 @@
   "use strict";
 
   const CHANNEL = "NMCGEN_GEMINI_IMAGE_BRIDGE_V1";
-  const VERSION = "2.1.0-safari-userscript";
+  const VERSION = "2.3.0-safari-userscript";
   const KEY_HB_GEMINI = "nmcgen_hb_gemini_v1";
   const KEY_HB_FLOW = "nmcgen_hb_flow_v1";
   const KEY_JOB_REQ = "nmcgen_job_req_v1";
@@ -455,7 +456,7 @@
   // =========================================================================
   // 3. GOOGLE FLOW WORKER TAB
   // =========================================================================
-  if (host === "flow.google.com" || (host === "labs.google" && location.pathname.startsWith("/fx/tools/flow"))) {
+  if (host === "flow.google.com" || (host === "labs.google" && /^\/fx\/(?:[a-z-]+\/)?tools\/flow/i.test(location.pathname))) {
     const setBadge = createStatusBadge("Flow");
     let lastHandledId = "";
     let busy = false;
@@ -464,24 +465,144 @@
     beat();
     setInterval(beat, 3000);
 
+    function deepQueryAll(selector, root = document) {
+      const out = [];
+      const seen = new Set();
+      const visit = (node) => {
+        if (!node || typeof node.querySelectorAll !== "function") return;
+        for (const el of node.querySelectorAll(selector)) {
+          if (!seen.has(el)) {
+            seen.add(el);
+            out.push(el);
+          }
+        }
+        for (const el of node.querySelectorAll("*")) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      };
+      visit(root);
+      return out;
+    }
+
+    function isUsable(el) {
+      if (!el || !el.isConnected || el.hidden) return false;
+      if (el.getAttribute && el.getAttribute("aria-hidden") === "true") return false;
+      try {
+        const s = window.getComputedStyle(el);
+        if (s.display === "none" || s.visibility === "hidden" || s.opacity === "0") return false;
+      } catch {
+        // ignore
+      }
+      return true;
+    }
+
+    function isEnabledControl(el) {
+      return Boolean(el && !el.disabled && el.getAttribute?.("aria-disabled") !== "true" && el.getAttribute?.("data-disabled") !== "true");
+    }
+
+    function isFlowVisible(el) {
+      if (!isUsable(el)) return false;
+      if (document.hidden) return true;
+      try {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      } catch {
+        return true;
+      }
+    }
+
+    function extractSpacedText(el) {
+      if (!el) return "";
+      const parts = [];
+      const walk = (node) => {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          const t = String(node.nodeValue || "").trim();
+          if (t) parts.push(t);
+          return;
+        }
+        if (node.nodeType === 1) {
+          const tag = String(node.tagName || "").toUpperCase();
+          if (tag === "STYLE" || tag === "SCRIPT" || tag === "SVG" || tag === "NOSCRIPT") return;
+          for (const child of node.childNodes) walk(child);
+        }
+      };
+      walk(el);
+      return parts.join(" ").replace(/([a-z0-9_])([A-Z])/g, "$1 $2").replace(/\s+/g, " ").trim();
+    }
+
     function normText(el) {
-      return `${el?.textContent || ""} ${el?.getAttribute?.("aria-label") || ""} ${el?.getAttribute?.("title") || ""}`
+      if (!el) return "";
+      return [
+        extractSpacedText(el),
+        el.getAttribute?.("aria-label") || "",
+        el.getAttribute?.("title") || "",
+        el.getAttribute?.("placeholder") || "",
+      ]
+        .join(" ")
         .replace(/\s+/g, " ")
         .trim();
     }
 
+    function getIconTokens(el) {
+      if (!el || typeof el.querySelectorAll !== "function") return "";
+      return Array.from(el.querySelectorAll('i, [class*="icon" i], [class*="symbol" i], [class*="material" i]'))
+        .map((n) => String(n.textContent || "").trim())
+        .filter(Boolean)
+        .join(" ");
+    }
+
+    function humanClick(el) {
+      if (!el) return;
+      try {
+        el.focus?.({ preventScroll: true });
+      } catch {
+        // ignore
+      }
+      const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, width: 10, height: 10 };
+      const opts = {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: rect.width > 0 ? rect.left + rect.width / 2 : 12,
+        clientY: rect.height > 0 ? rect.top + rect.height / 2 : 12,
+        button: 0,
+      };
+      try {
+        el.dispatchEvent(new PointerEvent("pointerdown", { ...opts, pointerId: 1, pointerType: "mouse", isPrimary: true }));
+        el.dispatchEvent(new MouseEvent("mousedown", opts));
+        el.dispatchEvent(new PointerEvent("pointerup", { ...opts, pointerId: 1, pointerType: "mouse", isPrimary: true }));
+        el.dispatchEvent(new MouseEvent("mouseup", opts));
+      } catch {
+        // ignore
+      }
+      try {
+        el.click();
+      } catch {
+        // ignore
+      }
+    }
+
     function findPromptInput() {
       const sels = [
+        "#PINHOLE_TEXT_AREA_ELEMENT_ID",
+        '[data-slate-editor="true"]',
         'textarea[placeholder*="prompt" i]',
         'textarea[placeholder*="describe" i]',
         'textarea[placeholder*="generate" i]',
         'textarea[placeholder*="create" i]',
-        'textarea',
-        '[role="textbox"][contenteditable="true"]',
+        '[role="textbox"][contenteditable]',
         '[contenteditable="true"]',
+        '[contenteditable=""]',
+        '[role="textbox"]',
+        "textarea",
       ];
       for (const sel of sels) {
-        const list = Array.from(document.querySelectorAll(sel)).filter(isVisible);
+        const list = deepQueryAll(sel).filter((el) => {
+          if (!isUsable(el) || el.disabled || el.readOnly) return false;
+          if (/\b(search|cari|project name|nama proyek|rename)\b/i.test(normText(el))) return false;
+          return true;
+        });
         if (list.length > 0) return list[list.length - 1];
       }
       return null;
@@ -490,11 +611,11 @@
     async function ensureFlowProjectOpen() {
       let promptEl = findPromptInput();
       if (promptEl) return promptEl;
-      const newBtn = Array.from(document.querySelectorAll("button, a")).find(
-        (el) => isVisible(el) && /\b(new project|proyek baru|create project)\b/i.test(normText(el)),
+      const newBtn = deepQueryAll("button, a").find(
+        (el) => isFlowVisible(el) && isEnabledControl(el) && /\b(new project|proyek baru|create project|create with flow)\b/i.test(normText(el)),
       );
       if (newBtn) {
-        newBtn.click();
+        humanClick(newBtn);
         for (let i = 0; i < 12; i++) {
           await sleep(500);
           promptEl = findPromptInput();
@@ -504,13 +625,27 @@
       return findPromptInput();
     }
 
-    function findClickable(re) {
+    function findComposerContainer(promptEl) {
+      if (!promptEl) return null;
+      const semantic = promptEl.closest("form, [role='region'], footer");
+      if (semantic) return semantic;
+      let cur = promptEl.parentElement;
+      let best = cur;
+      for (let d = 0; d < 6 && cur && cur !== document.body && cur.tagName !== "MAIN"; d++) {
+        const large = Array.from(cur.querySelectorAll("img")).filter((im) => im.naturalWidth >= 256 && im.naturalHeight >= 256);
+        if (large.length >= 4) break;
+        best = cur;
+        if (cur.querySelectorAll("button").length >= 3) break;
+        cur = cur.parentElement;
+      }
+      return best;
+    }
+
+    function findClickable(pred, root = document) {
       return (
-        Array.from(
-          document.querySelectorAll('button, [role="option"], [role="menuitem"], [role="menuitemradio"], [role="tab"], [role="radio"]'),
-        )
-          .filter((el) => isVisible(el) && !el.disabled && el.getAttribute("aria-disabled") !== "true")
-          .find((el) => re.test(normText(el))) || null
+        deepQueryAll('button, [role="option"], [role="menuitem"], [role="menuitemradio"], [role="tab"], [role="radio"]', root)
+          .filter((el) => isFlowVisible(el) && isEnabledControl(el))
+          .find((el) => pred(el, normText(el), getIconTokens(el))) || null
       );
     }
 
@@ -526,56 +661,83 @@
       );
     }
 
-    async function trySelectMode(mode, hasFrames = false) {
+    async function trySelectMode(mode, hasFrames = false, root = document) {
       try {
-        const targetRe =
-          mode === "image"
-            ? /\b(create image|images?|text to image|buat gambar)\b/i
-            : hasFrames
-              ? /\b(frames? to video|image to video|videos?|buat video)\b/i
-              : /\b(text to video|frames? to video|videos?|buat video)\b/i;
-        const direct = findClickable(targetRe);
-        if (direct && !isSelected(direct)) {
-          direct.click();
-          await sleep(400);
-          return;
+        const isImg = mode === "image";
+        const pred = (el, txt, icons) => {
+          if (isImg) {
+            if (/\b(video|add|upload|attach|remove|delete|clear|download|edit|save|open|insert|reference|ref|unggah|tambah|hapus)\b/i.test(txt)) return false;
+            return (
+              /\b(create image|text to image|buat gambar)\b/i.test(txt) ||
+              /^(image|images|gambar)$/i.test(extractSpacedText(el).trim()) ||
+              (/\b(image|photo)\b/i.test(icons) && /\b(image|images|gambar)\b/i.test(txt) && txt.length < 28)
+            );
+          }
+          return hasFrames
+            ? /\b(frames? to video|image to video|videos?|buat video)\b/i.test(txt)
+            : /\b(text to video|frames? to video|videos?|buat video)\b/i.test(txt);
+        };
+        const direct = findClickable(pred, root);
+        if (direct) {
+          if (!isSelected(direct)) {
+            humanClick(direct);
+            await sleep(360);
+          }
+          return true;
         }
-        const oppositeRe =
-          mode === "image"
-            ? /\b(text to video|frames? to video|ingredients to video|video)\b/i
-            : /\b(create image|text to image|images?|nano\s*banana)\b/i;
-        const trigger = Array.from(document.querySelectorAll('button[aria-haspopup], [role="combobox"], button')).find(
-          (el) => isVisible(el) && oppositeRe.test(normText(el)) && normText(el).length < 44,
+      } catch {
+        // non-fatal
+      }
+      return false;
+    }
+
+    async function trySelectOutputCount(n = 1, root = document) {
+      try {
+        const explicitRe = new RegExp(`^(x\\s*${n}|${n}\\s*x|${n}\\s*(image|images|gambar|output|outputs|result|results|hasil))$`, "i");
+        const direct = findClickable((_el, txt) => explicitRe.test(txt), root);
+        if (direct) {
+          if (!isSelected(direct)) {
+            humanClick(direct);
+            await sleep(220);
+          }
+          return true;
+        }
+        const candidates = deepQueryAll('button, [role="option"], [role="menuitem"], [role="tab"], [role="radio"]', root).filter(
+          (el) => isFlowVisible(el) && isEnabledControl(el),
         );
-        if (trigger) {
-          trigger.click();
-          await sleep(320);
-          const opt = findClickable(targetRe);
-          if (opt) {
-            opt.click();
-            await sleep(400);
-          } else {
-            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        for (const el of candidates) {
+          const t = extractSpacedText(el).trim().toLowerCase();
+          if (t !== String(n) && t !== `x${n}`) continue;
+          const group = el.closest('[role="radiogroup"], [role="tablist"], [role="listbox"], [role="menu"], [role="group"]') || el.parentElement;
+          if (!group) continue;
+          const peers = Array.from(group.querySelectorAll('button, [role="option"], [role="tab"], [role="radio"]')).map((s) =>
+            extractSpacedText(s).trim().toLowerCase(),
+          );
+          if ((peers.includes("1") && peers.includes("2")) || (peers.includes("x1") && peers.includes("x2"))) {
+            if (!isSelected(el)) {
+              humanClick(el);
+              await sleep(220);
+            }
+            return true;
           }
         }
       } catch {
         // non-fatal
       }
+      return false;
     }
 
     async function clearPromptAttachments(promptEl) {
       try {
-        const bar =
-          promptEl?.closest("form, [role='region'], footer, section") ||
-          promptEl?.parentElement?.parentElement;
+        const bar = findComposerContainer(promptEl);
         if (!bar) return;
         const removeBtns = Array.from(bar.querySelectorAll("button")).filter((b) => {
-          if (!isVisible(b) || b.disabled) return false;
-          const txt = normText(b);
-          return /^(close|remove|clear|delete|x|×)$/i.test(txt) || /\b(remove|clear|delete).*(image|frame|attachment|ref)/i.test(txt);
+          if (!isFlowVisible(b) || !isEnabledControl(b)) return false;
+          const txt = `${normText(b)} ${getIconTokens(b)}`;
+          return /^(close|remove|clear|delete|x|×)$/i.test(txt.trim()) || /\b(remove|clear|delete|close).*(image|frame|attachment|ref)/i.test(txt);
         });
         for (const btn of removeBtns.slice(0, 4)) {
-          btn.click();
+          humanClick(btn);
           await sleep(160);
         }
       } catch {
@@ -583,55 +745,52 @@
       }
     }
 
-    async function trySelectNanoBananaAndAspect(modelPreference, aspectRatio) {
+    async function ensureFlowImageSettings(promptEl, modelPreference, aspectRatio, outputCount = 1) {
       let picked = "";
       try {
         const pref = String(modelPreference || "nano-banana-2-lite").toLowerCase();
         const order = pref.includes("pro")
-          ? [/nano\s*banana\s*pro/i, /nano\s*banana\s*2\s*lite/i, /nano\s*banana\s*2/i, /nano\s*banana/i]
+          ? [/nano\s*banana\s*pro/i, /nano\s*banana\s*2\.1/i, /nano\s*banana\s*2\s*lite/i, /nano\s*banana\s*2/i, /nano\s*banana/i]
           : pref.includes("2") && !pref.includes("lite")
-            ? [/nano\s*banana\s*2(?!\s*lite)/i, /nano\s*banana\s*2\s*lite/i, /nano\s*banana/i]
-            : [/nano\s*banana\s*2\s*lite/i, /nano\s*banana\s*2/i, /nano\s*banana/i];
+            ? [/nano\s*banana\s*2\.1/i, /nano\s*banana\s*2(?!\s*lite)/i, /nano\s*banana\s*2\s*lite/i, /nano\s*banana/i]
+            : [/nano\s*banana\s*2\s*lite/i, /nano\s*banana\s*2\.1/i, /nano\s*banana\s*2/i, /nano\s*banana/i];
+        const ar = String(aspectRatio || "9:16");
         const aspectRe =
-          aspectRatio === "9:16"
-            ? /\b(9:16|portrait|vertical)\b/i
-            : aspectRatio === "16:9"
-              ? /\b(16:9|landscape|widescreen)\b/i
-              : aspectRatio === "1:1"
-                ? /\b(1:1|square)\b/i
-                : aspectRatio === "3:4"
-                  ? /\b(3:4|portrait)\b/i
-                  : null;
-        const existing = findClickable(/nano\s*banana/i);
-        if (existing) picked = normText(existing);
-        const triggers = Array.from(document.querySelectorAll('button[aria-haspopup], [role="combobox"], button')).filter(
-          (el) =>
-            isVisible(el) &&
-            !el.disabled &&
-            normText(el).length < 48 &&
-            /\b(nano\s*banana|imagen|veo|model|settings|tune|aspect|16:9|9:16|1:1|landscape|portrait)\b/i.test(normText(el)),
-        );
+          ar === "16:9"
+            ? /\b(16:9|landscape|lanskap|widescreen|crop_landscape)\b/i
+            : ar === "1:1"
+              ? /\b(1:1|square|persegi|crop_square)\b/i
+              : /\b(9:16|portrait|potret|vertical|vertikal|crop_portrait)\b/i;
+
+        const bar = findComposerContainer(promptEl) || document;
+        await trySelectMode("image", false, bar);
+        await trySelectOutputCount(outputCount, bar);
+
+        const triggers = deepQueryAll('button[aria-haspopup], [role="combobox"], button', bar).filter((el) => {
+          if (!isFlowVisible(el) || !isEnabledControl(el)) return false;
+          const txt = `${normText(el)} ${getIconTokens(el)}`;
+          if (txt.length > 64 || /\b(arrow_forward|arrow_upward|close|delete|remove|add_2|attach|upload)\b/i.test(txt)) return false;
+          return /\b(nano\s*banana|imagen|veo|model|settings|tune|aspect|16:9|9:16|1:1|landscape|portrait|potret|x[1-4]|video|image)\b/i.test(txt);
+        });
         for (const t of triggers.slice(0, 3)) {
-          const txt = normText(t);
-          if (order[0].test(txt) && (!aspectRe || aspectRe.test(txt))) continue;
-          t.click();
+          humanClick(t);
           await sleep(300);
+          await trySelectMode("image", false, document);
+          const aOpt = findClickable((el, txt, icons) => el !== t && (aspectRe.test(txt) || aspectRe.test(icons)));
+          if (aOpt && !isSelected(aOpt)) {
+            humanClick(aOpt);
+            await sleep(220);
+          }
+          await trySelectOutputCount(outputCount, document);
           for (const re of order) {
-            const opt = findClickable(re);
-            if (opt && opt !== t) {
-              picked = normText(opt);
+            const opt = findClickable((el, txt) => el !== t && re.test(txt));
+            if (opt) {
+              picked = extractSpacedText(opt) || normText(opt);
               if (!isSelected(opt)) {
-                opt.click();
+                humanClick(opt);
                 await sleep(250);
               }
               break;
-            }
-          }
-          if (aspectRe) {
-            const aOpt = findClickable(aspectRe);
-            if (aOpt && aOpt !== t && !isSelected(aOpt)) {
-              aOpt.click();
-              await sleep(220);
             }
           }
           document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -643,13 +802,36 @@
       return picked;
     }
 
-    function findGenerateButton() {
-      return (
-        Array.from(document.querySelectorAll("button"))
-          .filter((b) => isVisible(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true")
-          .find((b) => /\b(generate|create|send|arrow_forward|buat|kirim)\b/i.test(normText(b)) && !/\bnew project\b/i.test(normText(b))) ||
-        null
-      );
+    function findGenerateButton(promptEl, includeDisabled = false) {
+      const bar = findComposerContainer(promptEl);
+      const scopes = bar ? [bar, document] : [document];
+      for (const scope of scopes) {
+        const btns = deepQueryAll('button, [role="button"]', scope).filter(
+          (b) => isFlowVisible(b) && (includeDisabled || isEnabledControl(b)),
+        );
+        let best = null;
+        let bestScore = 0;
+        for (const b of btns) {
+          if (b.getAttribute("aria-haspopup")) continue;
+          const role = (b.getAttribute("role") || "").toLowerCase();
+          if (role === "tab" || role === "combobox" || role === "option" || role === "menuitem") continue;
+          const combined = `${normText(b)} ${getIconTokens(b)}`;
+          if (/\b(new project|create project|create image|create video|text to image|text to video|frames? to video|settings|tune|close|remove|delete|upload|attach|add_2|mic|portrait|landscape|16:9|9:16|x[1-4]|nano\s*banana|imagen|veo)\b/i.test(combined)) {
+            continue;
+          }
+          let score = 0;
+          if (/\b(arrow_forward|arrow_upward|east|north|send|spark)\b/i.test(combined)) score += 100;
+          if (b.type === "submit") score += 85;
+          if (/\b(generate|create|submit|send|buat|kirim)\b/i.test(combined)) score += 75;
+          if (bar && bar.contains(b)) score += 30;
+          if (score >= bestScore && score >= 40) {
+            bestScore = score;
+            best = b;
+          }
+        }
+        if (best) return best;
+      }
+      return null;
     }
 
     async function attachFiles(inputEl, dataUrls) {
@@ -657,23 +839,25 @@
       const files = dataUrls.slice(0, 3).map((u, i) => dataUrlToFile(u, `nmcgen_flow_${i + 1}.jpg`)).filter(Boolean);
       if (files.length === 0) return "none";
 
-      const inputs = Array.from(document.querySelectorAll('input[type="file"]')).filter((i) => !i.disabled);
+      const inputs = deepQueryAll('input[type="file"]').filter((i) => !i.disabled);
       if (inputs.length > 0) {
         if (inputs.length >= files.length) {
           for (let i = 0; i < files.length; i++) {
             const dt = new DataTransfer();
             dt.items.add(files[i]);
             inputs[i].files = dt.files;
+            inputs[i].dispatchEvent(new Event("input", { bubbles: true }));
             inputs[i].dispatchEvent(new Event("change", { bubbles: true }));
-            await sleep(700);
+            await sleep(800);
           }
           return "file-input-slots";
         }
         const dt = new DataTransfer();
         for (const f of files) dt.items.add(f);
         inputs[0].files = dt.files;
+        inputs[0].dispatchEvent(new Event("input", { bubbles: true }));
         inputs[0].dispatchEvent(new Event("change", { bubbles: true }));
-        await sleep(900);
+        await sleep(1000);
         return "file-input";
       }
 
@@ -682,24 +866,79 @@
         const dt = new DataTransfer();
         for (const f of files) dt.items.add(f);
         inputEl.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
-        await sleep(900);
+        await sleep(1000);
         return "paste";
       }
       return "none";
     }
 
-    function setPromptValue(el, value) {
+    async function setPromptValue(el, value) {
+      const text = String(value || "").replace(/\s*\r?\n+\s*/g, " ").trim();
       el.focus();
       if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
         const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")?.set;
-        if (setter) setter.call(el, value);
-        else el.value = value;
+        if (setter) setter.call(el, text);
+        else el.value = text;
         el.dispatchEvent(new Event("input", { bubbles: true }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
         return;
       }
-      el.textContent = value;
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
+      try {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "deleteContentBackward" }));
+        document.execCommand("delete", false);
+      } catch {
+        // ignore
+      }
+      await sleep(50);
+      try {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", text);
+        el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+        await sleep(80);
+        if ((el.textContent || "").includes(text.slice(0, 32))) return;
+      } catch {
+        // fall through
+      }
+      try {
+        if (document.execCommand("insertText", false, text) && (el.textContent || "").includes(text.slice(0, 32))) {
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+          return;
+        }
+      } catch {
+        // fall through
+      }
+      el.textContent = text;
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    }
+
+    let lastFlowMode = "";
+    let lastFlowPrimaryAnchorSig = "";
+    let lastFlowRefSig = "";
+    let lastFlowAttachObserved = false;
+    let lastFlowAspect = "";
+    let lastFlowOutputCount = 1;
+    let lastFlowUsedModel = "nano-banana-2-lite";
+
+    function singleImageFingerprint(dataUrl) {
+      const s = String(dataUrl || "");
+      if (!s) return "";
+      const mid = Math.floor(s.length / 2);
+      return `${s.length}:${s.slice(0, 64)}:${s.slice(mid, mid + 64)}:${s.slice(-64)}`;
+    }
+
+    function countPromptAttachments(promptEl) {
+      const bar = findComposerContainer(promptEl);
+      if (!bar) return 0;
+      const imgs = Array.from(bar.querySelectorAll("img")).filter((im) => {
+        const src = im.currentSrc || im.src || "";
+        return Boolean(src) && !/avatar|favicon|emoji|\.svg(\?|$)/i.test(src);
+      });
+      return imgs.length;
     }
 
     async function runFlowJob(action, payload) {
@@ -708,26 +947,33 @@
         return { ok: false, error: "Kolom prompt Google Flow tidak ditemukan. Buka proyek Flow (mode Image · Nano Banana) terlebih dahulu." };
       }
 
+      const composerBar = findComposerContainer(promptEl);
+
       if (action === "GENERATE_VIDEO_JOB") {
         const frames = Array.isArray(payload.frames) ? payload.frames : [];
         await trySelectMode("video", frames.length > 0);
         await clearPromptAttachments(promptEl);
+        lastFlowMode = "video";
+        lastFlowRefSig = "";
+        lastFlowPrimaryAnchorSig = "";
+        lastFlowAttachObserved = false;
+
         const beforeVids = new Set(
-          Array.from(document.querySelectorAll("video"))
+          deepQueryAll("video")
             .map((v) => v.currentSrc || v.src || v.querySelector("source")?.src || "")
             .filter(Boolean),
         );
         const refAttachMethod = await attachFiles(promptEl, frames);
-        setPromptValue(promptEl, String(payload.prompt || "").trim());
-        await sleep(400);
-        const btn = findGenerateButton();
-        if (btn) btn.click();
+        await setPromptValue(promptEl, String(payload.prompt || "").trim());
+        await sleep(500);
+        const btn = findGenerateButton(promptEl, false);
+        if (btn) humanClick(btn);
         else promptEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
 
         const deadline = Date.now() + Math.max(60_000, Math.min(540_000, Number(payload.timeoutMs) || 420_000));
         while (Date.now() < deadline) {
           await sleep(2000);
-          const vids = Array.from(document.querySelectorAll("video")).filter((v) => {
+          const vids = deepQueryAll("video").filter((v) => {
             const src = v.currentSrc || v.src || v.querySelector("source")?.src || "";
             return Boolean(src) && !beforeVids.has(src);
           });
@@ -754,51 +1000,99 @@
         return { ok: false, code: "TIMEOUT", error: "Google Flow tidak menghasilkan video dalam batas waktu." };
       }
 
-      // Image job on Flow (Nano Banana)
-      await trySelectMode("image", false);
-      const pickedModel = await trySelectNanoBananaAndAspect(payload.modelPreference, payload.aspectRatio);
-      const usedModel = pickedModel ? pickedModel.toLowerCase().replace(/\s+/g, "-") : "nano-banana-2-lite";
+      // Image job on Flow (Nano Banana · Portrait · x1)
+      const refImages = Array.isArray(payload.referenceImages) ? payload.referenceImages.filter(Boolean) : [];
+      const promptText = String(payload.prompt || "").trim();
+      const aspectRatio = String(payload.aspectRatio || "9:16");
+      const outputCount = Math.max(1, Math.min(4, Number(payload.outputCount) || 1));
+      const isEdit = /\b(edit the attached reference image|edit image 0)\b/i.test(promptText);
+      const fullRefSig = `${payload.projectId || ""}|${refImages.map(singleImageFingerprint).join("|")}`;
+      const primaryAnchorSig = refImages.length > 0 ? singleImageFingerprint(refImages[0]) : "";
+      const existingAttachments = countPromptAttachments(promptEl);
 
-      await clearPromptAttachments(promptEl);
+      const canReuseAnchor =
+        !isEdit &&
+        refImages.length > 0 &&
+        lastFlowMode === "image" &&
+        (existingAttachments > 0 || !lastFlowAttachObserved || document.hidden) &&
+        ((Boolean(payload.reuseAttachedRefs) && fullRefSig === lastFlowRefSig) ||
+          (primaryAnchorSig !== "" && primaryAnchorSig === lastFlowPrimaryAnchorSig));
+
+      let usedModel = lastFlowUsedModel;
+      if (lastFlowMode !== "image" || lastFlowAspect !== aspectRatio || lastFlowOutputCount !== outputCount) {
+        const pickedModel = await ensureFlowImageSettings(promptEl, payload.modelPreference, aspectRatio, outputCount);
+        usedModel = pickedModel ? pickedModel.toLowerCase().replace(/\s+/g, "-") : "nano-banana-2-lite";
+        lastFlowUsedModel = usedModel;
+        lastFlowAspect = aspectRatio;
+        lastFlowOutputCount = outputCount;
+      }
+
+      let uploadedNewRef = false;
+      if (!canReuseAnchor) {
+        if (refImages.length === 0) {
+          if (existingAttachments > 0 || lastFlowRefSig) await clearPromptAttachments(promptEl);
+          lastFlowRefSig = "";
+          lastFlowPrimaryAnchorSig = "";
+          lastFlowAttachObserved = false;
+        } else {
+          await clearPromptAttachments(promptEl);
+          const method = await attachFiles(promptEl, refImages);
+          uploadedNewRef = method !== "none";
+          await sleep(500);
+          lastFlowAttachObserved = countPromptAttachments(promptEl) > 0;
+          lastFlowRefSig = isEdit || !uploadedNewRef ? "" : fullRefSig;
+          lastFlowPrimaryAnchorSig = isEdit || !uploadedNewRef ? "" : primaryAnchorSig;
+        }
+      }
+      lastFlowMode = "image";
+
+      await setPromptValue(promptEl, promptText);
+      if (uploadedNewRef) await sleep(600);
+
       const beforeImgs = new Set(
-        Array.from(document.querySelectorAll("img"))
+        deepQueryAll("img")
           .map((i) => i.currentSrc || i.src || "")
           .filter(Boolean),
       );
-      await attachFiles(promptEl, payload.referenceImages || []);
-      setPromptValue(promptEl, String(payload.prompt || "").trim());
-      await sleep(350);
-      const btn = findGenerateButton();
-      if (btn) btn.click();
+
+      let btn = null;
+      for (let i = 0; i < 30; i++) {
+        btn = findGenerateButton(promptEl, false);
+        if (btn) break;
+        await sleep(300);
+      }
+      if (btn) humanClick(btn);
       else promptEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
 
       const deadline = Date.now() + Math.max(30_000, Math.min(220_000, Number(payload.timeoutMs) || 150_000));
       while (Date.now() < deadline) {
         await sleep(1200);
-        const imgs = Array.from(document.querySelectorAll("img")).filter((img) => {
+        const imgs = deepQueryAll("img").filter((img) => {
+          if (composerBar && composerBar.contains(img)) return false;
           const src = img.currentSrc || img.src || "";
-          const rect = img.getBoundingClientRect();
-          return (
-            src &&
-            !beforeImgs.has(src) &&
-            img.complete &&
-            img.naturalWidth >= 256 &&
-            img.naturalHeight >= 256 &&
-            !(rect.width > 0 && rect.width < 96 && rect.height > 0 && rect.height < 96) &&
-            !/\/a\/|photo\.jpg|=s(24|32|48|64|72|96)\b|avatar|favicon|emoji/i.test(src)
-          );
+          if (!src || beforeImgs.has(src)) return false;
+          if (img.loading === "lazy") {
+            try {
+              img.loading = "eager";
+            } catch {
+              // ignore
+            }
+          }
+          if (!img.complete || img.naturalWidth < 256 || img.naturalHeight < 256) return false;
+          if (/\/a\/|photo\.jpg|=s(24|32|48|64|72|96)\b|avatar|favicon|emoji|\.svg(\?|$)/i.test(src)) return false;
+          return true;
         });
         if (imgs.length > 0) {
-          await sleep(1400);
+          await sleep(1500);
           const latest = imgs[imgs.length - 1];
           const src = latest.currentSrc || latest.src || "";
           if (src.startsWith("data:image/")) {
-            return { ok: true, image: src, usedModel };
+            return { ok: true, image: src, usedModel, refReused: canReuseAnchor };
           }
           const captured = tryCanvasCapture(latest);
-          if (captured) return { ok: true, image: captured, usedModel };
+          if (captured) return { ok: true, image: captured, usedModel, refReused: canReuseAnchor };
           const fetched = await gmFetchAsDataUrl(src, "image/png");
-          return { ok: true, image: fetched.dataUrl, usedModel };
+          return { ok: true, image: fetched.dataUrl, usedModel, refReused: canReuseAnchor };
         }
       }
       return { ok: false, code: "TIMEOUT", error: "Google Flow (Nano Banana) tidak menghasilkan gambar dalam batas waktu." };

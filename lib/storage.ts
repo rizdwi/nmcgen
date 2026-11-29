@@ -299,7 +299,10 @@ export async function callGeminiExtensionImage(payload: {
   target?: "gemini" | "flow";
   modelPreference?: string;
   aspectRatio?: ImageAspect;
+  outputCount?: number;
   referenceImages?: string[];
+  reuseAttachedRefs?: boolean;
+  projectId?: string;
   timeoutMs?: number;
 }): Promise<AiCallResponse> {
   const target = payload.target === "flow" ? "flow" : "gemini";
@@ -337,8 +340,11 @@ export async function callGeminiExtensionImage(payload: {
         target,
         modelPreference: target === "flow" ? payload.modelPreference || "nano-banana-2-lite" : undefined,
         prompt: payload.prompt,
-        aspectRatio: payload.aspectRatio || "",
+        aspectRatio: payload.aspectRatio || (target === "flow" ? "9:16" : ""),
+        outputCount: target === "flow" ? Math.max(1, Math.min(4, payload.outputCount || 1)) : undefined,
         referenceImages: payload.referenceImages || [],
+        reuseAttachedRefs: Boolean(payload.reuseAttachedRefs),
+        projectId: payload.projectId || "",
         timeoutMs: payload.timeoutMs || 150000,
       },
       240_000,
@@ -442,6 +448,8 @@ export async function callAi(
     prompt?: string;
     aspectRatio?: "9:16" | "16:9" | "3:4" | "1:1";
     referenceImages?: string[];
+    reuseAttachedRefs?: boolean;
+    projectId?: string;
   } = {},
 ): Promise<AiCallResponse> {
   if (profile.kind === "GeminiWebExtension" || profile.kind === "FlowWebExtension") {
@@ -453,6 +461,8 @@ export async function callAi(
         prompt: payload.prompt || "",
         aspectRatio: payload.aspectRatio,
         referenceImages: payload.referenceImages,
+        reuseAttachedRefs: payload.reuseAttachedRefs,
+        projectId: payload.projectId,
         timeoutMs: Math.max(60_000, (profile.timeoutSecs || 180) * 1000),
       });
     }

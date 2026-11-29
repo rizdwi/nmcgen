@@ -1913,4 +1913,67 @@ assert.equal(
   true,
 );
 
+// 26. Google Flow stableAnchorMode keeps locked character anchor(s) constant across panels (upload once, swap prompts only)
+const anchorCharA = {
+  id: "a_char_aris",
+  name: "Aris",
+  category: "character" as const,
+  roleInScript: "Tokoh utama",
+  visualDesc: "Indonesian man in dark coat",
+  approved: true,
+  isAnchor: true,
+  candidates: [{ id: "c1", dataUrl: "data:image/jpeg;base64,AAAA_ARIS", createdAt: 1 }],
+  selectedCandidateId: "c1",
+};
+const locStasiun = {
+  id: "a_loc_stasiun",
+  name: "Stasiun Lama",
+  category: "location" as const,
+  roleInScript: "Stasiun hujan",
+  visualDesc: "Old rainy station",
+  approved: true,
+  candidates: [{ id: "c2", dataUrl: "data:image/jpeg;base64,BBBB_STASIUN", createdAt: 1 }],
+  selectedCandidateId: "c2",
+};
+const flowFrame1 = {
+  id: "f1",
+  index: 1,
+  title: "Tiba di peron",
+  sceneSummary: "Aris tiba",
+  scriptExcerpt: "Aris berdiri di peron stasiun.",
+  dialogue: "",
+  visualPrompt: "Aris arrives at station",
+  shotSize: "WS" as const,
+  cameraAngle: "Front" as const,
+  assetIds: ["a_char_aris", "a_loc_stasiun"],
+  sameLocationAsPrev: false,
+  approved: true,
+  candidates: [{ id: "fc1", dataUrl: "data:image/jpeg;base64,FRAME1_IMG", createdAt: 1 }],
+  selectedCandidateId: "fc1",
+};
+const flowFrame2 = {
+  ...flowFrame1,
+  id: "f2",
+  index: 2,
+  title: "Menyesap kopi",
+  visualPrompt: "Aris sips coffee in close-up",
+  shotSize: "MS" as const,
+  sameLocationAsPrev: true,
+};
+const stableRefs1 = selectFrameReferences(flowFrame1, [anchorCharA, locStasiun], null, {
+  approvedOnly: true,
+  stableAnchorMode: true,
+});
+const stableRefs2 = selectFrameReferences(flowFrame2, [anchorCharA, locStasiun], flowFrame1, {
+  approvedOnly: true,
+  stableAnchorMode: true,
+});
+assert.equal(stableRefs1.length, 1);
+assert.equal(stableRefs1[0].label, "Aris");
+assert.deepEqual(
+  stableRefs2.map((r) => r.dataUrl),
+  stableRefs1.map((r) => r.dataUrl),
+  "stableAnchorMode must keep the exact same anchor reference list across panels without previous-frame churn",
+);
+
 console.log("nmcGen pipeline tests: all passed");

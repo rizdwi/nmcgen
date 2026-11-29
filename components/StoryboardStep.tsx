@@ -280,9 +280,11 @@ export default function StoryboardStep({
     const ordered = reindexStoryboardFrames(curSb.frames, segs);
     const idx = ordered.findIndex((f) => f.id === workingFrame.id);
     const prev = idx > 0 ? ordered[idx - 1] : null;
+    const isFlowExt = imageProfile.kind === "FlowWebExtension";
     const composed = composeStoryboardFramePrompt(workingFrame, curSb, prev, {
       approvedOnly: true,
       refStyle: imageRefStyleForProvider(imageProfile.kind),
+      stableAnchorMode: isFlowExt,
     });
 
     const rawRefUrls = composed.refs.map((r) => r.dataUrl);
@@ -292,6 +294,8 @@ export default function StoryboardStep({
       prompt: composed.prompt,
       aspectRatio: curSb.aspectRatio,
       referenceImages: resizedRefs,
+      reuseAttachedRefs: isFlowExt,
+      projectId: project.id,
     });
     if (res.discovered) onSyncDiscoveredModels(imageProfile.id, res.discovered);
     if (!res.ok || !res.image) {
@@ -1083,6 +1087,7 @@ export default function StoryboardStep({
         ? composeStoryboardFramePrompt(activeFrame, sb, previousFrame, {
             approvedOnly: true,
             refStyle: imageRefStyleForProvider(imageProfile.kind),
+            stableAnchorMode: imageProfile.kind === "FlowWebExtension",
           })
         : null,
     [activeFrame, sb, previousFrame, imageProfile.kind],
