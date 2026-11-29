@@ -30,7 +30,7 @@ export function imageRefStyleForProvider(kind: ProviderProfile["kind"] | undefin
 }
 
 export function formatImageProviderLabel(profile: Pick<ProviderProfile, "kind" | "name">): string {
-  if (profile.kind === "FlowWebExtension") return "Google Flow Extension";
+  if (profile.kind === "FlowWebExtension") return "Google Flow (Nano Banana)";
   if (profile.kind === "GeminiWebExtension") return "Gemini Web Extension";
   return profile.name;
 }
@@ -53,7 +53,7 @@ export function resolveActiveImageProfileId(params: {
 }): string {
   const activeImgProf = params.profiles.find((p) => p.id === params.imageProfileId);
   if (!activeImgProf || activeImgProf.kind === "CloudflareAI" || activeImgProf.kind === "Anthropic") {
-    return DEFAULT_EXTENSION_IMAGE_ID;
+    return DEFAULT_FLOW_EXTENSION_ID;
   }
   if (isBrowserExtensionImageKind(activeImgProf.kind) || activeImgProf.kind === "OpenAICompatible") {
     return activeImgProf.id;
@@ -67,7 +67,7 @@ export function resolveActiveImageProfileId(params: {
   }
   return hasServerImageKeyForKind(activeImgProf.kind, params.serverKeys)
     ? activeImgProf.id
-    : DEFAULT_EXTENSION_IMAGE_ID;
+    : DEFAULT_FLOW_EXTENSION_ID;
 }
 
 export function isTrustedExtensionBridgeEvent(params: {
@@ -158,22 +158,22 @@ export function matchVisualStylePreset(styleText: string): string {
 
 export const defaultProfiles = (): ProviderProfile[] => [
   {
-    id: DEFAULT_EXTENSION_IMAGE_ID,
-    name: "Gemini Web Extension (Chrome)",
-    kind: "GeminiWebExtension",
-    baseUrl: "chrome-extension://gemini-image-bridge",
+    id: DEFAULT_FLOW_EXTENSION_ID,
+    name: "Google Flow Extension (Nano Banana)",
+    kind: "FlowWebExtension",
+    baseUrl: "chrome-extension://gemini-image-bridge/flow",
     textModel: "",
-    imageModel: "gemini-web",
+    imageModel: "nano-banana-2-lite",
     timeoutSecs: 180,
     autoModel: false,
   },
   {
-    id: DEFAULT_FLOW_EXTENSION_ID,
-    name: "Google Flow Extension (Chrome)",
-    kind: "FlowWebExtension",
-    baseUrl: "chrome-extension://gemini-image-bridge/flow",
+    id: DEFAULT_EXTENSION_IMAGE_ID,
+    name: "Gemini Web Extension (Cadangan)",
+    kind: "GeminiWebExtension",
+    baseUrl: "chrome-extension://gemini-image-bridge",
     textModel: "",
-    imageModel: "google-flow",
+    imageModel: "gemini-web",
     timeoutSecs: 180,
     autoModel: false,
   },

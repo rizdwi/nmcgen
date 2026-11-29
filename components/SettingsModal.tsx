@@ -4,7 +4,7 @@ import type { NmcSettings, ProviderProfile, RuntimeStatus } from "@/lib/types";
 import { detectProviderKindFromKey } from "@/lib/modelRouter";
 import {
   DEFAULT_CLOUDFLARE_ID,
-  DEFAULT_EXTENSION_IMAGE_ID,
+  DEFAULT_FLOW_EXTENSION_ID,
   hasServerImageKeyForKind,
   isBrowserExtensionImageKind,
 } from "@/lib/presets";
@@ -178,7 +178,7 @@ export default function SettingsModal({
   const cfBindingActive = Boolean(runtime?.workersAiBinding);
   const cfProfile = settings.profiles.find((p) => p.id === DEFAULT_CLOUDFLARE_ID || p.kind === "CloudflareAI");
   const extImgProfile = settings.profiles.find(
-    (p) => p.id === DEFAULT_EXTENSION_IMAGE_ID || p.kind === "GeminiWebExtension",
+    (p) => p.id === DEFAULT_FLOW_EXTENSION_ID || p.kind === "FlowWebExtension",
   );
   const usingDefaultZeroKey =
     Boolean(cfProfile) &&
@@ -195,6 +195,7 @@ export default function SettingsModal({
       ...prev,
       textProfileId: cfProfile.id,
       imageProfileId: extImgProfile.id,
+      flowDefaultMigrated: true,
     }));
     await runDiscover(extImgProfile);
   };
@@ -286,11 +287,18 @@ export default function SettingsModal({
 
             {isFlowExt ? (
               <div className="alertBox" data-tone="ok">
-                Pastikan ekstensi <code>gemini-image-bridge/extension</code> (v2.0.0) aktif di <code>chrome://extensions</code> dan tab <code>https://labs.google/fx/tools/flow</code> atau <code>https://flow.google.com</code> terbuka.
+                Mode utama <strong>Google Flow · Nano Banana</strong> (0 kredit, kuota harian besar) untuk gambar &amp; video. Pastikan ekstensi nmcGen Bridge aktif di Orion/Chrome dan tab <code>https://labs.google/fx/tools/flow</code> terbuka.{" "}
+                <a href="/extensions/nmcgen_orion_extension.zip" download style={{ textDecoration: "underline" }}>
+                  Unduh Ekstensi Orion (.zip)
+                </a>{" "}
+                ·{" "}
+                <a href="/extensions/nmcgen_browser_extension.zip" download style={{ textDecoration: "underline" }}>
+                  Chrome/Edge (.zip)
+                </a>
               </div>
             ) : isExtensionImg ? (
               <div className="alertBox" data-tone="ok">
-                Pastikan ekstensi <code>gemini-image-bridge/extension</code> aktif di <code>chrome://extensions</code> dan tab <code>https://gemini.google.com/app</code> terbuka.
+                Mode cadangan Gemini Web Extension. Pastikan ekstensi aktif di Orion/Chrome dan tab <code>https://gemini.google.com/app</code> terbuka. Jika Gemini terkena limit, pindahkan ke <strong>Google Flow Extension (Nano Banana)</strong>.
               </div>
             ) : isCloudflare && cfBindingActive ? (
               <div className="alertBox" data-tone="ok">
@@ -464,7 +472,7 @@ export default function SettingsModal({
                   disabled={detecting}
                   onClick={handleActivateDefaultZeroKey}
                 >
-                  Pakai Gemini Web Ext + Cloudflare Teks
+                  Pakai Google Flow (Nano Banana) + Cloudflare Teks
                 </button>
               ) : null}
             </div>
@@ -553,8 +561,7 @@ export default function SettingsModal({
                   ) : null}
                 </div>
                 <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
-                  Generate gambar aset &amp; panel memakai <strong>Gemini Web Extension</strong> atau{" "}
-                  <strong>Google Flow Extension</strong> dengan referensi aset ACC (tanpa API key Google), dan video di Tahap 4 juga bisa langsung dirender otomatis lewat Google Flow Extension.
+                  Default gambar aset &amp; panel kini memakai <strong>Google Flow Extension (Nano Banana · 0 kredit)</strong> dengan referensi aset ACC (tanpa API key Google), sekaligus mendukung render video otomatis di Tahap 4.
                 </p>
               </>
             )}

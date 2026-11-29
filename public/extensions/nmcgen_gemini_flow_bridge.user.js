@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nmcGen Gemini & Flow Bridge (Safari Userscript)
 // @namespace    https://nmcgen.rizdwi.workers.dev/
-// @version      2.0.0
+// @version      2.1.0
 // @description  Menghubungkan nmcGen dengan tab Gemini Web dan Google Flow di Safari (iOS/iPadOS/macOS) tanpa API key dan tanpa Xcode.
 // @author       nmcGen
 // @match        https://nmcgen.rizdwi.workers.dev/*
@@ -31,7 +31,7 @@
   "use strict";
 
   const CHANNEL = "NMCGEN_GEMINI_IMAGE_BRIDGE_V1";
-  const VERSION = "2.0.0-safari-userscript";
+  const VERSION = "2.1.0-safari-userscript";
   const KEY_HB_GEMINI = "nmcgen_hb_gemini_v1";
   const KEY_HB_FLOW = "nmcgen_hb_flow_v1";
   const KEY_JOB_REQ = "nmcgen_job_req_v1";
@@ -464,10 +464,18 @@
     beat();
     setInterval(beat, 3000);
 
+    function normText(el) {
+      return `${el?.textContent || ""} ${el?.getAttribute?.("aria-label") || ""} ${el?.getAttribute?.("title") || ""}`
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
     function findPromptInput() {
       const sels = [
         'textarea[placeholder*="prompt" i]',
         'textarea[placeholder*="describe" i]',
+        'textarea[placeholder*="generate" i]',
+        'textarea[placeholder*="create" i]',
         'textarea',
         '[role="textbox"][contenteditable="true"]',
         '[contenteditable="true"]',
@@ -479,11 +487,167 @@
       return null;
     }
 
+    async function ensureFlowProjectOpen() {
+      let promptEl = findPromptInput();
+      if (promptEl) return promptEl;
+      const newBtn = Array.from(document.querySelectorAll("button, a")).find(
+        (el) => isVisible(el) && /\b(new project|proyek baru|create project)\b/i.test(normText(el)),
+      );
+      if (newBtn) {
+        newBtn.click();
+        for (let i = 0; i < 12; i++) {
+          await sleep(500);
+          promptEl = findPromptInput();
+          if (promptEl) return promptEl;
+        }
+      }
+      return findPromptInput();
+    }
+
+    function findClickable(re) {
+      return (
+        Array.from(
+          document.querySelectorAll('button, [role="option"], [role="menuitem"], [role="menuitemradio"], [role="tab"], [role="radio"]'),
+        )
+          .filter((el) => isVisible(el) && !el.disabled && el.getAttribute("aria-disabled") !== "true")
+          .find((el) => re.test(normText(el))) || null
+      );
+    }
+
+    function isSelected(el) {
+      return Boolean(
+        el &&
+          (el.getAttribute("aria-selected") === "true" ||
+            el.getAttribute("aria-pressed") === "true" ||
+            el.getAttribute("aria-checked") === "true" ||
+            el.getAttribute("data-state") === "active" ||
+            el.getAttribute("data-state") === "on" ||
+            el.getAttribute("data-state") === "checked"),
+      );
+    }
+
+    async function trySelectMode(mode, hasFrames = false) {
+      try {
+        const targetRe =
+          mode === "image"
+            ? /\b(create image|images?|text to image|buat gambar)\b/i
+            : hasFrames
+              ? /\b(frames? to video|image to video|videos?|buat video)\b/i
+              : /\b(text to video|frames? to video|videos?|buat video)\b/i;
+        const direct = findClickable(targetRe);
+        if (direct && !isSelected(direct)) {
+          direct.click();
+          await sleep(400);
+          return;
+        }
+        const oppositeRe =
+          mode === "image"
+            ? /\b(text to video|frames? to video|ingredients to video|video)\b/i
+            : /\b(create image|text to image|images?|nano\s*banana)\b/i;
+        const trigger = Array.from(document.querySelectorAll('button[aria-haspopup], [role="combobox"], button')).find(
+          (el) => isVisible(el) && oppositeRe.test(normText(el)) && normText(el).length < 44,
+        );
+        if (trigger) {
+          trigger.click();
+          await sleep(320);
+          const opt = findClickable(targetRe);
+          if (opt) {
+            opt.click();
+            await sleep(400);
+          } else {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    async function clearPromptAttachments(promptEl) {
+      try {
+        const bar =
+          promptEl?.closest("form, [role='region'], footer, section") ||
+          promptEl?.parentElement?.parentElement;
+        if (!bar) return;
+        const removeBtns = Array.from(bar.querySelectorAll("button")).filter((b) => {
+          if (!isVisible(b) || b.disabled) return false;
+          const txt = normText(b);
+          return /^(close|remove|clear|delete|x|×)$/i.test(txt) || /\b(remove|clear|delete).*(image|frame|attachment|ref)/i.test(txt);
+        });
+        for (const btn of removeBtns.slice(0, 4)) {
+          btn.click();
+          await sleep(160);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    async function trySelectNanoBananaAndAspect(modelPreference, aspectRatio) {
+      let picked = "";
+      try {
+        const pref = String(modelPreference || "nano-banana-2-lite").toLowerCase();
+        const order = pref.includes("pro")
+          ? [/nano\s*banana\s*pro/i, /nano\s*banana\s*2\s*lite/i, /nano\s*banana\s*2/i, /nano\s*banana/i]
+          : pref.includes("2") && !pref.includes("lite")
+            ? [/nano\s*banana\s*2(?!\s*lite)/i, /nano\s*banana\s*2\s*lite/i, /nano\s*banana/i]
+            : [/nano\s*banana\s*2\s*lite/i, /nano\s*banana\s*2/i, /nano\s*banana/i];
+        const aspectRe =
+          aspectRatio === "9:16"
+            ? /\b(9:16|portrait|vertical)\b/i
+            : aspectRatio === "16:9"
+              ? /\b(16:9|landscape|widescreen)\b/i
+              : aspectRatio === "1:1"
+                ? /\b(1:1|square)\b/i
+                : aspectRatio === "3:4"
+                  ? /\b(3:4|portrait)\b/i
+                  : null;
+        const existing = findClickable(/nano\s*banana/i);
+        if (existing) picked = normText(existing);
+        const triggers = Array.from(document.querySelectorAll('button[aria-haspopup], [role="combobox"], button')).filter(
+          (el) =>
+            isVisible(el) &&
+            !el.disabled &&
+            normText(el).length < 48 &&
+            /\b(nano\s*banana|imagen|veo|model|settings|tune|aspect|16:9|9:16|1:1|landscape|portrait)\b/i.test(normText(el)),
+        );
+        for (const t of triggers.slice(0, 3)) {
+          const txt = normText(t);
+          if (order[0].test(txt) && (!aspectRe || aspectRe.test(txt))) continue;
+          t.click();
+          await sleep(300);
+          for (const re of order) {
+            const opt = findClickable(re);
+            if (opt && opt !== t) {
+              picked = normText(opt);
+              if (!isSelected(opt)) {
+                opt.click();
+                await sleep(250);
+              }
+              break;
+            }
+          }
+          if (aspectRe) {
+            const aOpt = findClickable(aspectRe);
+            if (aOpt && aOpt !== t && !isSelected(aOpt)) {
+              aOpt.click();
+              await sleep(220);
+            }
+          }
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          await sleep(180);
+        }
+      } catch {
+        // non-fatal
+      }
+      return picked;
+    }
+
     function findGenerateButton() {
       return (
         Array.from(document.querySelectorAll("button"))
           .filter((b) => isVisible(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true")
-          .find((b) => /\b(generate|create|send|arrow_forward|buat|kirim)\b/i.test(`${b.textContent || ""} ${b.getAttribute("aria-label") || ""}`)) ||
+          .find((b) => /\b(generate|create|send|arrow_forward|buat|kirim)\b/i.test(normText(b)) && !/\bnew project\b/i.test(normText(b))) ||
         null
       );
     }
@@ -539,18 +703,21 @@
     }
 
     async function runFlowJob(action, payload) {
-      const promptEl = findPromptInput();
+      const promptEl = await ensureFlowProjectOpen();
       if (!promptEl) {
-        return { ok: false, error: "Kolom prompt Google Flow tidak ditemukan. Buka proyek Flow terlebih dahulu." };
+        return { ok: false, error: "Kolom prompt Google Flow tidak ditemukan. Buka proyek Flow (mode Image · Nano Banana) terlebih dahulu." };
       }
 
       if (action === "GENERATE_VIDEO_JOB") {
+        const frames = Array.isArray(payload.frames) ? payload.frames : [];
+        await trySelectMode("video", frames.length > 0);
+        await clearPromptAttachments(promptEl);
         const beforeVids = new Set(
           Array.from(document.querySelectorAll("video"))
             .map((v) => v.currentSrc || v.src || v.querySelector("source")?.src || "")
             .filter(Boolean),
         );
-        const refAttachMethod = await attachFiles(promptEl, payload.frames || []);
+        const refAttachMethod = await attachFiles(promptEl, frames);
         setPromptValue(promptEl, String(payload.prompt || "").trim());
         await sleep(400);
         const btn = findGenerateButton();
@@ -580,14 +747,19 @@
               height: v.videoHeight || undefined,
               durationMs: Number.isFinite(v.duration) && v.duration > 0 ? Math.round(v.duration * 1000) : undefined,
               refAttachMethod,
-              usedModel: "google-flow-safari",
+              usedModel: "google-flow-veo",
             };
           }
         }
         return { ok: false, code: "TIMEOUT", error: "Google Flow tidak menghasilkan video dalam batas waktu." };
       }
 
-      // Image job on Flow
+      // Image job on Flow (Nano Banana)
+      await trySelectMode("image", false);
+      const pickedModel = await trySelectNanoBananaAndAspect(payload.modelPreference, payload.aspectRatio);
+      const usedModel = pickedModel ? pickedModel.toLowerCase().replace(/\s+/g, "-") : "nano-banana-2-lite";
+
+      await clearPromptAttachments(promptEl);
       const beforeImgs = new Set(
         Array.from(document.querySelectorAll("img"))
           .map((i) => i.currentSrc || i.src || "")
@@ -605,13 +777,15 @@
         await sleep(1200);
         const imgs = Array.from(document.querySelectorAll("img")).filter((img) => {
           const src = img.currentSrc || img.src || "";
+          const rect = img.getBoundingClientRect();
           return (
             src &&
             !beforeImgs.has(src) &&
             img.complete &&
             img.naturalWidth >= 256 &&
             img.naturalHeight >= 256 &&
-            !/\/a\/|photo\.jpg|avatar|favicon/i.test(src)
+            !(rect.width > 0 && rect.width < 96 && rect.height > 0 && rect.height < 96) &&
+            !/\/a\/|photo\.jpg|=s(24|32|48|64|72|96)\b|avatar|favicon|emoji/i.test(src)
           );
         });
         if (imgs.length > 0) {
@@ -619,15 +793,15 @@
           const latest = imgs[imgs.length - 1];
           const src = latest.currentSrc || latest.src || "";
           if (src.startsWith("data:image/")) {
-            return { ok: true, image: src, usedModel: "google-flow-safari" };
+            return { ok: true, image: src, usedModel };
           }
           const captured = tryCanvasCapture(latest);
-          if (captured) return { ok: true, image: captured, usedModel: "google-flow-safari" };
+          if (captured) return { ok: true, image: captured, usedModel };
           const fetched = await gmFetchAsDataUrl(src, "image/png");
-          return { ok: true, image: fetched.dataUrl, usedModel: "google-flow-safari" };
+          return { ok: true, image: fetched.dataUrl, usedModel };
         }
       }
-      return { ok: false, code: "TIMEOUT", error: "Google Flow tidak menghasilkan gambar dalam batas waktu." };
+      return { ok: false, code: "TIMEOUT", error: "Google Flow (Nano Banana) tidak menghasilkan gambar dalam batas waktu." };
     }
 
     setInterval(async () => {

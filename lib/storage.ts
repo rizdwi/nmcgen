@@ -2,6 +2,7 @@
 import {
   DEFAULT_CLOUDFLARE_ID,
   DEFAULT_EXTENSION_IMAGE_ID,
+  DEFAULT_FLOW_EXTENSION_ID,
   defaultProfiles,
   isTrustedExtensionBridgeEvent,
   resolveActiveImageProfileId,
@@ -87,8 +88,9 @@ export function loadSettings(): NmcSettings {
   const fallback: NmcSettings = {
     profiles: defaultProfiles(),
     textProfileId: DEFAULT_CLOUDFLARE_ID,
-    imageProfileId: DEFAULT_EXTENSION_IMAGE_ID,
+    imageProfileId: DEFAULT_FLOW_EXTENSION_ID,
     lastProjectId: "",
+    flowDefaultMigrated: true,
   };
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
@@ -98,14 +100,36 @@ export function loadSettings(): NmcSettings {
     if (missing.length > 0) {
       merged.profiles = [...missing, ...merged.profiles];
     }
+    // Upgrade legacy default Flow profile label/model to Nano Banana 2 Lite.
+    merged.profiles = merged.profiles.map((p) =>
+      p.id === DEFAULT_FLOW_EXTENSION_ID && (!p.imageModel || p.imageModel === "google-flow")
+        ? { ...p, name: "Google Flow Extension (Nano Banana)", imageModel: "nano-banana-2-lite" }
+        : p,
+    );
     if (!merged.textProfileId) merged.textProfileId = DEFAULT_CLOUDFLARE_ID;
-    // Migrate legacy Cloudflare/Anthropic or missing image profiles to Gemini Web Extension;
+    // One-time migration from Gemini Web Extension to Google Flow Extension (Nano Banana) to avoid Gemini Web rate limits.
+    let didMigrateFlowDefault = false;
+    if (!raw.flowDefaultMigrated) {
+      if (!merged.imageProfileId || merged.imageProfileId === DEFAULT_EXTENSION_IMAGE_ID) {
+        merged.imageProfileId = DEFAULT_FLOW_EXTENSION_ID;
+      }
+      merged.flowDefaultMigrated = true;
+      didMigrateFlowDefault = true;
+    }
+    // Migrate legacy Cloudflare/Anthropic or missing image profiles to Google Flow Extension;
     // API profiles that may use server env keys are reconciled after /api/runtime loads.
     merged.imageProfileId = resolveActiveImageProfileId({
       profiles: merged.profiles,
       imageProfileId: merged.imageProfileId,
       hasBrowserKey: (id) => Boolean(getApiKey(id)),
     });
+    if (didMigrateFlowDefault) {
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+      } catch {
+        // ignore quota errors
+      }
+    }
     return merged;
   } catch {
     return fallback;
@@ -273,6 +297,7 @@ export async function probeGeminiExtensionBridge(): Promise<ExtensionBridgePing>
 export async function callGeminiExtensionImage(payload: {
   prompt: string;
   target?: "gemini" | "flow";
+  modelPreference?: string;
   aspectRatio?: ImageAspect;
   referenceImages?: string[];
   timeoutMs?: number;
@@ -282,20 +307,20 @@ export async function callGeminiExtensionImage(payload: {
   if (!ping.ok) {
     return {
       ok: false,
-      error: `${ping.error} Pasang folder extension/ dari gemini-image-bridge di chrome://extensions lalu refresh halaman ini.`,
+      error: `${ping.error} Pasang ekstensi nmcGen Bridge di Orion/Chrome lalu refresh halaman ini.`,
     };
   }
   if (target === "flow") {
     if (!ping.flowTabConnected) {
       return {
         ok: false,
-        error: `${ping.flowReason || "Tab Google Flow belum terbuka."} Buka https://labs.google/fx/tools/flow atau https://flow.google.com dan login di Chrome, lalu ulangi.`,
+        error: `${ping.flowReason || "Tab Google Flow belum terbuka."} Buka https://labs.google/fx/tools/flow atau https://flow.google.com dan login, lalu ulangi.`,
       };
     }
   } else if (!ping.tabConnected) {
     return {
       ok: false,
-      error: `${ping.reason || "Tab https://gemini.google.com belum terbuka."} Buka dan login di tab Gemini Web Chrome, lalu ulangi.`,
+      error: `${ping.reason || "Tab https://gemini.google.com belum terbuka."} Buka dan login di tab Gemini Web, lalu ulangi.`,
     };
   }
 
@@ -310,6 +335,7 @@ export async function callGeminiExtensionImage(payload: {
       "GENERATE_IMAGE_JOB",
       {
         target,
+        modelPreference: target === "flow" ? payload.modelPreference || "nano-banana-2-lite" : undefined,
         prompt: payload.prompt,
         aspectRatio: payload.aspectRatio || "",
         referenceImages: payload.referenceImages || [],
@@ -333,7 +359,7 @@ export async function callGeminiExtensionImage(payload: {
     return {
       ok: true,
       image: res.image,
-      usedModel: res.usedModel || (target === "flow" ? "google-flow-extension" : "gemini-web-extension"),
+      usedModel: res.usedModel || (target === "flow" ? "nano-banana-2-lite" : "gemini-web-extension"),
     };
   } catch (err) {
     return { ok: false, error: (err as Error).message };
@@ -423,6 +449,7 @@ export async function callAi(
     if (op === "image") {
       return callGeminiExtensionImage({
         target: isFlow ? "flow" : "gemini",
+        modelPreference: isFlow ? profile.imageModel || "nano-banana-2-lite" : undefined,
         prompt: payload.prompt || "",
         aspectRatio: payload.aspectRatio,
         referenceImages: payload.referenceImages,
@@ -438,12 +465,12 @@ export async function callAi(
         return {
           ok: true,
           text: ping.flowTabConnected
-            ? "Ekstensi Google Flow Bridge aktif dan tab Google Flow siap untuk generate gambar & video (tanpa API key)."
+            ? "Ekstensi Google Flow Bridge aktif dan tab Google Flow siap (Nano Banana 0 kredit untuk gambar & Veo untuk video)."
             : `Ekstensi aktif, tetapi tab Google Flow belum siap: ${ping.flowReason || "buka https://labs.google/fx/tools/flow"}.`,
           discovered: {
             textModels: [],
-            imageModels: ["google-flow"],
-            totalCount: 1,
+            imageModels: ["nano-banana-2-lite", "nano-banana-2", "nano-banana-pro", "google-flow"],
+            totalCount: 4,
             fetchedAt: Date.now(),
           },
         };
@@ -463,14 +490,14 @@ export async function callAi(
     }
     return {
       ok: false,
-      error: `${isFlow ? "Google Flow Extension" : "Gemini Web Extension"} khusus untuk generate gambar/video. Gunakan provider teks (mis. Cloudflare Workers AI) untuk naskah & beat.`,
+      error: `${isFlow ? "Google Flow Extension (Nano Banana)" : "Gemini Web Extension"} khusus untuk generate gambar/video. Gunakan provider teks (mis. Cloudflare Workers AI) untuk naskah & beat.`,
     };
   }
 
   if (op === "image" && profile.kind === "CloudflareAI") {
     return {
       ok: false,
-      error: "Generate gambar via Cloudflare Workers AI telah dihapus. Pilih Gemini Web Extension atau Google Flow Extension di Pengaturan AI.",
+      error: "Generate gambar via Cloudflare Workers AI telah dihapus. Pilih Google Flow Extension (Nano Banana) di Pengaturan AI.",
     };
   }
 

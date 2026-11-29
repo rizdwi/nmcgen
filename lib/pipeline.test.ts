@@ -400,8 +400,14 @@ assert.deepEqual(extDiscovered.imageModels, ["gemini-web"]);
 assert.ok(defaultProfiles().some((p) => p.id === DEFAULT_EXTENSION_IMAGE_ID && p.kind === "GeminiWebExtension"));
 
 const flowExtDiscovered = classifyAndRankModels("FlowWebExtension", []);
-assert.deepEqual(flowExtDiscovered.imageModels, ["google-flow"]);
+assert.deepEqual(flowExtDiscovered.imageModels, [
+  "nano-banana-2-lite",
+  "nano-banana-2",
+  "nano-banana-pro",
+  "google-flow",
+]);
 assert.deepEqual(flowExtDiscovered.textModels, []);
+assert.equal(defaultProfiles()[0].id, DEFAULT_FLOW_EXTENSION_ID, "Google Flow (Nano Banana) must be default #1 image profile");
 assert.ok(defaultProfiles().some((p) => p.id === DEFAULT_FLOW_EXTENSION_ID && p.kind === "FlowWebExtension"));
 assert.equal(isBrowserExtensionImageKind("GeminiWebExtension"), true);
 assert.equal(isBrowserExtensionImageKind("FlowWebExtension"), true);
@@ -1801,7 +1807,7 @@ assert.ok(flux2Fallback.editPrompt.includes("Edit image 0:"));
 const profs = defaultProfiles();
 assert.equal(
   formatImageProviderLabel(profs.find((p) => p.id === DEFAULT_FLOW_EXTENSION_ID)!),
-  "Google Flow Extension",
+  "Google Flow (Nano Banana)",
 );
 assert.equal(
   formatImageProviderLabel(profs.find((p) => p.id === DEFAULT_EXTENSION_IMAGE_ID)!),
@@ -1818,8 +1824,8 @@ assert.equal(
     imageProfileId: DEFAULT_CLOUDFLARE_ID,
     hasBrowserKey: () => false,
   }),
-  DEFAULT_EXTENSION_IMAGE_ID,
-  "Legacy CloudflareAI image profile must migrate to Gemini Web Extension",
+  DEFAULT_FLOW_EXTENSION_ID,
+  "Legacy CloudflareAI image profile must migrate to Google Flow (Nano Banana)",
 );
 assert.equal(
   resolveActiveImageProfileId({
@@ -1827,8 +1833,8 @@ assert.equal(
     imageProfileId: DEFAULT_ANTHROPIC_ID,
     hasBrowserKey: () => true,
   }),
-  DEFAULT_EXTENSION_IMAGE_ID,
-  "Anthropic profile cannot be used for images and must migrate to Gemini Web Extension",
+  DEFAULT_FLOW_EXTENSION_ID,
+  "Anthropic profile cannot be used for images and must migrate to Google Flow (Nano Banana)",
 );
 assert.equal(
   resolveActiveImageProfileId({
@@ -1866,8 +1872,8 @@ assert.equal(
     hasBrowserKey: () => false,
     serverKeys: { gemini: false, geminiImage: false, openai: false },
   }),
-  DEFAULT_EXTENSION_IMAGE_ID,
-  "Keyless Gemini image profile with no server key must migrate to Gemini Web Extension",
+  DEFAULT_FLOW_EXTENSION_ID,
+  "Keyless Gemini image profile with no server key must migrate to Google Flow (Nano Banana)",
 );
 assert.equal(hasServerImageKeyForKind("Gemini", { gemini: true, geminiImage: false, openai: false }), true);
 assert.equal(hasServerImageKeyForKind("OpenAI", { gemini: false, geminiImage: false, openai: false }), false);

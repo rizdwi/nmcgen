@@ -69,6 +69,7 @@ interface StoryboardStepProps {
   ) => void;
   onGoToAnimate?: () => void;
   onAnimateSegment?: (segmentId: string) => void;
+  onAutoAnimateFlowVideo?: (segmentId?: string | null) => void;
   onOpenSettings: () => void;
 }
 
@@ -88,6 +89,7 @@ export default function StoryboardStep({
   onSyncDiscoveredModels,
   onGoToAnimate,
   onAnimateSegment,
+  onAutoAnimateFlowVideo,
   onOpenSettings,
 }: StoryboardStepProps) {
   const segments = useMemo(() => getStoryboardSegments(sb), [sb]);
@@ -117,6 +119,14 @@ export default function StoryboardStep({
   const [notice, setNotice] = useState("");
   const [continueNote, setContinueNote] = useState("");
   const [autoGenOnContinue, setAutoGenOnContinue] = useState(true);
+  const [autoFlowVideoAfterPanels, setAutoFlowVideoAfterPanels] = useState(
+    () => imageProfile.kind === "FlowWebExtension",
+  );
+  useEffect(() => {
+    if (imageProfile.kind === "FlowWebExtension") {
+      setAutoFlowVideoAfterPanels(true);
+    }
+  }, [imageProfile.kind]);
   const [quickEditText, setQuickEditText] = useState("");
   const [showScriptDrawer, setShowScriptDrawer] = useState(false);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
@@ -847,6 +857,14 @@ export default function StoryboardStep({
         }
       }
 
+      const shouldAutoFlowVideo =
+        !autoStopRef.current &&
+        !planOnly &&
+        doneCount > 0 &&
+        autoFlowVideoAfterPanels &&
+        imageProfile.kind === "FlowWebExtension" &&
+        Boolean(onAutoAnimateFlowVideo);
+
       if (autoStopRef.current) {
         setNotice(
           `${planOnly ? "Penyusunan draft" : "Auto-generate"} dijeda (${doneCount}/${totalWork} panel selesai & tersimpan).`,
@@ -856,14 +874,41 @@ export default function StoryboardStep({
           `Selesai menyusun draft ${doneCount} panel baru (Teks saja · bebas kuota gambar)! Lanjut generate gambar lewat ekstensi browser otomatis atau unggah gambar panel.`,
         );
       } else if (onlySingle) {
-        setNotice(
-          `Segmen ${targetSegments[0].index} selesai lengkap (${clampTargetPanels(targetSegments[0].targetPanels)} panel tergambar)!`,
-        );
+        if (shouldAutoFlowVideo && targetSegments[0]) {
+          const curLatest = latestSbRef.current;
+          const segsLatest = getStoryboardSegments(curLatest);
+          const approvedSegFrames = reindexStoryboardFrames(curLatest.frames, segsLatest).map((f) =>
+            f.segmentId === targetSegments[0].id && getSelectedFrameImage(f) ? { ...f, approved: true } : f,
+          );
+          commitFrames(approvedSegFrames, undefined, segsLatest);
+          setNotice(
+            `Segmen ${targetSegments[0].index} selesai (${clampTargetPanels(targetSegments[0].targetPanels)} panel Nano Banana) — langsung lanjut render video di Google Flow!`,
+          );
+          onAutoAnimateFlowVideo?.(targetSegments[0].id);
+        } else {
+          setNotice(
+            `Segmen ${targetSegments[0].index} selesai lengkap (${clampTargetPanels(targetSegments[0].targetPanels)} panel tergambar)!`,
+          );
+        }
       } else {
-        onPatchSb({ storyFinished: true });
-        setNotice(
-          `Selesai! Seluruh ${allSegs0.length} segmen (${doneCount} panel baru) berhasil disusun & digambar otomatis. Cek Preview Strip atau lanjut ke Tahap 4 Animasi!`,
-        );
+        if (shouldAutoFlowVideo) {
+          const curLatest = latestSbRef.current;
+          const segsLatest = getStoryboardSegments(curLatest);
+          const approvedAllFrames = reindexStoryboardFrames(curLatest.frames, segsLatest).map((f) =>
+            getSelectedFrameImage(f) ? { ...f, approved: true } : f,
+          );
+          commitFrames(approvedAllFrames, undefined, segsLatest);
+          onPatchSb({ storyFinished: true });
+          setNotice(
+            `Seluruh ${allSegs0.length} segmen (${doneCount} panel Nano Banana) selesai — otomatis lanjut render semua video di Google Flow!`,
+          );
+          onAutoAnimateFlowVideo?.(null);
+        } else {
+          onPatchSb({ storyFinished: true });
+          setNotice(
+            `Selesai! Seluruh ${allSegs0.length} segmen (${doneCount} panel baru) berhasil disusun & digambar otomatis. Cek Preview Strip atau lanjut ke Tahap 4 Animasi!`,
+          );
+        }
       }
     } catch (err) {
       setError(
@@ -1022,7 +1067,9 @@ export default function StoryboardStep({
     );
     commitFrames(updated, undefined, segs);
     setError("");
-    if (onAnimateSegment) {
+    if (imageProfile.kind === "FlowWebExtension" && autoFlowVideoAfterPanels && onAutoAnimateFlowVideo) {
+      onAutoAnimateFlowVideo(seg.id);
+    } else if (onAnimateSegment) {
       onAnimateSegment(seg.id);
     } else if (onGoToAnimate) {
       onGoToAnimate();
@@ -1150,8 +1197,39 @@ export default function StoryboardStep({
               title="Susun & gambar otomatis seluruh sisa panel di semua segmen"
             >
               <SparklesIcon size={13} />
-              <span>Generate Semua ({remainingStats.remainingPanels} Panel)</span>
+              <span>
+                {imageProfile.kind === "FlowWebExtension" && autoFlowVideoAfterPanels
+                  ? `Generate ${remainingStats.remainingPanels} Panel → Video Flow`
+                  : `Generate Semua (${remainingStats.remainingPanels} Panel)`}
+              </span>
             </button>
+          ) : imageProfile.kind === "FlowWebExtension" && orderedFrames.length > 0 && onAutoAnimateFlowVideo ? (
+            <button
+              type="button"
+              className="btn btnPrimary btnSm"
+              disabled={Boolean(busy)}
+              onClick={() => onAutoAnimateFlowVideo(null)}
+              title="Langsung buka Tahap 4 dan render otomatis semua video segmen di tab Google Flow"
+            >
+              <FilmIcon size={13} />
+              <span>Auto Video Flow</span>
+            </button>
+          ) : null}
+
+          {imageProfile.kind === "FlowWebExtension" && onAutoAnimateFlowVideo ? (
+            <label
+              className="btn btnGhost btnSm"
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}
+              title="Setelah panel Nano Banana selesai digambar di Google Flow, otomatis pindah ke Tahap 4 dan langsung render video"
+            >
+              <input
+                type="checkbox"
+                checked={autoFlowVideoAfterPanels}
+                onChange={(e) => setAutoFlowVideoAfterPanels(e.target.checked)}
+                style={{ margin: 0 }}
+              />
+              <span>Auto Video Flow</span>
+            </label>
           ) : null}
 
           {orderedFrames.length > 0 ? (

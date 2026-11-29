@@ -379,6 +379,7 @@ export interface NmcSettings {
   textProfileId: string;
   imageProfileId: string;
   lastProjectId: string;
+  flowDefaultMigrated?: boolean;
 }
 
 export interface RuntimeStatus {

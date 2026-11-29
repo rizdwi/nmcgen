@@ -45,6 +45,7 @@ export default function NmcStudio() {
   const [stepNotice, setStepNotice] = useState("");
   const [globalBusy, setGlobalBusy] = useState("");
   const [autoAnimateSegmentId, setAutoAnimateSegmentId] = useState<string | null>(null);
+  const [autoStartFlowVideo, setAutoStartFlowVideo] = useState(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestProjectRef = useRef<NmcProject | null>(null);
   const userTouchedImageProfileRef = useRef(false);
@@ -618,7 +619,7 @@ export default function NmcStudio() {
             <SlidersIcon size={14} />
             <span>
               {imageProfile.kind === "FlowWebExtension"
-                ? "Google Flow Ext"
+                ? "Flow · Nano Banana"
                 : imageProfile.kind === "GeminiWebExtension"
                   ? "Gemini Web Ext"
                   : imageProfile.kind === "CloudflareAI"
@@ -694,10 +695,17 @@ export default function NmcStudio() {
             onSyncDiscoveredModels={handleSyncDiscoveredModels}
             onGoToAnimate={() => {
               setAutoAnimateSegmentId(null);
+              setAutoStartFlowVideo(false);
               patchStoryboard({ step: "animate" });
             }}
             onAnimateSegment={(segmentId) => {
               setAutoAnimateSegmentId(segmentId);
+              setAutoStartFlowVideo(false);
+              patchStoryboard({ step: "animate" });
+            }}
+            onAutoAnimateFlowVideo={(segmentId) => {
+              setAutoAnimateSegmentId(segmentId ?? null);
+              setAutoStartFlowVideo(true);
               patchStoryboard({ step: "animate" });
             }}
             onOpenSettings={() => setSettingsOpen(true)}
@@ -710,10 +718,15 @@ export default function NmcStudio() {
             sb={sb}
             runtime={runtime}
             autoAnimateSegmentId={autoAnimateSegmentId}
-            onConsumeAutoAnimate={() => setAutoAnimateSegmentId(null)}
+            autoStartFlowVideo={autoStartFlowVideo}
+            onConsumeAutoAnimate={() => {
+              setAutoAnimateSegmentId(null);
+              setAutoStartFlowVideo(false);
+            }}
             onPatchSb={patchStoryboard}
             onBackToStoryboard={() => {
               setAutoAnimateSegmentId(null);
+              setAutoStartFlowVideo(false);
               patchStoryboard({ step: "storyboard" });
             }}
           />

@@ -92,6 +92,7 @@ interface AnimateStepProps {
   sb: StoryboardData;
   runtime: RuntimeStatus | null;
   autoAnimateSegmentId?: string | null;
+  autoStartFlowVideo?: boolean;
   onConsumeAutoAnimate?: () => void;
   onPatchSb: (patch: Partial<StoryboardData>) => void;
   onBackToStoryboard: () => void;
@@ -173,6 +174,7 @@ export default function AnimateStep({
   sb,
   runtime,
   autoAnimateSegmentId,
+  autoStartFlowVideo,
   onConsumeAutoAnimate,
   onPatchSb,
   onBackToStoryboard,
@@ -183,6 +185,8 @@ export default function AnimateStep({
   const [mode, setMode] = useState<OmniAnimationMode>("segment");
   const [durationSec, setDurationSec] = useState<number>(8);
   const [resolution, setResolution] = useState<OmniResolution>("720p");
+  const [clipsHydrated, setClipsHydrated] = useState(false);
+  const pendingAutoFlowRunRef = useRef<{ segmentId: string | null } | null>(null);
 
   const [promptOverrides, setPromptOverrides] = useState<Record<string, string>>({});
   const [clipStates, setClipStates] = useState<Record<string, RuntimeClipState>>(() => {
@@ -454,6 +458,7 @@ export default function AnimateStep({
   // Automatically restore all previously attached Flow MP4s & Omni renders from IndexedDB
   useEffect(() => {
     let active = true;
+    setClipsHydrated(false);
     void clipVideoDb
       .listByProject(project.id)
       .then((items) => {
@@ -478,7 +483,10 @@ export default function AnimateStep({
           return next;
         });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setClipsHydrated(true);
+      });
     return () => {
       active = false;
     };
@@ -980,13 +988,49 @@ export default function AnimateStep({
     await attachVideoBlobToPlan(plan, file, file.name, "flow-upload");
   };
 
-  // Capture 1-tap "Animasikan Segmen X" handoff coming from Step 3 Storyboard
+  // Capture 1-tap "Animasikan Segmen X" or "Nano Banana → Auto Video Flow" handoff coming from Step 3 Storyboard
   useEffect(() => {
-    if (!autoAnimateSegmentId) return;
+    if (!autoAnimateSegmentId && !autoStartFlowVideo) return;
     setMode("segment");
-    setPendingSegmentId(autoAnimateSegmentId);
+    if (autoStartFlowVideo) {
+      setEngineTab("handoff");
+      pendingAutoFlowRunRef.current = { segmentId: autoAnimateSegmentId ?? null };
+      if (autoAnimateSegmentId) setPendingSegmentId(autoAnimateSegmentId);
+    } else if (autoAnimateSegmentId) {
+      setPendingSegmentId(autoAnimateSegmentId);
+    }
     onConsumeAutoAnimate?.();
-  }, [autoAnimateSegmentId, onConsumeAutoAnimate]);
+  }, [autoAnimateSegmentId, autoStartFlowVideo, onConsumeAutoAnimate]);
+
+  // Execute queued automatic Google Flow Video render right after Step 3 Nano Banana completes
+  useEffect(() => {
+    const req = pendingAutoFlowRunRef.current;
+    if (!req) return;
+    if (!clipsHydrated || engineTab !== "handoff" || mode !== "segment" || plans.length === 0) return;
+    if (flowBridgeQueueRunning) return;
+
+    pendingAutoFlowRunRef.current = null;
+    void (async () => {
+      if (req.segmentId) {
+        const targetPlan = plansRef.current.find((p) => p.segmentId === req.segmentId);
+        if (!targetPlan) return;
+        const ping = await handleCheckFlowBridge({ silent: false });
+        if (!ping?.ok || !ping.flowTabConnected) return;
+        setFlowBridgeQueueRunning(true);
+        setGlobalNotice(
+          `Panel Nano Banana selesai — langsung merender video ${targetPlan.label} otomatis di tab Google Flow...`,
+        );
+        try {
+          await runFlowExtensionClipJob(targetPlan);
+        } finally {
+          setFlowBridgeQueueRunning(false);
+        }
+        return;
+      }
+      await handleAnimateAllViaFlowBridge();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clipsHydrated, engineTab, mode, plans, flowBridgeQueueRunning]);
 
   // Focus target segment across active tab (Local Motion Engine, Google Flow, or Omni API)
   useEffect(() => {

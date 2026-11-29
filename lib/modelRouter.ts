@@ -214,8 +214,8 @@ export function classifyAndRankModels(
   if (kind === "FlowWebExtension") {
     return {
       textModels: [],
-      imageModels: ["google-flow"],
-      totalCount: 1,
+      imageModels: ["nano-banana-2-lite", "nano-banana-2", "nano-banana-pro", "google-flow"],
+      totalCount: 4,
       fetchedAt: Date.now(),
     };
   }
