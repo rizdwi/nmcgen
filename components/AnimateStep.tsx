@@ -2340,7 +2340,7 @@ export default function AnimateStep({
                 <p className="fieldHint" style={{ margin: 0 }}>
                   Otomatis beralih ke mode <strong>Video (Veo · Frames to Video · x1)</strong>, fokus ke tab{" "}
                   <code>https://labs.google/fx/tools/flow</code> 1x tanpa bolak-balik tab lewat ekstensi{" "}
-                  <strong>v2.5.0</strong>, lalu menarik MP4 hasilnya langsung ke nmcGen.
+                  <strong>v2.6.0</strong>, lalu menarik MP4 hasilnya langsung ke nmcGen.
                 </p>
               </section>
 

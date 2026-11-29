@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nmcGen Gemini & Flow Bridge (Safari Userscript)
 // @namespace    https://nmcgen.rizdwi.workers.dev/
-// @version      2.5.0
+// @version      2.6.0
 // @description  Menghubungkan nmcGen dengan tab Gemini Web dan Google Flow di Safari (iOS/iPadOS/macOS) tanpa API key dan tanpa Xcode.
 // @author       nmcGen
 // @match        https://nmcgen.rizdwi.workers.dev/*
@@ -32,7 +32,7 @@
   "use strict";
 
   const CHANNEL = "NMCGEN_GEMINI_IMAGE_BRIDGE_V1";
-  const VERSION = "2.5.0-safari-userscript";
+  const VERSION = "2.6.0-safari-userscript";
   const KEY_HB_GEMINI = "nmcgen_hb_gemini_v1";
   const KEY_HB_FLOW = "nmcgen_hb_flow_v1";
   const KEY_JOB_REQ = "nmcgen_job_req_v1";

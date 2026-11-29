@@ -398,7 +398,7 @@ export async function callFlowExtensionVideo(payload: {
   if (!ping.ok) {
     return {
       ok: false,
-      error: `${ping.error} Pasang ekstensi nmcGen Bridge (v2.5.0) di Orion/Chrome lalu refresh halaman ini.`,
+      error: `${ping.error} Pasang ekstensi nmcGen Bridge (v2.6.0) di Orion/Chrome lalu refresh halaman ini.`,
     };
   }
   if (!ping.flowTabConnected) {
