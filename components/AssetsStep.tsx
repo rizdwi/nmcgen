@@ -7,16 +7,8 @@ import type {
   StoryboardData,
 } from "@/lib/types";
 import { uid } from "@/lib/presets";
-import { callAi, downloadBlob, fileToDataUrl } from "@/lib/storage";
+import { callAi, fileToDataUrl } from "@/lib/storage";
 import { compressImageForStorage } from "@/lib/imageUtils";
-import { ANIMATION_APP_LINKS } from "@/lib/omniAnimation";
-import {
-  buildFlowAssetImagePackZip,
-  buildFlowImageFolderSlug,
-  FLOW_IMAGE_MODELS,
-  matchDownloadedImageToSlot,
-  type FlowConnectorImageModel,
-} from "@/lib/flowImageConnector";
 import {
   ASSET_CATEGORY_LABEL,
   assetAspectFor,
@@ -33,10 +25,7 @@ import CharacterAnchorModal, { type CharacterAnchorSaveDraft } from "./Character
 import {
   ArrowRightIcon,
   CheckIcon,
-  CopyIcon,
-  DownloadIcon,
   EditIcon,
-  ExternalLinkIcon,
   PlusIcon,
   RefreshIcon,
   SparklesIcon,
@@ -44,40 +33,7 @@ import {
   UploadIcon,
 } from "./Icons";
 
-interface FsFileHandleLike {
-  kind: "file";
-  name: string;
-  getFile: () => Promise<File>;
-}
-
-interface FsDirHandleLike {
-  kind?: "directory";
-  name: string;
-  values: () => AsyncIterable<FsFileHandleLike | FsDirHandleLike | { kind: string; name: string }>;
-}
-
-type WindowWithDirPicker = Window & {
-  showDirectoryPicker?: (opts?: {
-    id?: string;
-    mode?: "read" | "readwrite";
-    startIn?: string;
-  }) => Promise<FsDirHandleLike>;
-};
-
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
-const FLOW_IMAGE_MODEL_STORAGE_KEY = "nmcgen.flowImageModel";
-const FLOW_CLI_INSTALL_CMD = "npm install -g flow-connector-cli";
-
-function loadPreferredFlowImageModel(): FlowConnectorImageModel {
-  if (typeof window === "undefined") return "nano-banana-2-lite";
-  try {
-    const saved = window.localStorage.getItem(FLOW_IMAGE_MODEL_STORAGE_KEY);
-    if (saved === "nano-banana-2-lite" || saved === "nano-banana-2" || saved === "nano-banana-pro") return saved;
-  } catch {
-    // ignore storage errors
-  }
-  return "nano-banana-2-lite";
-}
 
 interface AssetsStepProps {
   projectName: string;
@@ -111,13 +67,8 @@ export default function AssetsStep({
   const [batchMsg, setBatchMsg] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [copyFeedback, setCopyFeedback] = useState("");
   const [showScriptDrawer, setShowScriptDrawer] = useState(false);
   const [editDrafts, setEditDrafts] = useState<Record<string, string>>({});
-  const [flowImageModel, setFlowImageModel] = useState<FlowConnectorImageModel>(() => loadPreferredFlowImageModel());
-  const [includeExistingFlow, setIncludeExistingFlow] = useState(false);
-  const [watchFolderName, setWatchFolderName] = useState("");
-  const [folderWatchSupported, setFolderWatchSupported] = useState(false);
   const [anchorModalOpen, setAnchorModalOpen] = useState(false);
   const [editingAnchorAsset, setEditingAnchorAsset] = useState<StoryAsset | null>(null);
 
@@ -125,43 +76,23 @@ export default function AssetsStep({
   const errorBoxRef = useRef<HTMLDivElement | null>(null);
   const uploadInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const batchImageInputRef = useRef<HTMLInputElement>(null);
-  const watchDirHandleRef = useRef<FsDirHandleLike | null>(null);
-  const seenFilesRef = useRef<Set<string>>(new Set());
-  const pendingFileSizesRef = useRef<Map<string, number>>(new Map());
-  const watchStartedAtRef = useRef<number>(0);
   const latestAssetsRef = useRef<StoryAsset[]>(sb.assets);
   latestAssetsRef.current = sb.assets;
 
   const isBusy = Boolean(busyId || batchMsg || externalBusy);
   const counts = countApprovedAssets(sb);
-  const missingImagesCount = Math.max(0, counts.total - counts.withImages);
-  const effectiveOnlyMissing = !includeExistingFlow && missingImagesCount > 0;
   const allApproved = counts.total > 0 && counts.approved === counts.total;
   const canProceed = counts.approved > 0;
-  const flowFolderSlug = useMemo(() => buildFlowImageFolderSlug(projectName, "assets"), [projectName]);
   const anchorCharacters = useMemo(
     () => sb.assets.filter((a) => a.category === "character" && a.isAnchor),
     [sb.assets],
   );
 
   useEffect(() => {
-    setFolderWatchSupported(typeof window !== "undefined" && "showDirectoryPicker" in window);
-  }, []);
-
-  useEffect(() => {
     if (error && errorBoxRef.current) {
       errorBoxRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [error]);
-
-  const selectFlowImageModel = (nextModel: FlowConnectorImageModel) => {
-    setFlowImageModel(nextModel);
-    try {
-      window.localStorage.setItem(FLOW_IMAGE_MODEL_STORAGE_KEY, nextModel);
-    } catch {
-      // ignore storage errors
-    }
-  };
 
   const commitAssets = (nextAssets: StoryAsset[]) => {
     latestAssetsRef.current = nextAssets;
@@ -387,203 +318,22 @@ export default function AssetsStep({
     if (files.length === 0) return;
 
     const curAssets = latestAssetsRef.current;
-    const attachedIds = new Set(curAssets.filter((a) => Boolean(getSelectedAssetImage(a))).map((a) => a.id));
-    const batchUsedIds = new Set<string>();
+    const missing = curAssets.filter((a) => !getSelectedAssetImage(a));
+    const pool = missing.length >= files.length ? missing : curAssets;
     let assigned = 0;
 
     try {
-      for (const file of files) {
-        const target =
-          matchDownloadedImageToSlot(file.name, curAssets, attachedIds, { allowOverwriteIndexed: true }) ??
-          curAssets.find((a) => !batchUsedIds.has(a.id)) ??
-          null;
-        if (!target || batchUsedIds.has(target.id)) continue;
-        batchUsedIds.add(target.id);
-        attachedIds.add(target.id);
-        await attachImageFileToAsset(target, file, flowImageModel);
+      for (let i = 0; i < Math.min(files.length, pool.length); i++) {
+        await attachImageFileToAsset(pool[i], files[i], "upload-batch");
         assigned += 1;
       }
       if (assigned > 0) {
-        setNotice(`${assigned} gambar aset berhasil dipasang otomatis sesuai nomor urut!`);
+        setNotice(`${assigned} gambar aset berhasil diunggah berurutan.`);
       }
     } catch (err) {
       setError((err as Error).message);
     }
   };
-
-  const handleCopyText = async (text: string, key: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopyFeedback(key);
-      setTimeout(() => setCopyFeedback(""), 2200);
-    } catch {
-      setError("Gagal menyalin ke clipboard.");
-    }
-  };
-
-  const handleDownloadFlowAssetsZip = () => {
-    if (sb.assets.length === 0) return;
-    const pack = buildFlowAssetImagePackZip(projectName, sb, {
-      model: flowImageModel,
-      onlyMissing: effectiveOnlyMissing,
-    });
-    if (pack.jobCount === 0) {
-      setNotice("Semua aset sudah memiliki gambar. Centang opsi sertakan aset lama jika ingin render ulang.");
-      return;
-    }
-    const copy = new Uint8Array(pack.zipBytes.byteLength);
-    copy.set(pack.zipBytes);
-    const safeSlug = projectName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen";
-    downloadBlob(new Blob([copy], { type: "application/zip" }), `${safeSlug}-flow-assets-${flowImageModel}.zip`);
-    setError("");
-    setNotice(
-      `Paket Flow Connector (${pack.jobCount} aset · ${flowImageModel} · 0 kredit Flow) diunduh! Ekstrak lalu jalankan run_flow_images saat tab flow.google.com terbuka.`,
-    );
-  };
-
-  const handleCopyFlowAgentPrompt = async () => {
-    const pack = buildFlowAssetImagePackZip(projectName, sb, {
-      model: flowImageModel,
-      onlyMissing: effectiveOnlyMissing,
-    });
-    await handleCopyText(pack.agentPrompt, "flow-assets-agent");
-  };
-
-  // Collect image files at root + 1-level subfolders (catches Downloads/nmcgen-<slug>-assets/1 - *.png)
-  const collectImageEntries = async (
-    rootDir: FsDirHandleLike,
-  ): Promise<Array<{ file: File; folderLabel: string; sigKey: string }>> => {
-    const out: Array<{ file: File; folderLabel: string; sigKey: string }> = [];
-    const scanOneDir = async (dir: FsDirHandleLike, prefix: string) => {
-      for await (const entry of dir.values()) {
-        if (entry.kind === "file") {
-          const name = entry.name || "";
-          if (!IMAGE_EXT_RE.test(name) || name.startsWith(".") || name.endsWith(".crdownload")) continue;
-          const file = await (entry as FsFileHandleLike).getFile().catch(() => null);
-          if (!file || file.size === 0) continue;
-          const folderLabel = prefix ? `${rootDir.name}/${prefix}` : rootDir.name;
-          out.push({ file, folderLabel, sigKey: `${prefix}/${file.name}` });
-        } else if (entry.kind === "directory" && !prefix) {
-          const subName = entry.name || "";
-          if (!subName || subName.startsWith(".")) continue;
-          try {
-            await scanOneDir(entry as FsDirHandleLike, subName);
-          } catch {
-            // Skip unreadable subfolder
-          }
-        }
-      }
-    };
-    await scanOneDir(rootDir, "");
-    return out;
-  };
-
-  const scanWatchedFolder = async () => {
-    const dir = watchDirHandleRef.current;
-    if (!dir) return;
-    try {
-      const entries = await collectImageEntries(dir);
-      const freshItems: Array<{ file: File; folderLabel: string }> = [];
-
-      for (const { file, folderLabel, sigKey } of entries) {
-        const sig = `${sigKey}:${file.lastModified}:${file.size}`;
-        if (seenFilesRef.current.has(sig)) continue;
-        if (file.lastModified < watchStartedAtRef.current - 5000) {
-          seenFilesRef.current.add(sig);
-          continue;
-        }
-        const prevSize = pendingFileSizesRef.current.get(sigKey);
-        if (prevSize !== file.size && Date.now() - file.lastModified < 1500) {
-          pendingFileSizesRef.current.set(sigKey, file.size);
-          continue;
-        }
-        pendingFileSizesRef.current.delete(sigKey);
-        seenFilesRef.current.add(sig);
-        freshItems.push({ file, folderLabel });
-      }
-
-      if (freshItems.length === 0) return;
-      freshItems.sort((a, b) => a.file.lastModified - b.file.lastModified);
-
-      const curAssets = latestAssetsRef.current;
-      const attachedIds = new Set(curAssets.filter((a) => Boolean(getSelectedAssetImage(a))).map((a) => a.id));
-      const scanMatchedIds = new Set<string>();
-
-      for (const { file, folderLabel } of freshItems) {
-        const target = matchDownloadedImageToSlot(file.name, curAssets, attachedIds, {
-          allowOverwriteIndexed: true,
-        });
-        if (!target || scanMatchedIds.has(target.id)) continue;
-        scanMatchedIds.add(target.id);
-        attachedIds.add(target.id);
-        await attachImageFileToAsset(
-          target,
-          file,
-          flowImageModel,
-          `Otomatis terpasang dari "${folderLabel}": "${file.name}" → ${target.name}!`,
-        );
-      }
-    } catch {
-      // Permission revoked or folder unavailable
-    }
-  };
-
-  const handleEnableFolderWatch = async () => {
-    const picker = (window as WindowWithDirPicker).showDirectoryPicker;
-    if (!picker) {
-      setError("Browser ini belum mendukung pantau folder otomatis (tersedia di Chrome/Edge Desktop).");
-      return;
-    }
-    try {
-      const dir = await picker({
-        id: "nmcgen-flow-assets",
-        mode: "read",
-        startIn: "downloads",
-      });
-      const existing = await collectImageEntries(dir);
-      const snapshot = new Set<string>();
-      for (const item of existing) {
-        snapshot.add(`${item.sigKey}:${item.file.lastModified}:${item.file.size}`);
-      }
-      seenFilesRef.current = snapshot;
-      pendingFileSizesRef.current.clear();
-      watchStartedAtRef.current = Date.now();
-      watchDirHandleRef.current = dir;
-      setWatchFolderName(dir.name || "Downloads");
-      setError("");
-      setNotice(
-        `Pantau otomatis "${dir.name || "Downloads"}" (+ subfolder "${flowFolderSlug}") aktif! Gambar baru dari Flow Connector langsung masuk ke kartu aset sesuai nomornya.`,
-      );
-    } catch (err) {
-      if ((err as Error).name !== "AbortError") {
-        setError(`Gagal mengaktifkan pantau folder: ${(err as Error).message}`);
-      }
-    }
-  };
-
-  const handleStopFolderWatch = () => {
-    watchDirHandleRef.current = null;
-    setWatchFolderName("");
-    setNotice("Pantau folder Downloads aset dimatikan.");
-  };
-
-  useEffect(() => {
-    if (!watchFolderName) return;
-    const timer = window.setInterval(() => {
-      void scanWatchedFolder();
-    }, 2500);
-    const onReturn = () => {
-      if (document.visibilityState !== "hidden") void scanWatchedFolder();
-    };
-    window.addEventListener("focus", onReturn);
-    document.addEventListener("visibilitychange", onReturn);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", onReturn);
-      document.removeEventListener("visibilitychange", onReturn);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [watchFolderName, flowImageModel]);
 
   const handleAddManualAsset = () => {
     const created: StoryAsset = {
@@ -661,10 +411,9 @@ export default function AssetsStep({
           <span className="stepKicker mono">TAHAP 2 DARI 4 · GERBANG ACC</span>
           <h2 className="stepTitle">Aset &amp; Karakter Sesuai Naskah</h2>
           <p className="stepSubtitle">
-            Semua karakter, lokasi, dan properti di bawah diekstrak langsung dari keseluruhan naskah{" "}
-            <strong>{projectName}</strong>. Generate gambarnya lewat{" "}
-            <strong>Gemini Web Extension (tanpa API key Google)</strong> atau{" "}
-            <strong>Flow Connector (Nano Banana 2 Lite · 0 Kredit)</strong>, lalu beri <strong>ACC</strong>.
+            Semua karakter, lokasi, dan properti di bawah disesuaikan langsung dengan naskah{" "}
+            <strong>{projectName}</strong>. Kunci <strong>Karakter Anchor</strong> agar wajah, kostum, sifat, dan
+            suaranya tetap konsisten, lalu generate gambar lewat ekstensi otomatis atau unggah manual.
           </p>
         </div>
 
@@ -716,10 +465,20 @@ export default function AssetsStep({
           </button>
           <button
             type="button"
+            className="btn btnSm"
+            disabled={isBusy || sb.assets.length === 0}
+            onClick={() => batchImageInputRef.current?.click()}
+            title="Unggah beberapa gambar sekaligus berurutan"
+          >
+            <UploadIcon size={14} />
+            <span>Unggah Banyak</span>
+          </button>
+          <button
+            type="button"
             className={`btn btnSm ${anchorCharacters.length === 0 ? "btnOk" : ""}`}
             disabled={isBusy}
             onClick={handleOpenCreateAnchor}
-            title="Buat dan kunci karakter anchor 3D beserta foto referensi (0 kredit)"
+            title="Buat dan kunci karakter anchor 3D beserta sifat, suara, dan foto referensi"
           >
             <PlusIcon size={14} />
             <span>Buat Karakter Anchor</span>
@@ -763,7 +522,7 @@ export default function AssetsStep({
               <strong>{anchorCharacters.map((a) => a.name).join(", ")}</strong>
             </div>
             <p className="fieldHint" style={{ margin: "3px 0 0" }}>
-              Diprioritaskan pada slot referensi utama Storyboard 2D dan dikunci sebagai pemeran utama 3D dengan profil fisik, pakaian, serta suara persis.
+              Identitas fisik, kostum, sifat, gestur, dan profil suaranya terkunci di Storyboard 2D maupun Animasi 3D.
             </p>
           </div>
           <div className="actionGroup">
@@ -782,181 +541,6 @@ export default function AssetsStep({
             </button>
           </div>
         </div>
-      ) : null}
-
-      {/* Collapsible Zero-API-Quota Flow Connector Image Runner (Nano Banana 2 Lite · 0 Flow Credits) */}
-      {sb.assets.length > 0 ? (
-        <details className="subtleDetails animateCompactDetails">
-          <summary className="animateDetailsSummary">
-            <span>Bebas Kuota API: Gambar Aset via Flow Connector (Nano Banana 2 Lite · 0 Kredit)</span>
-            <span className="statusBadge mono" data-tone={watchFolderName ? "ok" : undefined}>
-              {watchFolderName ? `Pantau Aktif: ${watchFolderName}` : "0 Kredit · 400/Hari"}
-            </span>
-          </summary>
-
-          <div className="subtleDetailsBody animateAdvancedBody">
-            <div className="flowConnectorCard">
-              <div className="panelHead">
-                <div>
-                  <strong>Generate Aset di Google Flow (Tanpa Kuota API Cloudflare / AI Studio)</strong>
-                  <p className="fieldHint" style={{ margin: "2px 0 0" }}>
-                    Memakai <strong>Nano Banana 2 Lite</strong> di Google Flow (<strong>0 kredit Flow</strong>, kuota
-                    gratis hingga 400 gambar/hari). Hasil otomatis masuk sesuai nomor kartu aset (#01–#
-                    {String(sb.assets.length).padStart(2, "0")}).
-                  </p>
-                </div>
-                <a
-                  href={ANIMATION_APP_LINKS.googleFlow}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btnSm"
-                >
-                  <ExternalLinkIcon size={13} />
-                  <span>Buka Google Flow</span>
-                </a>
-              </div>
-
-              <label className="inlineControl" style={{ width: "100%", justifyContent: "space-between" }}>
-                <span className="fieldLabel">Model Gambar Google Flow:</span>
-                <select
-                  className="select inputSm"
-                  value={flowImageModel}
-                  onChange={(e) => selectFlowImageModel(e.target.value as FlowConnectorImageModel)}
-                  aria-label="Model gambar Google Flow Connector"
-                >
-                  {FLOW_IMAGE_MODELS.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {counts.withImages > 0 && missingImagesCount > 0 ? (
-                <label className="inlineControl" style={{ cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={includeExistingFlow}
-                    onChange={(e) => setIncludeExistingFlow(e.target.checked)}
-                  />
-                  <span className="fieldHint">
-                    Sertakan aset yang sudah bergambar (total semua {counts.total} aset sebagai versi baru)
-                  </span>
-                </label>
-              ) : null}
-
-              <ol className="flowConnectorSteps">
-                <li>
-                  <strong>Pasang sekali (Chrome/Edge Desktop):</strong>{" "}
-                  <a
-                    href={ANIMATION_APP_LINKS.flowConnectorExtension}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flowInlineLink"
-                  >
-                    Ekstensi Flow Connector
-                  </a>{" "}
-                  + CLI lokal:
-                  <div className="flowCodeChip">
-                    <code className="mono">{FLOW_CLI_INSTALL_CMD}</code>
-                    <button
-                      type="button"
-                      className="btn btnGhost btnSm"
-                      onClick={() => void handleCopyText(FLOW_CLI_INSTALL_CMD, "flow-cli-assets")}
-                    >
-                      {copyFeedback === "flow-cli-assets" ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                      <span>{copyFeedback === "flow-cli-assets" ? "Tersalin" : "Salin"}</span>
-                    </button>
-                  </div>
-                </li>
-                <li>
-                  <strong>Jalankan otomatis:</strong> Unduh paket ZIP, ekstrak, lalu jalankan{" "}
-                  <code className="mono">run_flow_images.bat</code> (Windows),{" "}
-                  <code className="mono">run_flow_images.command</code> (Mac), atau{" "}
-                  <code className="mono">node run_flow_images.mjs</code> saat tab <strong>flow.google.com</strong>{" "}
-                  terbuka.
-                </li>
-                <li>
-                  <strong>Pasang otomatis:</strong> Aktifkan <strong>Pantau Downloads</strong> di bawah (hasil tersimpan
-                  di <code className="mono">Downloads/{flowFolderSlug}/</code>) atau klik{" "}
-                  <strong>Unggah Banyak Gambar</strong> sekaligus.
-                </li>
-              </ol>
-
-              <div className="actionGroup">
-                <button
-                  type="button"
-                  className="btn btnPrimary btnSm"
-                  disabled={isBusy}
-                  onClick={handleDownloadFlowAssetsZip}
-                >
-                  <DownloadIcon size={13} />
-                  <span>
-                    Unduh Paket Gambar Aset (
-                    {effectiveOnlyMissing ? `${missingImagesCount} kosong` : `Semua ${counts.total}`} · .zip)
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btnSm"
-                  disabled={isBusy}
-                  onClick={() => batchImageInputRef.current?.click()}
-                  title="Pilih banyak gambar sekaligus untuk otomatis dipasang sesuai nomor urut"
-                >
-                  <UploadIcon size={13} />
-                  <span>Unggah Banyak Gambar</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btnGhost btnSm"
-                  onClick={() => void handleCopyFlowAgentPrompt()}
-                >
-                  {copyFeedback === "flow-assets-agent" ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                  <span>{copyFeedback === "flow-assets-agent" ? "Tersalin" : "Salin Prompt Agent"}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flowWatchBox" data-active={Boolean(watchFolderName)}>
-              <div style={{ flex: "1 1 220px" }}>
-                <strong>
-                  {watchFolderName
-                    ? `Pantau Otomatis Aktif: "${watchFolderName}" (+ ${flowFolderSlug})`
-                    : "Pantau Folder Downloads Otomatis (Chrome/Edge Desktop)"}
-                </strong>
-                <p className="fieldHint" style={{ margin: "3px 0 0" }}>
-                  {watchFolderName
-                    ? `Memantau "${watchFolderName}/" dan "${watchFolderName}/${flowFolderSlug}/" tiap 2,5 detik. Gambar bernomor 1–${sb.assets.length} langsung terpasang.`
-                    : folderWatchSupported
-                      ? `Pilih folder Downloads sekali saja agar hasil Nano Banana 2 Lite di Downloads/${flowFolderSlug}/ otomatis masuk ke tiap kartu aset.`
-                      : "Browser HP tidak mendukung pantau folder otomatis. Gunakan tombol Unggah Banyak Gambar."}
-                </p>
-              </div>
-              <div className="actionGroup">
-                {watchFolderName ? (
-                  <>
-                    <button type="button" className="btn btnSm" onClick={() => void scanWatchedFolder()}>
-                      <RefreshIcon size={13} />
-                      <span>Pindai Sekarang</span>
-                    </button>
-                    <button type="button" className="btn btnGhost btnSm" onClick={handleStopFolderWatch}>
-                      Matikan
-                    </button>
-                  </>
-                ) : folderWatchSupported ? (
-                  <button
-                    type="button"
-                    className="btn btnOk btnSm"
-                    onClick={() => void handleEnableFolderWatch()}
-                  >
-                    <RefreshIcon size={13} />
-                    <span>Aktifkan Pantau Downloads</span>
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        </details>
       ) : null}
 
       {batchMsg || externalBusy ? (
@@ -1046,7 +630,7 @@ export default function AssetsStep({
               >
                 <div className="assetCardHeader">
                   <div className="assetTitleGroup">
-                    <span className="metaTag mono" title={`Nomor urut Flow Connector: #${assetIdx + 1}`}>
+                    <span className="metaTag mono" title={`Nomor urut aset: #${assetIdx + 1}`}>
                       #{String(assetIdx + 1).padStart(2, "0")}
                     </span>
                     <select
@@ -1144,30 +728,40 @@ export default function AssetsStep({
                     placeholder="Deskripsi singkat sesuai naskah (bahasa Indonesia)..."
                   />
 
-                  {/* Character Anchor 3D controls */}
+                  {/* Character Anchor 3D controls + living personality badge */}
                   {asset.category === "character" ? (
-                    <div className="anchorAssetBar">
-                      <button
-                        type="button"
-                        className={`btn btnSm ${asset.isAnchor ? "btnOk" : ""}`}
-                        disabled={isBusy}
-                        onClick={() => handleToggleAnchor(asset)}
-                        title="Kunci atau lepas karakter ini sebagai Karakter Anchor"
-                      >
-                        <CheckIcon size={12} />
-                        <span>{asset.isAnchor ? "Anchor Terkunci" : "Jadikan Anchor"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btnSm"
-                        disabled={isBusy}
-                        onClick={() => handleOpenEditAnchor(asset)}
-                        title="Buka editor Karakter Anchor 3D untuk atur rambut, baju, properti, suara, dan foto 3D"
-                      >
-                        <EditIcon size={12} />
-                        <span>Edit Anchor 3D</span>
-                      </button>
-                    </div>
+                    <>
+                      {asset.anchorProfile?.personality || asset.anchorProfile?.speechStyle ? (
+                        <p className="fieldHint" style={{ margin: 0, fontSize: 11.5 }}>
+                          <strong>Kepribadian:</strong>{" "}
+                          {[asset.anchorProfile.personality, asset.anchorProfile.speechStyle]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      ) : null}
+                      <div className="anchorAssetBar">
+                        <button
+                          type="button"
+                          className={`btn btnSm ${asset.isAnchor ? "btnOk" : ""}`}
+                          disabled={isBusy}
+                          onClick={() => handleToggleAnchor(asset)}
+                          title="Kunci atau lepas karakter ini sebagai Karakter Anchor"
+                        >
+                          <CheckIcon size={12} />
+                          <span>{asset.isAnchor ? "Anchor Terkunci" : "Jadikan Anchor"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btnSm"
+                          disabled={isBusy}
+                          onClick={() => handleOpenEditAnchor(asset)}
+                          title="Buka editor Karakter Anchor 3D untuk atur tampilan, sifat, gestur, dan suara"
+                        >
+                          <EditIcon size={12} />
+                          <span>Edit Anchor 3D</span>
+                        </button>
+                      </div>
+                    </>
                   ) : null}
 
                   {/* Image actions */}

@@ -1,17 +1,19 @@
 "use client";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { AspectRatio, NmcProject, RuntimeStatus } from "@/lib/types";
+import type { AspectRatio, NmcProject, RuntimeStatus, StoryGenre } from "@/lib/types";
 import {
   DEFAULT_VISUAL_STYLE,
   matchVisualStylePreset,
   VISUAL_STYLE_PRESETS,
 } from "@/lib/presets";
+import { getGenreRulebook, STORY_GENRE_LIST } from "@/lib/genreRules";
 import { countApprovedAssets, ensureStoryboard, getStoryboardCover } from "@/lib/storyboard";
 import { getProjectCover } from "@/lib/validator";
 import { CheckIcon, CloseIcon, EditIcon, PlusIcon, SlidersIcon, TrashIcon } from "./Icons";
 
 export interface ProjectMetaDraft {
   name: string;
+  genre?: StoryGenre;
   aspectRatio: AspectRatio;
   premise: string;
   visualStyle: string;
@@ -70,6 +72,7 @@ export default function ProjectDashboard({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ProjectMetaDraft>({
     name: "",
+    genre: "umum",
     aspectRatio: "16:9",
     premise: "",
     visualStyle: DEFAULT_VISUAL_STYLE,
@@ -132,6 +135,7 @@ export default function ProjectDashboard({
     setFormError("");
     setDraft({
       name: `Storyboard ${projects.length + 1}`,
+      genre: "umum",
       aspectRatio: "16:9",
       premise: "",
       visualStyle: DEFAULT_VISUAL_STYLE,
@@ -145,6 +149,7 @@ export default function ProjectDashboard({
     setFormError("");
     setDraft({
       name: project.name,
+      genre: sb.genre ?? "umum",
       aspectRatio: sb.aspectRatio,
       premise: sb.idea,
       visualStyle: sb.visualStyle,
@@ -482,6 +487,33 @@ export default function ProjectDashboard({
                     onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
                     placeholder="Contoh: Kopi Terakhir di Stasiun"
                   />
+                </div>
+
+                <div className="fieldGroup">
+                  <label className="fieldLabel" htmlFor="dash-project-genre">
+                    Jenis Tema Video (Aturan Narasi)
+                  </label>
+                  <select
+                    id="dash-project-genre"
+                    className="select"
+                    value={draft.genre ?? "umum"}
+                    onChange={(e) => {
+                      const nextGenre = e.target.value as StoryGenre;
+                      const rule = getGenreRulebook(nextGenre);
+                      const recPreset = VISUAL_STYLE_PRESETS.find((p) => p.id === rule.recommendedVisualStyleId);
+                      setDraft((d) => ({
+                        ...d,
+                        genre: nextGenre,
+                        ...(recPreset ? { visualStyle: recPreset.prompt } : {}),
+                      }));
+                    }}
+                  >
+                    {STORY_GENRE_LIST.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.label} ({g.voiceBalanceLabel})
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="fieldRow">

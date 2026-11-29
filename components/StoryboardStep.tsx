@@ -6,10 +6,12 @@ import type {
   ProviderProfile,
   ShotSize,
   StoryboardData,
+  StoryEmotion,
   StoryFrame,
   StorySegment,
 } from "@/lib/types";
 import { uid } from "@/lib/presets";
+import { getGenreRulebook, STORY_EMOTION_OPTIONS } from "@/lib/genreRules";
 import { callAi, downloadBlob, fileToDataUrl } from "@/lib/storage";
 import {
   compressImageForStorage,
@@ -37,23 +39,13 @@ import {
   VALID_CAMERA_ANGLES,
   VALID_SHOT_SIZES,
 } from "@/lib/storyboard";
-import { ANIMATION_APP_LINKS } from "@/lib/omniAnimation";
-import {
-  buildFlowImageFolderSlug,
-  buildFlowStoryboardImagePackZip,
-  FLOW_IMAGE_MODELS,
-  matchDownloadedImageToSlot,
-  type FlowConnectorImageModel,
-} from "@/lib/flowImageConnector";
 import {
   ArrowRightIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
-  CopyIcon,
   DownloadIcon,
-  ExternalLinkIcon,
   FilmIcon,
   GridIcon,
   PlusIcon,
@@ -63,40 +55,7 @@ import {
   UploadIcon,
 } from "./Icons";
 
-interface FsFileHandleLike {
-  kind: "file";
-  name: string;
-  getFile: () => Promise<File>;
-}
-
-interface FsDirHandleLike {
-  kind?: "directory";
-  name: string;
-  values: () => AsyncIterable<FsFileHandleLike | FsDirHandleLike | { kind: string; name: string }>;
-}
-
-type WindowWithDirPicker = Window & {
-  showDirectoryPicker?: (opts?: {
-    id?: string;
-    mode?: "read" | "readwrite";
-    startIn?: string;
-  }) => Promise<FsDirHandleLike>;
-};
-
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
-const FLOW_IMAGE_MODEL_STORAGE_KEY = "nmcgen.flowImageModel";
-const FLOW_CLI_INSTALL_CMD = "npm install -g flow-connector-cli";
-
-function loadPreferredFlowImageModel(): FlowConnectorImageModel {
-  if (typeof window === "undefined") return "nano-banana-2-lite";
-  try {
-    const saved = window.localStorage.getItem(FLOW_IMAGE_MODEL_STORAGE_KEY);
-    if (saved === "nano-banana-2-lite" || saved === "nano-banana-2" || saved === "nano-banana-pro") return saved;
-  } catch {
-    // ignore storage errors
-  }
-  return "nano-banana-2-lite";
-}
 
 interface StoryboardStepProps {
   project: NmcProject;
@@ -156,43 +115,24 @@ export default function StoryboardStep({
   } | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [copyFeedback, setCopyFeedback] = useState("");
   const [continueNote, setContinueNote] = useState("");
   const [autoGenOnContinue, setAutoGenOnContinue] = useState(true);
   const [quickEditText, setQuickEditText] = useState("");
   const [showScriptDrawer, setShowScriptDrawer] = useState(false);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
-  const [flowImageModel, setFlowImageModel] = useState<FlowConnectorImageModel>(() => loadPreferredFlowImageModel());
-  const [includeExistingFlow, setIncludeExistingFlow] = useState(false);
-  const [watchFolderName, setWatchFolderName] = useState("");
-  const [folderWatchSupported, setFolderWatchSupported] = useState(false);
 
   const dirtyPromptIdsRef = useRef<Set<string>>(new Set());
   const autoStopRef = useRef(false);
   const uploadRef = useRef<HTMLInputElement>(null);
   const batchPanelInputRef = useRef<HTMLInputElement>(null);
-  const watchDirHandleRef = useRef<FsDirHandleLike | null>(null);
-  const seenFilesRef = useRef<Set<string>>(new Set());
-  const pendingFileSizesRef = useRef<Map<string, number>>(new Map());
-  const watchStartedAtRef = useRef<number>(0);
 
   const latestSbRef = useRef<StoryboardData>(sb);
   latestSbRef.current = sb;
-
-  const flowFolderSlug = useMemo(() => buildFlowImageFolderSlug(project.name, "panels"), [project.name]);
-
-  useEffect(() => {
-    setFolderWatchSupported(typeof window !== "undefined" && "showDirectoryPicker" in window);
-  }, []);
-
-  const selectFlowImageModel = (nextModel: FlowConnectorImageModel) => {
-    setFlowImageModel(nextModel);
-    try {
-      window.localStorage.setItem(FLOW_IMAGE_MODEL_STORAGE_KEY, nextModel);
-    } catch {
-      // ignore storage errors
-    }
-  };
+  const genreRule = getGenreRulebook(sb.genre);
+  const characterAssets = useMemo(
+    () => sb.assets.filter((a) => a.category === "character"),
+    [sb.assets],
+  );
 
   // Approved assets only (fallback to all assets if user bypassed with manual edits)
   const approvedAssets = useMemo(() => {
@@ -429,6 +369,7 @@ export default function StoryboardStep({
       const built = buildNextFramePrompt({
         projectName: project.name,
         scriptText: curSb.scriptText,
+        genre: curSb.genre,
         storySpine: curSb.storySpine,
         visualStyle: curSb.visualStyle,
         aspectRatio: curSb.aspectRatio,
@@ -449,7 +390,7 @@ export default function StoryboardStep({
         res.text,
         approvedAssets,
         orderedBefore,
-        { activeSegment: seg, segmentFrames: segFramesBefore },
+        { activeSegment: seg, segmentFrames: segFramesBefore, genre: curSb.genre },
       );
 
       const cleanFrames = commitFrames([...orderedBefore, frame], { storyFinished }, segs);
@@ -733,7 +674,7 @@ export default function StoryboardStep({
     if (totalWork === 0) {
       setNotice(
         planOnly
-          ? `Semua draft panel di seluruh ${allSegs0.length} segmen sudah tersusun! Unduh Paket Gambar Panel (.zip) untuk menggambar lewat Flow Connector.`
+          ? `Semua draft panel di seluruh ${allSegs0.length} segmen sudah tersusun! Tinggal klik Generate Gambar (ekstensi browser) atau unggah gambar panel.`
           : onlySingle
             ? `Segmen ${targetSegments[0].index} sudah lengkap semua panel & gambarnya.`
             : `Seluruh ${allSegs0.length} segmen sudah lengkap semua panel & gambarnya!`,
@@ -834,6 +775,7 @@ export default function StoryboardStep({
           const built = buildNextFramePrompt({
             projectName: project.name,
             scriptText: curSb.scriptText,
+            genre: curSb.genre,
             storySpine: curSb.storySpine,
             visualStyle: curSb.visualStyle,
             aspectRatio: curSb.aspectRatio,
@@ -863,6 +805,7 @@ export default function StoryboardStep({
           const { frame, storyFinished } = parseNextFrameResponse(res.text, approvedAssets, orderedNow, {
             activeSegment: seg,
             segmentFrames: segFramesNow,
+            genre: curSb.genre,
           });
 
           const cleanFrames = commitFrames([...orderedNow, frame], { storyFinished }, segs);
@@ -926,7 +869,7 @@ export default function StoryboardStep({
         );
       } else if (planOnly) {
         setNotice(
-          `Selesai menyusun draft ${doneCount} panel baru (Teks saja · bebas kuota gambar)! Unduh Paket Gambar Panel (.zip) di kotak Flow Connector untuk menggambar semua panel pakai Nano Banana 2 Lite (0 kredit Flow).`,
+          `Selesai menyusun draft ${doneCount} panel baru (Teks saja · bebas kuota gambar)! Lanjut generate gambar lewat ekstensi browser otomatis atau unggah gambar panel.`,
         );
       } else if (onlySingle) {
         setNotice(
@@ -962,7 +905,7 @@ export default function StoryboardStep({
   };
 
   // =========================================================================
-  // FLOW CONNECTOR (NANO BANANA 2 LITE · 0 KREDIT) + AUTO-WATCH DOWNLOADS
+  // UNGGAH / TEMPEL GAMBAR PANEL (MANUAL & BATCH)
   // =========================================================================
   const attachImageFileToFrame = async (
     frame: StoryFrame,
@@ -1001,180 +944,26 @@ export default function StoryboardStep({
     const segs = getStoryboardSegments(latestSbRef.current);
     const curOrdered = reindexStoryboardFrames(latestSbRef.current.frames, segs);
     if (curOrdered.length === 0) {
-      setError("Susun draft panel terlebih dahulu sebelum memasang gambar panel.");
+      setError("Susun draft panel terlebih dahulu sebelum mengunggah gambar panel.");
       return;
     }
 
-    const attachedIds = new Set(curOrdered.filter((f) => Boolean(getSelectedFrameImage(f))).map((f) => f.id));
-    const batchUsedIds = new Set<string>();
+    const undrawn = curOrdered.filter((f) => !getSelectedFrameImage(f));
+    const pool = undrawn.length >= files.length ? undrawn : curOrdered;
     let assigned = 0;
 
     try {
-      for (const file of files) {
-        const target =
-          matchDownloadedImageToSlot(file.name, curOrdered, attachedIds, { allowOverwriteIndexed: true }) ??
-          curOrdered.find((f) => !batchUsedIds.has(f.id)) ??
-          null;
-        if (!target || batchUsedIds.has(target.id)) continue;
-        batchUsedIds.add(target.id);
-        attachedIds.add(target.id);
-        await attachImageFileToFrame(target, file, flowImageModel);
+      for (let i = 0; i < Math.min(files.length, pool.length); i++) {
+        await attachImageFileToFrame(pool[i], files[i], "upload-batch");
         assigned += 1;
       }
       if (assigned > 0) {
-        setNotice(`${assigned} gambar panel berhasil dipasang otomatis sesuai nomor urut!`);
+        setNotice(`${assigned} gambar panel berhasil diunggah berurutan.`);
       }
     } catch (err) {
       setError((err as Error).message);
     }
   };
-
-  const handleCopyText = async (text: string, key: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopyFeedback(key);
-      setTimeout(() => setCopyFeedback(""), 2200);
-    } catch {
-      setError("Gagal menyalin ke clipboard.");
-    }
-  };
-
-  const collectImageEntries = async (
-    rootDir: FsDirHandleLike,
-  ): Promise<Array<{ file: File; folderLabel: string; sigKey: string }>> => {
-    const out: Array<{ file: File; folderLabel: string; sigKey: string }> = [];
-    const scanOneDir = async (dir: FsDirHandleLike, prefix: string) => {
-      for await (const entry of dir.values()) {
-        if (entry.kind === "file") {
-          const name = entry.name || "";
-          if (!IMAGE_EXT_RE.test(name) || name.startsWith(".") || name.endsWith(".crdownload")) continue;
-          const file = await (entry as FsFileHandleLike).getFile().catch(() => null);
-          if (!file || file.size === 0) continue;
-          const folderLabel = prefix ? `${rootDir.name}/${prefix}` : rootDir.name;
-          out.push({ file, folderLabel, sigKey: `${prefix}/${file.name}` });
-        } else if (entry.kind === "directory" && !prefix) {
-          const subName = entry.name || "";
-          if (!subName || subName.startsWith(".")) continue;
-          try {
-            await scanOneDir(entry as FsDirHandleLike, subName);
-          } catch {
-            // Skip unreadable subfolder
-          }
-        }
-      }
-    };
-    await scanOneDir(rootDir, "");
-    return out;
-  };
-
-  const scanWatchedFolder = async () => {
-    const dir = watchDirHandleRef.current;
-    if (!dir) return;
-    try {
-      const entries = await collectImageEntries(dir);
-      const freshItems: Array<{ file: File; folderLabel: string }> = [];
-
-      for (const { file, folderLabel, sigKey } of entries) {
-        const sig = `${sigKey}:${file.lastModified}:${file.size}`;
-        if (seenFilesRef.current.has(sig)) continue;
-        if (file.lastModified < watchStartedAtRef.current - 5000) {
-          seenFilesRef.current.add(sig);
-          continue;
-        }
-        const prevSize = pendingFileSizesRef.current.get(sigKey);
-        if (prevSize !== file.size && Date.now() - file.lastModified < 1500) {
-          pendingFileSizesRef.current.set(sigKey, file.size);
-          continue;
-        }
-        pendingFileSizesRef.current.delete(sigKey);
-        seenFilesRef.current.add(sig);
-        freshItems.push({ file, folderLabel });
-      }
-
-      if (freshItems.length === 0) return;
-      freshItems.sort((a, b) => a.file.lastModified - b.file.lastModified);
-
-      const segs = getStoryboardSegments(latestSbRef.current);
-      const curOrdered = reindexStoryboardFrames(latestSbRef.current.frames, segs);
-      const attachedIds = new Set(curOrdered.filter((f) => Boolean(getSelectedFrameImage(f))).map((f) => f.id));
-      const scanMatchedIds = new Set<string>();
-
-      for (const { file, folderLabel } of freshItems) {
-        const target = matchDownloadedImageToSlot(file.name, curOrdered, attachedIds, {
-          allowOverwriteIndexed: true,
-        });
-        if (!target || scanMatchedIds.has(target.id)) continue;
-        scanMatchedIds.add(target.id);
-        attachedIds.add(target.id);
-        const seg = segs.find((s) => s.id === target.segmentId);
-        await attachImageFileToFrame(
-          target,
-          file,
-          flowImageModel,
-          `Otomatis terpasang dari "${folderLabel}": "${file.name}" → Segmen ${seg?.index ?? 1} · Panel ${target.panelNumber ?? target.index}!`,
-        );
-      }
-    } catch {
-      // Permission revoked or folder unavailable
-    }
-  };
-
-  const handleEnableFolderWatch = async () => {
-    const picker = (window as WindowWithDirPicker).showDirectoryPicker;
-    if (!picker) {
-      setError("Browser ini belum mendukung pantau folder otomatis (tersedia di Chrome/Edge Desktop).");
-      return;
-    }
-    try {
-      const dir = await picker({
-        id: "nmcgen-flow-panels",
-        mode: "read",
-        startIn: "downloads",
-      });
-      const existing = await collectImageEntries(dir);
-      const snapshot = new Set<string>();
-      for (const item of existing) {
-        snapshot.add(`${item.sigKey}:${item.file.lastModified}:${item.file.size}`);
-      }
-      seenFilesRef.current = snapshot;
-      pendingFileSizesRef.current.clear();
-      watchStartedAtRef.current = Date.now();
-      watchDirHandleRef.current = dir;
-      setWatchFolderName(dir.name || "Downloads");
-      setError("");
-      setNotice(
-        `Pantau otomatis "${dir.name || "Downloads"}" (+ subfolder "${flowFolderSlug}") aktif! Gambar panel baru dari Flow Connector langsung menempel sesuai nomor urut.`,
-      );
-    } catch (err) {
-      if ((err as Error).name !== "AbortError") {
-        setError(`Gagal mengaktifkan pantau folder: ${(err as Error).message}`);
-      }
-    }
-  };
-
-  const handleStopFolderWatch = () => {
-    watchDirHandleRef.current = null;
-    setWatchFolderName("");
-    setNotice("Pantau folder Downloads panel dimatikan.");
-  };
-
-  useEffect(() => {
-    if (!watchFolderName) return;
-    const timer = window.setInterval(() => {
-      void scanWatchedFolder();
-    }, 2500);
-    const onReturn = () => {
-      if (document.visibilityState !== "hidden") void scanWatchedFolder();
-    };
-    window.addEventListener("focus", onReturn);
-    document.addEventListener("visibilitychange", onReturn);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", onReturn);
-      document.removeEventListener("visibilitychange", onReturn);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [watchFolderName, flowImageModel]);
 
   const handleExportSegmentStrip = async (seg: StorySegment) => {
     const segFrames = orderedFrames.filter((f) => f.segmentId === seg.id);
@@ -1231,7 +1020,7 @@ export default function StoryboardStep({
     commitFrames(updated, undefined, segs);
     setError("");
     setNotice(
-      `Semua ${segFrames.length} panel di Segmen ${seg.index} sudah ACC! Klik "Animasikan Segmen ${seg.index} (Omni 1.2)" untuk langsung render video tanpa upload manual.`,
+      `Semua ${segFrames.length} panel di Segmen ${seg.index} sudah ACC. Lanjut ke Tahap 4 untuk membuat video.`,
     );
   };
 
@@ -1241,7 +1030,7 @@ export default function StoryboardStep({
     const ordered = reindexStoryboardFrames(curSb.frames, segs);
     const segDrawn = ordered.filter((f) => f.segmentId === seg.id && Boolean(getSelectedFrameImage(f)));
     if (segDrawn.length === 0) {
-      setError(`Generate minimal 1 gambar panel di Segmen ${seg.index} dulu sebelum menganimasikan ke Omni 1.2.`);
+      setError(`Generate minimal 1 gambar panel di Segmen ${seg.index} dulu sebelum masuk ke Tahap 4 Buat Video.`);
       return;
     }
     const updated = ordered.map((f) =>
@@ -1312,45 +1101,6 @@ export default function StoryboardStep({
     return { remainingPanels, remainingSegments, drawnPanels, totalPanels, unplannedPanels, undrawnPanels };
   }, [segments, orderedFrames]);
 
-  const effectiveOnlyMissingPanels = !includeExistingFlow && remainingStats.undrawnPanels > 0;
-
-  const handleDownloadFlowPanelsZip = () => {
-    if (orderedFrames.length === 0) {
-      setError("Susun minimal 1 draft panel terlebih dahulu (klik Susun Draft Semua Panel — Teks Saja).");
-      return;
-    }
-    const pack = buildFlowStoryboardImagePackZip(
-      project.name,
-      { ...sb, segments, frames: orderedFrames },
-      { model: flowImageModel, onlyMissing: effectiveOnlyMissingPanels },
-    );
-    if (pack.jobCount === 0) {
-      setNotice("Semua panel sudah bergambar. Centang opsi sertakan panel lama jika ingin render ulang.");
-      return;
-    }
-    const copy = new Uint8Array(pack.zipBytes.byteLength);
-    copy.set(pack.zipBytes);
-    const safeSlug = project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen";
-    downloadBlob(new Blob([copy], { type: "application/zip" }), `${safeSlug}-flow-panels-${flowImageModel}.zip`);
-    setError("");
-    setNotice(
-      `Paket Flow Connector (${pack.jobCount} panel + referensi aset ACC · ${flowImageModel} · 0 kredit Flow) diunduh! Ekstrak lalu jalankan run_flow_images saat tab flow.google.com terbuka.`,
-    );
-  };
-
-  const handleCopyFlowPanelsAgentPrompt = async () => {
-    if (orderedFrames.length === 0) {
-      setError("Susun minimal 1 draft panel terlebih dahulu.");
-      return;
-    }
-    const pack = buildFlowStoryboardImagePackZip(
-      project.name,
-      { ...sb, segments, frames: orderedFrames },
-      { model: flowImageModel, onlyMissing: effectiveOnlyMissingPanels },
-    );
-    await handleCopyText(pack.agentPrompt, "flow-panels-agent");
-  };
-
   const lightboxFrame = lightboxIdx !== null ? orderedFrames[lightboxIdx] ?? null : null;
   const lightboxSegment = lightboxFrame
     ? segments.find((s) => s.id === lightboxFrame.segmentId) ?? segments[0]
@@ -1373,13 +1123,12 @@ export default function StoryboardStep({
       {/* Step header with instant Editor vs Storyboard Strip Preview switcher */}
       <div className="stepIntroRow">
         <div>
-          <span className="stepKicker mono">TAHAP 3 DARI 4 · STORYBOARD PER-SEGMEN (4–7 PANEL)</span>
+          <span className="stepKicker mono">TAHAP 3 DARI 4 · STORYBOARD ({genreRule.badge.toUpperCase()})</span>
           <h2 className="stepTitle">Storyboard Per-Segmen</h2>
           <p className="stepSubtitle">
-            Klik <strong>Generate Semua</strong> untuk menyusun &amp; menggambar otomatis seluruh{" "}
-            <strong>{segments.length} segmen ({totalTargetPanels} panel)</strong> dengan{" "}
-            <strong>{approvedAssets.length} aset ACC</strong>, atau pakai{" "}
-            <strong>Flow Connector (Nano Banana 2 Lite · 0 Kredit)</strong> jika kuota API gambar habis.
+            Susun &amp; gambar <strong>{segments.length} segmen ({totalTargetPanels} panel)</strong> memakai{" "}
+            <strong>{approvedAssets.length} aset ACC</strong> dengan identitas karakter terkunci, emosi hidup, serta
+            pemisahan Narasi (VO) dan Dialog.
           </p>
         </div>
 
@@ -1424,6 +1173,19 @@ export default function StoryboardStep({
             </button>
           ) : null}
 
+          {orderedFrames.length > 0 ? (
+            <button
+              type="button"
+              className="btn btnSm"
+              disabled={Boolean(busy)}
+              onClick={() => batchPanelInputRef.current?.click()}
+              title="Unggah banyak gambar panel sekaligus berurutan"
+            >
+              <UploadIcon size={13} />
+              <span>Unggah Banyak</span>
+            </button>
+          ) : null}
+
           <button type="button" className="btn btnSm" onClick={() => setShowScriptDrawer((v) => !v)}>
             {showScriptDrawer ? "Tutup Naskah" : "Lihat Naskah"}
           </button>
@@ -1444,207 +1206,15 @@ export default function StoryboardStep({
               type="button"
               className="btn btnOk btnSm"
               onClick={onGoToAnimate}
-              title="Animasikan seluruh storyboard lewat Google Flow, Gemini Omni 1.2, atau Animatic Browser"
+              title="Lanjut ke Tahap 4 Buat Video (Render 3D / Panel Lokal / Google Flow)"
             >
               <SparklesIcon size={13} />
-              <span>Animasikan (Flow / Animatic)</span>
+              <span>Lanjut Buat Video</span>
               <ArrowRightIcon size={13} />
             </button>
           ) : null}
         </div>
       </div>
-
-      {/* Collapsible Zero-API-Quota Flow Connector Panel Image Runner (Nano Banana 2 Lite · 0 Flow Credits) */}
-      <details className="subtleDetails animateCompactDetails">
-        <summary className="animateDetailsSummary">
-          <span>Bebas Kuota API: Gambar Semua Panel via Flow Connector (Nano Banana 2 Lite · 0 Kredit)</span>
-          <span className="statusBadge mono" data-tone={watchFolderName ? "ok" : undefined}>
-            {watchFolderName ? `Pantau Aktif: ${watchFolderName}` : "0 Kredit · ACC ≤10 Ref"}
-          </span>
-        </summary>
-
-        <div className="subtleDetailsBody animateAdvancedBody">
-          <div className="flowConnectorCard">
-            <div className="panelHead">
-              <div>
-                <strong>Susun Draft Teks Lalu Gambar Semua Panel di Google Flow (Tanpa Kuota API Gambar)</strong>
-                <p className="fieldHint" style={{ margin: "2px 0 0" }}>
-                  Nano Banana 2 Lite di Google Flow memakai <strong>0 kredit Flow</strong> (hingga 400 gambar/hari
-                  gratis) dan mendukung <strong>hingga 10 gambar acuan aset ACC</strong> per panel secara otomatis.
-                </p>
-              </div>
-              <a
-                href={ANIMATION_APP_LINKS.googleFlow}
-                target="_blank"
-                rel="noreferrer"
-                className="btn btnSm"
-              >
-                <ExternalLinkIcon size={13} />
-                <span>Buka Google Flow</span>
-              </a>
-            </div>
-
-            <label className="inlineControl" style={{ width: "100%", justifyContent: "space-between" }}>
-              <span className="fieldLabel">Model Gambar Google Flow:</span>
-              <select
-                className="select inputSm"
-                value={flowImageModel}
-                onChange={(e) => selectFlowImageModel(e.target.value as FlowConnectorImageModel)}
-                aria-label="Model gambar panel Google Flow Connector"
-              >
-                {FLOW_IMAGE_MODELS.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {remainingStats.drawnPanels > 0 && remainingStats.undrawnPanels > 0 ? (
-              <label className="inlineControl" style={{ cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={includeExistingFlow}
-                  onChange={(e) => setIncludeExistingFlow(e.target.checked)}
-                />
-                <span className="fieldHint">
-                  Sertakan panel yang sudah bergambar (total semua {orderedFrames.length} panel sebagai versi baru)
-                </span>
-              </label>
-            ) : null}
-
-            <ol className="flowConnectorSteps">
-              <li>
-                <strong>Susun draft teks semua panel (gratis, tanpa kuota gambar):</strong>{" "}
-                {remainingStats.unplannedPanels > 0 ? (
-                  <span>
-                    Masih ada <strong>{remainingStats.unplannedPanels} slot panel</strong> yang belum disusun draft
-                    adegannya. Klik tombol <strong>Susun Draft Semua Panel (Teks Saja)</strong> di bawah.
-                  </span>
-                ) : (
-                  <span>
-                    Semua <strong>{orderedFrames.length} draft panel</strong> sudah siap digambar!
-                  </span>
-                )}
-              </li>
-              <li>
-                <strong>Unduh &amp; jalankan skrip Flow Connector:</strong> Unduh paket ZIP (berisi semua gambar acuan
-                aset ACC di folder <code className="mono">refs/</code> + <code className="mono">run_flow_images</code>
-                ), ekstrak, lalu jalankan <code className="mono">run_flow_images.bat</code> /{" "}
-                <code className="mono">.command</code> / <code className="mono">node run_flow_images.mjs</code> saat
-                tab <strong>flow.google.com</strong> terbuka.
-                <div className="flowCodeChip">
-                  <code className="mono">{FLOW_CLI_INSTALL_CMD}</code>
-                  <button
-                    type="button"
-                    className="btn btnGhost btnSm"
-                    onClick={() => void handleCopyText(FLOW_CLI_INSTALL_CMD, "flow-cli-panels")}
-                  >
-                    {copyFeedback === "flow-cli-panels" ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                    <span>{copyFeedback === "flow-cli-panels" ? "Tersalin" : "Salin"}</span>
-                  </button>
-                </div>
-              </li>
-              <li>
-                <strong>Pasang gambar otomatis:</strong> Aktifkan <strong>Pantau Downloads</strong> di bawah (memantau{" "}
-                <code className="mono">Downloads/{flowFolderSlug}/</code>) atau klik{" "}
-                <strong>Unggah Banyak Gambar Panel</strong> sekaligus.
-              </li>
-            </ol>
-
-            <div className="actionGroup">
-              {remainingStats.unplannedPanels > 0 ? (
-                <button
-                  type="button"
-                  className="btn btnOk btnSm"
-                  disabled={Boolean(busy) || autoRunning}
-                  onClick={() => void handleAutoGenerateAllSegments({ onlySingleSegment: false, planOnly: true })}
-                  title="Susun seluruh draft teks panel (shot, dialog, prompt, aset ACC) tanpa memakai kuota gambar API"
-                >
-                  <SparklesIcon size={13} />
-                  <span>Susun Draft Semua Panel — Teks Saja ({remainingStats.unplannedPanels})</span>
-                </button>
-              ) : null}
-
-              <button
-                type="button"
-                className="btn btnPrimary btnSm"
-                disabled={orderedFrames.length === 0 || Boolean(busy) || autoRunning}
-                onClick={handleDownloadFlowPanelsZip}
-              >
-                <DownloadIcon size={13} />
-                <span>
-                  Unduh Paket Gambar Panel (
-                  {effectiveOnlyMissingPanels
-                    ? `${remainingStats.undrawnPanels} kosong`
-                    : `Semua ${orderedFrames.length}`}{" "}
-                  · .zip)
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btnSm"
-                disabled={orderedFrames.length === 0 || Boolean(busy)}
-                onClick={() => batchPanelInputRef.current?.click()}
-                title="Pilih banyak gambar panel sekaligus untuk dipasang sesuai nomor urut"
-              >
-                <UploadIcon size={13} />
-                <span>Unggah Banyak Gambar Panel</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btnGhost btnSm"
-                disabled={orderedFrames.length === 0}
-                onClick={() => void handleCopyFlowPanelsAgentPrompt()}
-              >
-                {copyFeedback === "flow-panels-agent" ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                <span>{copyFeedback === "flow-panels-agent" ? "Tersalin" : "Salin Prompt Agent"}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="flowWatchBox" data-active={Boolean(watchFolderName)}>
-            <div style={{ flex: "1 1 220px" }}>
-              <strong>
-                {watchFolderName
-                  ? `Pantau Otomatis Aktif: "${watchFolderName}" (+ ${flowFolderSlug})`
-                  : "Pantau Folder Downloads Otomatis (Chrome/Edge Desktop)"}
-              </strong>
-              <p className="fieldHint" style={{ margin: "3px 0 0" }}>
-                {watchFolderName
-                  ? `Memantau "${watchFolderName}/" dan "${watchFolderName}/${flowFolderSlug}/" tiap 2,5 detik. Gambar panel bernomor 1–${Math.max(1, orderedFrames.length)} otomatis masuk.`
-                  : folderWatchSupported
-                    ? `Pilih folder Downloads sekali saja agar hasil Nano Banana 2 Lite di Downloads/${flowFolderSlug}/ otomatis masuk ke tiap panel storyboard.`
-                    : "Browser HP tidak mendukung pantau folder otomatis. Gunakan tombol Unggah Banyak Gambar Panel."}
-              </p>
-            </div>
-            <div className="actionGroup">
-              {watchFolderName ? (
-                <>
-                  <button type="button" className="btn btnSm" onClick={() => void scanWatchedFolder()}>
-                    <RefreshIcon size={13} />
-                    <span>Pindai Sekarang</span>
-                  </button>
-                  <button type="button" className="btn btnGhost btnSm" onClick={handleStopFolderWatch}>
-                    Matikan
-                  </button>
-                </>
-              ) : folderWatchSupported ? (
-                <button
-                  type="button"
-                  className="btn btnOk btnSm"
-                  onClick={() => void handleEnableFolderWatch()}
-                >
-                  <RefreshIcon size={13} />
-                  <span>Aktifkan Pantau Downloads</span>
-                </button>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      </details>
 
       {autoRunning && autoProgress ? (
         <div className="autoProgressCard" role="status" aria-live="polite">
@@ -1840,15 +1410,15 @@ export default function StoryboardStep({
                             className="btn btnOk btnSm"
                             disabled={Boolean(busy)}
                             onClick={() => handleApproveAndAnimateSegment(seg)}
-                            title={`Kirim langsung semua panel Segmen ${seg.index} ke Gemini Omni 1.2 Flash tanpa upload manual`}
+                            title={`Buka Tahap 4 Buat Video untuk Segmen ${seg.index}`}
                           >
                             <SparklesIcon size={13} />
                             <span>
                               {segClip?.status === "ready"
-                                ? `Video Segmen ${seg.index} (Omni 1.2)`
+                                ? `Video Segmen ${seg.index}`
                                 : segAllApproved
-                                  ? `Animasikan Segmen ${seg.index} (Omni 1.2)`
-                                  : `ACC & Animasikan (Omni 1.2)`}
+                                  ? `Buat Video Segmen ${seg.index}`
+                                  : `ACC & Buat Video`}
                             </span>
                             <ArrowRightIcon size={13} />
                           </button>
@@ -2225,15 +1795,15 @@ export default function StoryboardStep({
                           className="btn btnOk btnSm"
                           disabled={Boolean(busy)}
                           onClick={() => handleApproveAndAnimateSegment(activeSegment)}
-                          title={`Kirim langsung semua panel Segmen ${activeSegment.index} ke Gemini Omni 1.2 Flash tanpa upload manual`}
+                          title={`Buka Tahap 4 Buat Video untuk Segmen ${activeSegment.index}`}
                         >
                           <SparklesIcon size={13} />
                           <span>
                             {segmentVideoStatusMap.get(activeSegment.id)?.status === "ready"
-                              ? `Video Segmen ${activeSegment.index} (Omni 1.2)`
+                              ? `Video Segmen ${activeSegment.index}`
                               : activeSegAllApproved
-                                ? `Animasikan Segmen ${activeSegment.index} (Omni 1.2)`
-                                : `ACC & Animasikan Omni 1.2`}
+                                ? `Buat Video Segmen ${activeSegment.index}`
+                                : `ACC & Buat Video`}
                           </span>
                           <ArrowRightIcon size={13} />
                         </button>
@@ -2612,21 +2182,21 @@ export default function StoryboardStep({
                   ) : null}
                 </section>
 
-                {/* DIRECT 1-TAP SEGMENT -> OMNI 1.2 ANIMATION CARD WHEN ACTIVE SEGMENT IS COMPLETE */}
+                {/* DIRECT 1-TAP SEGMENT -> VIDEO CARD WHEN ACTIVE SEGMENT IS COMPLETE */}
                 {activeSegment && activeSegCompleted && (onAnimateSegment || onGoToAnimate) ? (
-                  <section className="panelCard" aria-label={`Animasikan Segmen ${activeSegment.index} ke Omni 1.2`}>
+                  <section className="panelCard" aria-label={`Buat Video Segmen ${activeSegment.index}`}>
                     <div className="panelHead">
                       <h3>
                         Segmen {activeSegment.index} Lengkap ({activeSegmentFrames.length} Panel)
                       </h3>
                       <span className="statusBadge" data-tone="ok">
-                        <CheckIcon size={12} /> {activeSegAllApproved ? "Semua ACC · Siap Omni 1.2" : "Siap ACC & Animasi"}
+                        <CheckIcon size={12} /> {activeSegAllApproved ? "Semua ACC · Siap Video" : "Siap ACC & Video"}
                       </span>
                     </div>
                     <p className="fieldHint" style={{ margin: 0 }}>
                       {activeSegAllApproved
-                        ? `Semua panel Segmen ${activeSegment.index} sudah ACC. Cukup klik tombol di bawah — Frame Awal & Frame Akhir otomatis dikirim ke Gemini Omni 1.2 Flash tanpa upload manual.`
-                        : `Semua gambar Segmen ${activeSegment.index} sudah jadi. ACC sekaligus lalu kirim Frame Awal & Akhir langsung ke Gemini Omni 1.2 Flash tanpa upload manual.`}
+                        ? `Semua panel Segmen ${activeSegment.index} sudah ACC dan siap dirender di Tahap 4.`
+                        : `Semua gambar Segmen ${activeSegment.index} sudah jadi. ACC sekaligus lalu lanjut ke Tahap 4 Buat Video.`}
                     </p>
                     <div className="actionGroup">
                       {!activeSegAllApproved ? (
@@ -2649,10 +2219,10 @@ export default function StoryboardStep({
                         <SparklesIcon size={14} />
                         <span>
                           {segmentVideoStatusMap.get(activeSegment.id)?.status === "ready"
-                            ? `Lihat Video Segmen ${activeSegment.index} (Omni 1.2)`
+                            ? `Lihat Video Segmen ${activeSegment.index}`
                             : activeSegAllApproved
-                              ? `Animasikan Segmen ${activeSegment.index} (Omni 1.2)`
-                              : `ACC & Langsung Animasikan Segmen ${activeSegment.index} (Omni 1.2)`}
+                              ? `Buat Video Segmen ${activeSegment.index}`
+                              : `ACC & Buat Video Segmen ${activeSegment.index}`}
                         </span>
                         <ArrowRightIcon size={14} />
                       </button>
@@ -2986,18 +2556,99 @@ export default function StoryboardStep({
                   </div>
                 </div>
 
+                <div className="fieldRow">
+                  <div className="fieldGroup">
+                    <label className="fieldLabel" htmlFor="fr-emotion">
+                      Emosi &amp; Akting Karakter
+                    </label>
+                    <select
+                      id="fr-emotion"
+                      className="select"
+                      value={activeFrame.emotion || genreRule.defaultEmotion}
+                      disabled={Boolean(busy)}
+                      onChange={(e) =>
+                        updateFrame(activeFrame.id, { emotion: e.target.value as StoryEmotion })
+                      }
+                    >
+                      {STORY_EMOTION_OPTIONS.map((em) => (
+                        <option key={em.value} value={em.value}>
+                          {em.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="fieldGroup">
+                    <label className="fieldLabel" htmlFor="fr-duration">
+                      Durasi Panel (detik)
+                    </label>
+                    <input
+                      id="fr-duration"
+                      type="number"
+                      min={1.8}
+                      max={8.5}
+                      step={0.5}
+                      className="input"
+                      value={activeFrame.durationSec ?? genreRule.defaultSecPerPanel}
+                      disabled={Boolean(busy)}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v)) {
+                          updateFrame(activeFrame.id, { durationSec: Math.max(1.8, Math.min(8.5, v)) });
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+
                 <div className="fieldGroup">
-                  <label className="fieldLabel" htmlFor="fr-dialogue">
-                    Dialog / Narasi (Opsional)
+                  <label className="fieldLabel" htmlFor="fr-narration">
+                    Narasi / VO Narator (Mulut Tokoh Diam)
                   </label>
                   <input
-                    id="fr-dialogue"
+                    id="fr-narration"
                     className="input"
-                    value={activeFrame.dialogue}
+                    value={activeFrame.narration || ""}
                     disabled={Boolean(busy)}
-                    onChange={(e) => updateFrame(activeFrame.id, { dialogue: e.target.value })}
-                    placeholder="Kosongkan jika panel visual murni tanpa dialog"
+                    onChange={(e) => updateFrame(activeFrame.id, { narration: e.target.value })}
+                    placeholder="Isi jika dibacakan Narator / Host off-screen (Science, History, pengantar)"
                   />
+                </div>
+
+                <div className="fieldRow">
+                  <div className="fieldGroup" style={{ flex: "2 1 200px" }}>
+                    <label className="fieldLabel" htmlFor="fr-dialogue">
+                      Dialog Lisan Tokoh (Lip-Sync)
+                    </label>
+                    <input
+                      id="fr-dialogue"
+                      className="input"
+                      value={activeFrame.dialogue}
+                      disabled={Boolean(busy)}
+                      onChange={(e) => updateFrame(activeFrame.id, { dialogue: e.target.value })}
+                      placeholder="Kosongkan jika panel ini hanya narasi VO atau visual murni"
+                    />
+                  </div>
+
+                  <div className="fieldGroup" style={{ flex: "1 1 130px" }}>
+                    <label className="fieldLabel" htmlFor="fr-speaker">
+                      Pembicara
+                    </label>
+                    <select
+                      id="fr-speaker"
+                      className="select"
+                      value={activeFrame.speakerAssetId || ""}
+                      disabled={Boolean(busy) || characterAssets.length === 0}
+                      onChange={(e) => updateFrame(activeFrame.id, { speakerAssetId: e.target.value || undefined })}
+                    >
+                      <option value="">Otomatis</option>
+                      {characterAssets.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <details className="subtleDetails">

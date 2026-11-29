@@ -4,22 +4,18 @@ import type {
   NmcProject,
   OmniAnimationMode,
   OmniResolution,
-  ProviderProfile,
   RuntimeStatus,
   StoryAnimationClip,
   StoryAsset,
   StoryboardData,
 } from "@/lib/types";
-import { DEFAULT_GEMINI_ID } from "@/lib/presets";
+import { getGenreRulebook } from "@/lib/genreRules";
 import { compressImageForStorage } from "@/lib/imageUtils";
 import {
   callFlowExtensionVideo,
   clipVideoDb,
   downloadBlob,
-  getApiKey,
-  getKeyHint,
   probeGeminiExtensionBridge,
-  setApiKey,
   type ExtensionBridgePing,
 } from "@/lib/storage";
 import {
@@ -33,7 +29,6 @@ import {
   clampOmniDuration,
   FLOW_CONNECTOR_MODELS,
   matchDownloadedVideoToPlan,
-  OMNI_MODEL_ID,
   OMNI_RESOLUTIONS,
   type FlowConnectorVideoModel,
   type OmniClipPlan,
@@ -96,23 +91,20 @@ interface AnimateStepProps {
   project: NmcProject;
   sb: StoryboardData;
   runtime: RuntimeStatus | null;
-  profiles?: ProviderProfile[];
   autoAnimateSegmentId?: string | null;
   onConsumeAutoAnimate?: () => void;
   onPatchSb: (patch: Partial<StoryboardData>) => void;
   onBackToStoryboard: () => void;
 }
 
-type EngineTab = "handoff" | "omni-api" | "animatic";
+type EngineTab = "handoff" | "animatic";
 
 interface RuntimeClipState {
   status: StoryAnimationClip["status"];
-  interactionId?: string;
-  fileUri?: string;
   blobUrl?: string;
   blob?: Blob;
   filename?: string;
-  source?: "flow-upload" | "flow-extension" | "omni-api";
+  source?: "flow-upload" | "flow-extension";
   error?: string;
   progressText?: string;
 }
@@ -154,22 +146,11 @@ function base64DataUrlToBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: mime });
 }
 
-function findSavedGeminiProfileKey(profiles?: ProviderProfile[]): { key: string; hint: string } {
-  const defaultKey = getApiKey(DEFAULT_GEMINI_ID);
-  if (defaultKey) return { key: defaultKey, hint: getKeyHint(DEFAULT_GEMINI_ID) };
-  for (const p of profiles ?? []) {
-    if (p.kind !== "Gemini") continue;
-    const k = getApiKey(p.id);
-    if (k) return { key: k, hint: getKeyHint(p.id) };
-  }
-  return { key: "", hint: "" };
-}
-
 function loadPreferredEngineTab(): EngineTab {
   if (typeof window === "undefined") return "animatic";
   try {
     const saved = window.localStorage.getItem(ANIM_ENGINE_STORAGE_KEY);
-    if (saved === "handoff" || saved === "omni-api" || saved === "animatic") return saved;
+    if (saved === "handoff" || saved === "animatic") return saved;
   } catch {
     // ignore storage errors
   }
@@ -177,50 +158,44 @@ function loadPreferredEngineTab(): EngineTab {
 }
 
 function loadPreferredFlowModel(): FlowConnectorVideoModel {
-  if (typeof window === "undefined") return "omni-flash";
+  if (typeof window === "undefined") return "veo-3.1-lite";
   try {
     const saved = window.localStorage.getItem(FLOW_CONNECTOR_MODEL_STORAGE_KEY);
-    if (saved === "omni-flash" || saved === "veo-3.1-lite" || saved === "veo-3.1-fast") return saved;
+    if (saved === "veo-3.1-lite" || saved === "veo-3.1-fast") return saved;
   } catch {
     // ignore storage errors
   }
-  return "omni-flash";
+  return "veo-3.1-lite";
 }
 
 export default function AnimateStep({
   project,
   sb,
   runtime,
-  profiles,
   autoAnimateSegmentId,
   onConsumeAutoAnimate,
   onPatchSb,
   onBackToStoryboard,
 }: AnimateStepProps) {
+  const genreRule = getGenreRulebook(sb.genre);
   const [engineTab, setEngineTab] = useState<EngineTab>(() => loadPreferredEngineTab());
   const [flowModel, setFlowModel] = useState<FlowConnectorVideoModel>(() => loadPreferredFlowModel());
   const [mode, setMode] = useState<OmniAnimationMode>("segment");
   const [durationSec, setDurationSec] = useState<number>(8);
   const [resolution, setResolution] = useState<OmniResolution>("720p");
 
-  const [geminiKeyDraft, setGeminiKeyDraft] = useState("");
-  const [keyVersion, setKeyVersion] = useState(0);
   const [promptOverrides, setPromptOverrides] = useState<Record<string, string>>({});
-  const [editInputs, setEditInputs] = useState<Record<string, string>>({});
   const [clipStates, setClipStates] = useState<Record<string, RuntimeClipState>>(() => {
     const initial: Record<string, RuntimeClipState> = {};
     for (const c of sb.animationClips ?? []) {
       initial[c.id] = {
         status: c.status === "processing" || c.status === "queued" ? "idle" : c.status,
-        interactionId: c.interactionId,
-        fileUri: c.fileUri,
         error: c.error,
       };
     }
     return initial;
   });
 
-  const [queueRunning, setQueueRunning] = useState(false);
   const [mergingClips, setMergingClips] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState("");
   const [globalError, setGlobalError] = useState("");
@@ -248,14 +223,13 @@ export default function AnimateStep({
   const singleVideoInputRef = useRef<HTMLInputElement>(null);
   const batchVideoInputRef = useRef<HTMLInputElement>(null);
 
-  const cancelRef = useRef(false);
   const blobUrlsRef = useRef<string[]>([]);
   const latestSbRef = useRef<StoryboardData>(sb);
   latestSbRef.current = sb;
   const clipStatesRef = useRef<Record<string, RuntimeClipState>>(clipStates);
   clipStatesRef.current = clipStates;
 
-  // Browser Cinema Animatic + Local Motion MP4 state
+  // Browser Cinema Animatic + Local Motion MP4 state (auto-seeded from active Genre Rulebook)
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const offFromRef = useRef<HTMLCanvasElement | null>(null);
   const offToRef = useRef<HTMLCanvasElement | null>(null);
@@ -268,7 +242,7 @@ export default function AnimateStep({
   const [animPlaying, setAnimPlaying] = useState(false);
   const [animRecording, setAnimRecording] = useState(false);
   const [motionSegmentId, setMotionSegmentId] = useState<string>("all");
-  const [secPerPanel, setSecPerPanel] = useState(3.5);
+  const [secPerPanel, setSecPerPanel] = useState(() => genreRule.defaultSecPerPanel);
   const [motionPreset, setMotionPreset] = useState<MotionPreset>("auto");
   const [transitionPreset, setTransitionPreset] = useState<TransitionPreset>("auto");
   const [fitMode, setFitMode] = useState<MotionFitMode>("auto");
@@ -282,14 +256,14 @@ export default function AnimateStep({
   const [localRenderMode, setLocalRenderMode] = useState<"story3d" | "panel-motion">("story3d");
   const [story3dMood, setStory3dMood] = useState<Story3DMood | "auto">("auto");
   const [story3dWeather, setStory3dWeather] = useState<Story3DWeather>("auto");
-  const [story3dNarrator, setStory3dNarrator] = useState<Story3DNarratorVoice>("id-ID-ArdiNeural");
+  const [story3dNarrator, setStory3dNarrator] = useState<Story3DNarratorVoice>(() => genreRule.story3dNarratorVoice);
   const [story3dSpeechOverrides, setStory3dSpeechOverrides] = useState<Record<string, Story3DSpeechOverride>>({});
   const [anchorModalOpen, setAnchorModalOpen] = useState(false);
   const [editingAnchorAsset, setEditingAnchorAsset] = useState<StoryAsset | null>(null);
-  const [cinemaLook, setCinemaLook] = useState<CinemaLook>("showcase");
-  const [animAtmosphere, setAnimAtmosphere] = useState<AnimaticAtmosphere>("none");
-  const [depthParallax, setDepthParallax] = useState(false);
-  const [animScore, setAnimScore] = useState<AnimaticScorePreset>("studio_showcase");
+  const [cinemaLook, setCinemaLook] = useState<CinemaLook>(() => genreRule.motionLook);
+  const [animAtmosphere, setAnimAtmosphere] = useState<AnimaticAtmosphere>(() => genreRule.motionAtmosphere);
+  const [depthParallax, setDepthParallax] = useState(() => genreRule.motionLook !== "showcase");
+  const [animScore, setAnimScore] = useState<AnimaticScorePreset>(() => genreRule.motionScore);
   const [showHeader, setShowHeader] = useState(true);
   const [showPins, setShowPins] = useState(true);
   const [showTitleCard, setShowTitleCard] = useState(false);
@@ -373,19 +347,10 @@ export default function AnimateStep({
     }
   };
 
-  // Saved Gemini key indicator (checks DEFAULT_GEMINI_ID + any Gemini profile saved in Settings)
-  const resolvedGemini = useMemo(() => {
-    void keyVersion;
-    return findSavedGeminiProfileKey(profiles);
-  }, [keyVersion, profiles]);
-  const localGeminiKey = resolvedGemini.key;
-  const geminiKeyHint = resolvedGemini.hint;
-  const omniKeyAvailable = Boolean(localGeminiKey || runtime?.serverKeys?.gemini);
-
   // Revoke object URLs and clean up Cinema Animatic audio on unmount
   useEffect(() => {
     return () => {
-      cancelRef.current = true;
+      flowBridgeCancelRef.current = true;
       for (const u of blobUrlsRef.current) URL.revokeObjectURL(u);
       if (animRafRef.current) cancelAnimationFrame(animRafRef.current);
       if (scoreCtrlRef.current) {
@@ -426,8 +391,6 @@ export default function AnimateStep({
       resolution: plan.resolution,
       prompt: plan.prompt,
       status: state.status,
-      interactionId: state.interactionId,
-      fileUri: state.fileUri,
       error: state.error,
       updatedAt: Date.now(),
     };
@@ -443,22 +406,6 @@ export default function AnimateStep({
       ...prev,
       [planId]: { ...(prev[planId] ?? { status: "idle" }), ...patch },
     }));
-  };
-
-  const handleSaveGeminiKey = () => {
-    const clean = geminiKeyDraft.trim();
-    if (!clean) return;
-    setApiKey(DEFAULT_GEMINI_ID, clean);
-    setGeminiKeyDraft("");
-    setKeyVersion((v) => v + 1);
-    setGlobalError("");
-    setGlobalNotice("Gemini API Key tersimpan lokal di browser. Siap memanggil Gemini Omni 1.2 Flash!");
-  };
-
-  const handleClearGeminiKey = () => {
-    setApiKey(DEFAULT_GEMINI_ID, "");
-    setKeyVersion((v) => v + 1);
-    setGlobalNotice("Gemini API Key lokal dihapus.");
   };
 
   const handleCopyText = async (text: string, label: string) => {
@@ -484,356 +431,8 @@ export default function AnimateStep({
       "-flow-connector-pack.zip";
     downloadBlob(new Blob([copy], { type: "application/zip" }), safeName);
     setGlobalNotice(
-      `Paket Flow Connector (${plans.length} klip + keyframe Awal/Akhir + run_flow_connector.mjs/.bat/.command) berhasil diunduh! Ekstrak lalu jalankan skripnya saat tab Google Flow terbuka.`,
+      `Paket Flow Connector (${plans.length} klip + keyframe Awal/Akhir + run_flow_connector.mjs/.bat/.command) berhasil diunduh. Ekstrak lalu jalankan skripnya saat tab Google Flow terbuka.`,
     );
-  };
-
-  // Download an active Google Files API video via our SSRF-safe server proxy
-  const fetchPlayableBlobFromFileUri = async (fileUri: string): Promise<{ blob: Blob; blobUrl: string }> => {
-    const res = await fetch("/api/video/omni", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        op: "download",
-        apiKey: localGeminiKey || undefined,
-        fileUri,
-      }),
-    });
-    if (!res.ok) {
-      const errJson = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-      throw new Error(errJson.error || `Gagal mengunduh MP4 (${res.status}).`);
-    }
-    const blob = await res.blob();
-    const blobUrl = URL.createObjectURL(blob);
-    blobUrlsRef.current.push(blobUrl);
-    return { blob, blobUrl };
-  };
-
-  // Run 1 Omni 1.2 Flash job (create, conversational edit, or extend) + poll until MP4 is playable
-  const runOmniClipJob = async (
-    plan: OmniClipPlan,
-    op: "create" | "edit" | "extend" = "create",
-    customPrompt?: string,
-    previousInteractionId?: string,
-  ) => {
-    if (!omniKeyAvailable) {
-      setGlobalError(
-        "Gemini API Key belum aktif. Tempel Gemini API Key di atas atau gunakan tab Antigravity / Gemini Web (Gratis).",
-      );
-      return;
-    }
-
-    setGlobalError("");
-    setClipState(plan.id, {
-      status: "processing",
-      error: undefined,
-      progressText:
-        op === "edit"
-          ? "Mengirim instruksi revisi ke Omni 1.2 Flash..."
-          : op === "extend"
-            ? "Memperpanjang klip (+5 dtk) di Omni 1.2 Flash..."
-            : `Mengirim ${plan.images.length} gambar ke Gemini Omni 1.2 Flash...`,
-    });
-
-    try {
-      const preparedImages =
-        op === "create"
-          ? await Promise.all(
-              plan.images
-                .slice(0, 6)
-                .map((im) => compressImageForStorage(im.dataUrl, { maxSide: 1024, quality: 0.84 })),
-            )
-          : undefined;
-
-      const createRes = await fetch("/api/video/omni", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          op,
-          apiKey: localGeminiKey || undefined,
-          prompt: customPrompt || plan.prompt,
-          images: preparedImages,
-          previousInteractionId,
-          mode: plan.mode,
-          durationSec: op === "extend" ? 5 : plan.durationSec,
-          resolution: plan.resolution,
-          aspectRatio: plan.aspectRatio,
-        }),
-      });
-      const created = await createRes.json();
-      if (!createRes.ok || !created.ok) {
-        throw new Error(created.error || `Gagal memulai render Omni 1.2 (${createRes.status}).`);
-      }
-
-      const interactionId: string | undefined = created.interactionId;
-      let fileUri: string | undefined = created.fileUri;
-      let videoDataUrl: string | undefined = created.videoDataUrl;
-
-      setClipState(plan.id, {
-        status: "processing",
-        interactionId,
-        fileUri,
-        progressText: "Merender video + audio di Gemini Omni 1.2 Flash...",
-      });
-
-      // Poll interaction completion (up to ~8 minutes at 4s intervals)
-      for (let attempt = 0; attempt < 120 && !videoDataUrl; attempt++) {
-        if (cancelRef.current) throw new Error("Antrean dibatalkan oleh pengguna.");
-        if (fileUri) break;
-        if (!interactionId) break;
-
-        await new Promise((r) => setTimeout(r, 4000));
-        const pRes = await fetch("/api/video/omni", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            op: "poll",
-            apiKey: localGeminiKey || undefined,
-            interactionId,
-          }),
-        });
-        const pData = await pRes.json();
-        if (!pRes.ok || !pData.ok) {
-          throw new Error(pData.error || "Polling status Omni 1.2 gagal.");
-        }
-        if (pData.videoDataUrl) {
-          videoDataUrl = pData.videoDataUrl;
-          break;
-        }
-        if (pData.fileUri) {
-          fileUri = pData.fileUri;
-          break;
-        }
-        setClipState(plan.id, {
-          status: "processing",
-          interactionId,
-          progressText: `Merender di Omni 1.2 Flash... (${(attempt + 1) * 4} dtk)`,
-        });
-      }
-
-      let finalBlob: Blob;
-      let finalBlobUrl: string;
-
-      if (videoDataUrl) {
-        finalBlob = base64DataUrlToBlob(videoDataUrl);
-        finalBlobUrl = URL.createObjectURL(finalBlob);
-        blobUrlsRef.current.push(finalBlobUrl);
-      } else if (fileUri) {
-        // Poll Google Files API until file state === ACTIVE
-        for (let fTry = 0; fTry < 45; fTry++) {
-          if (cancelRef.current) throw new Error("Antrean dibatalkan oleh pengguna.");
-          setClipState(plan.id, {
-            status: "processing",
-            interactionId,
-            fileUri,
-            progressText: "Menyiapkan berkas MP4 di Google Files API...",
-          });
-          const fRes = await fetch("/api/video/omni", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              op: "poll",
-              apiKey: localGeminiKey || undefined,
-              fileUri,
-            }),
-          });
-          const fData = await fRes.json();
-          if (!fRes.ok || !fData.ok) {
-            throw new Error(fData.error || "Gagal mengecek kesiapan berkas MP4.");
-          }
-          if (fData.status === "ready") break;
-          await new Promise((r) => setTimeout(r, 3000));
-        }
-
-        setClipState(plan.id, {
-          status: "processing",
-          interactionId,
-          fileUri,
-          progressText: "Mengunduh hasil MP4 untuk diputar...",
-        });
-        const dl = await fetchPlayableBlobFromFileUri(fileUri);
-        finalBlob = dl.blob;
-        finalBlobUrl = dl.blobUrl;
-      } else {
-        throw new Error("Omni 1.2 selesai tanpa mengembalikan berkas video. Coba ulangi dengan prompt lebih sederhana.");
-      }
-
-      const readyState: RuntimeClipState = {
-        status: "ready",
-        interactionId,
-        fileUri,
-        blob: finalBlob,
-        blobUrl: finalBlobUrl,
-        filename: `${plan.id}.mp4`,
-        source: "omni-api",
-        error: undefined,
-        progressText: undefined,
-      };
-      setClipState(plan.id, readyState);
-      persistClipRecord(plan, readyState);
-      void clipVideoDb
-        .put({
-          id: clipVideoDb.key(project.id, plan.id),
-          projectId: project.id,
-          clipId: plan.id,
-          blob: finalBlob,
-          filename: `${plan.id}.mp4`,
-          source: "omni-api",
-          updatedAt: Date.now(),
-        })
-        .catch(() => {});
-      if (op === "edit") {
-        setEditInputs((prev) => ({ ...prev, [plan.id]: "" }));
-      }
-    } catch (err) {
-      const errState: RuntimeClipState = {
-        status: "error",
-        error: (err as Error).message,
-        progressText: undefined,
-      };
-      setClipState(plan.id, errState);
-      persistClipRecord(plan, errState);
-    }
-  };
-
-  const handleAnimateAll = async () => {
-    if (!omniKeyAvailable) {
-      setGlobalError("Masukkan Gemini API Key terlebih dahulu untuk menjalankan antrean Omni 1.2 Flash.");
-      return;
-    }
-    if (plans.length === 0) return;
-    cancelRef.current = false;
-    setQueueRunning(true);
-    setGlobalError("");
-    setGlobalNotice(`Memulai animasi berurutan untuk ${plans.length} klip menggunakan ${OMNI_MODEL_ID}...`);
-
-    for (const plan of plans) {
-      if (cancelRef.current) break;
-      setClipState(plan.id, { status: "queued", error: undefined });
-    }
-    for (const plan of plans) {
-      if (cancelRef.current) break;
-      await runOmniClipJob(plan, "create");
-    }
-    setQueueRunning(false);
-    if (!cancelRef.current) {
-      setGlobalNotice("Antrean animasi Gemini Omni 1.2 Flash selesai.");
-    }
-  };
-
-  const handleCancelQueue = () => {
-    cancelRef.current = true;
-    setQueueRunning(false);
-    setGlobalNotice("Antrean animasi dihentikan.");
-  };
-
-  // Recover a previously generated Omni 1.2 video without re-rendering (zero extra API cost!)
-  const handleRecoverSavedClip = async (plan: OmniClipPlan) => {
-    const st = clipStates[plan.id];
-    if (!st?.fileUri && !st?.interactionId) return;
-    if (!omniKeyAvailable) {
-      setGlobalError("Masukkan Gemini API Key dulu untuk memuat ulang video tersimpan dari Google.");
-      return;
-    }
-
-    setGlobalError("");
-    setClipState(plan.id, {
-      status: "processing",
-      error: undefined,
-      progressText: "Memuat ulang video tersimpan dari Omni 1.2 (tanpa render ulang)...",
-    });
-
-    try {
-      let blob: Blob | null = null;
-      let blobUrl = "";
-
-      if (st.fileUri) {
-        try {
-          const dl = await fetchPlayableBlobFromFileUri(st.fileUri);
-          blob = dl.blob;
-          blobUrl = dl.blobUrl;
-        } catch {
-          // Fallback to polling interactionId (GET returns inline base64 even if file URI expired)
-          blob = null;
-        }
-      }
-
-      if (!blob && st.interactionId) {
-        const pRes = await fetch("/api/video/omni", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            op: "poll",
-            apiKey: localGeminiKey || undefined,
-            interactionId: st.interactionId,
-          }),
-        });
-        const pData = await pRes.json();
-        if (!pRes.ok || !pData.ok) {
-          throw new Error(pData.error || "Video tersimpan sudah kedaluwarsa di server Google.");
-        }
-        if (pData.videoDataUrl) {
-          blob = base64DataUrlToBlob(pData.videoDataUrl);
-          blobUrl = URL.createObjectURL(blob);
-          blobUrlsRef.current.push(blobUrl);
-        } else if (pData.fileUri) {
-          const dl = await fetchPlayableBlobFromFileUri(pData.fileUri);
-          blob = dl.blob;
-          blobUrl = dl.blobUrl;
-        }
-      }
-
-      if (!blob || !blobUrl) {
-        throw new Error("Berkas video belum siap atau sudah kedaluwarsa (>48 jam). Silakan render ulang klip ini.");
-      }
-
-      const recovered: RuntimeClipState = {
-        status: "ready",
-        interactionId: st.interactionId,
-        fileUri: st.fileUri,
-        blob,
-        blobUrl,
-        filename: `${plan.id}.mp4`,
-        source: "omni-api",
-        error: undefined,
-        progressText: undefined,
-      };
-      setClipState(plan.id, recovered);
-      persistClipRecord(plan, recovered);
-      void clipVideoDb
-        .put({
-          id: clipVideoDb.key(project.id, plan.id),
-          projectId: project.id,
-          clipId: plan.id,
-          blob,
-          filename: `${plan.id}.mp4`,
-          source: "omni-api",
-          updatedAt: Date.now(),
-        })
-        .catch(() => {});
-      setGlobalNotice(`Video "${plan.label}" berhasil dimuat ulang tanpa render ulang.`);
-    } catch (err) {
-      setClipState(plan.id, {
-        status: "error",
-        error: (err as Error).message,
-        progressText: undefined,
-      });
-    }
-  };
-
-  const recoverableClips = useMemo(
-    () =>
-      plans.filter((plan) => {
-        const st = clipStates[plan.id];
-        return Boolean((st?.fileUri || st?.interactionId) && !st?.blobUrl && st?.status !== "processing");
-      }),
-    [plans, clipStates],
-  );
-
-  const handleRecoverAllSavedClips = async () => {
-    for (const plan of recoverableClips) {
-      await handleRecoverSavedClip(plan);
-    }
   };
 
   // =========================================================================
@@ -871,7 +470,7 @@ export default function AnimateStep({
               blob: item.blob,
               blobUrl,
               filename: item.filename,
-              source: item.source,
+              source: item.source === "flow-extension" ? "flow-extension" : "flow-upload",
               error: undefined,
               progressText: undefined,
             };
@@ -892,7 +491,7 @@ export default function AnimateStep({
     plan: OmniClipPlan,
     blob: Blob,
     filename: string,
-    source: "flow-upload" | "flow-extension" | "omni-api" = "flow-upload",
+    source: "flow-upload" | "flow-extension" = "flow-upload",
     autoMessage?: string,
   ) => {
     const blobUrl = URL.createObjectURL(blob);
@@ -1417,43 +1016,13 @@ export default function AnimateStep({
       }
     }, 120);
 
-    if (engineTab !== "omni-api") {
-      setPendingSegmentId(null);
-      setWaitingFlowPlanId(targetPlan.id);
-      setGlobalNotice(
-        `${targetPlan.label} siap. Klik "Buka Google Flow" untuk mulai membuat video, lalu pasang MP4 hasilnya.`,
-      );
-      return;
-    }
-
-    if (!omniKeyAvailable) {
-      setGlobalNotice(
-        `Siap menganimasikan "${targetPlan.label}" lewat Gemini API. Tempel Gemini API Key sekali di bawah untuk mulai render otomatis.`,
-      );
-      return;
-    }
-
     setPendingSegmentId(null);
-    const curState = clipStatesRef.current[targetPlan.id];
-    if (curState?.status === "processing" || curState?.status === "queued") {
-      return;
-    }
-    if (curState?.blobUrl) {
-      setGlobalNotice(`Video "${targetPlan.label}" sudah siap diputar & diunduh di bawah.`);
-      return;
-    }
-    if (curState?.fileUri || curState?.interactionId) {
-      setGlobalNotice(`Memuat ulang video tersimpan untuk "${targetPlan.label}" (Gratis)...`);
-      void handleRecoverSavedClip(targetPlan);
-      return;
-    }
-
+    setWaitingFlowPlanId(targetPlan.id);
     setGlobalNotice(
-      `Mengirim langsung Frame Awal → Akhir dari "${targetPlan.label}" ke Gemini Omni 1.2 Flash (tanpa upload manual)...`,
+      `${targetPlan.label} siap. Klik "Render via Ekstensi" atau "Buka Google Flow" untuk membuat video, lalu pasang MP4 hasilnya.`,
     );
-    void runOmniClipJob(targetPlan, "create");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingSegmentId, mode, engineTab, omniKeyAvailable, plans]);
+  }, [pendingSegmentId, mode, engineTab, plans]);
 
   const waitingFlowPlan = useMemo(
     () => plans.find((p) => p.id === waitingFlowPlanId) ?? null,
@@ -2421,23 +1990,6 @@ export default function AnimateStep({
               </div>
               <span>Render video AI otomatis lewat ekstensi Google Flow (tanpa API key) atau pasang MP4 manual.</span>
             </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={engineTab === "omni-api"}
-              className="animateEngineTab"
-              data-active={engineTab === "omni-api"}
-              onClick={() => selectEngineTab("omni-api")}
-            >
-              <div className="animateEngineTop">
-                <strong>Render Langsung (API)</strong>
-                <span className="metaTag mono" data-tone={omniKeyAvailable ? "ok" : undefined}>
-                  {omniKeyAvailable ? "Siap" : "Butuh API Key"}
-                </span>
-              </div>
-              <span>Opsional: render video AI lewat Gemini Omni 1.2 Flash API.</span>
-            </button>
           </div>
 
           {/* Collapsible Video Settings (hidden by default to reduce clutter) */}
@@ -2457,7 +2009,7 @@ export default function AnimateStep({
                       type="button"
                       className="segBtn"
                       aria-selected={mode === "segment"}
-                      disabled={queueRunning}
+                      disabled={flowBridgeQueueRunning}
                       onClick={() => {
                         setMode("segment");
                         setDurationSec((d) => clampOmniDuration(d, "segment"));
@@ -2469,7 +2021,7 @@ export default function AnimateStep({
                       type="button"
                       className="segBtn"
                       aria-selected={mode === "transition"}
-                      disabled={queueRunning}
+                      disabled={flowBridgeQueueRunning}
                       onClick={() => {
                         setMode("transition");
                         setDurationSec((d) => clampOmniDuration(d, "transition"));
@@ -2486,7 +2038,7 @@ export default function AnimateStep({
                     <select
                       className="select inputSm"
                       value={safeDuration}
-                      disabled={queueRunning}
+                      disabled={flowBridgeQueueRunning}
                       onChange={(e) => setDurationSec(Number(e.target.value))}
                     >
                       {(mode === "panel" ? DURATION_OPTIONS_FULL : DURATION_OPTIONS_TRANSITION).map((sec) => (
@@ -2502,7 +2054,7 @@ export default function AnimateStep({
                     <select
                       className="select inputSm"
                       value={resolution}
-                      disabled={queueRunning}
+                      disabled={flowBridgeQueueRunning}
                       onChange={(e) => setResolution(e.target.value as OmniResolution)}
                     >
                       {OMNI_RESOLUTIONS.map((r) => (
@@ -3120,344 +2672,6 @@ export default function AnimateStep({
                   </details>
                 </div>
               </details>
-            </div>
-          ) : null}
-
-          {/* =============================================================== */}
-          {/* TAB 2: DIRECT GEMINI OMNI 1.2 FLASH INTERACTIONS API            */}
-          {/* =============================================================== */}
-          {engineTab === "omni-api" ? (
-            <div className="omniApiWrap">
-              {/* Compact Gemini API Key + Primary Action Card */}
-              <section className="panelCard omniKeyCard">
-                <div className="panelHead">
-                  <div className="metaInline">
-                    <h3>{omniKeyAvailable ? "Render Langsung (Gemini API)" : "Hubungkan Gemini API Key"}</h3>
-                    <span className="statusBadge" data-tone={omniKeyAvailable ? "ok" : "warn"}>
-                      {omniKeyAvailable ? (
-                        <>
-                          <CheckIcon size={12} />
-                          <span>
-                            {localGeminiKey ? `Key Lokal (${geminiKeyHint})` : "Key Server Aktif"}
-                          </span>
-                        </>
-                      ) : (
-                        <span>Belum Ada API Key</span>
-                      )}
-                    </span>
-                  </div>
-
-                  <div className="actionGroup">
-                    {omniKeyAvailable && recoverableClips.length > 0 ? (
-                      <button
-                        type="button"
-                        className="btn btnOk btnSm"
-                        disabled={queueRunning}
-                        onClick={() => void handleRecoverAllSavedClips()}
-                        title="Muat ulang klip yang pernah dirender tanpa biaya render ulang"
-                      >
-                        <RefreshIcon size={13} />
-                        <span>Muat Ulang Tersimpan ({recoverableClips.length})</span>
-                      </button>
-                    ) : null}
-
-                    {omniKeyAvailable ? (
-                      queueRunning ? (
-                        <button type="button" className="btn btnDanger btnSm" onClick={handleCancelQueue}>
-                          Hentikan Antrean
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btnPrimary btnSm"
-                          disabled={plans.length === 0}
-                          onClick={() => void handleAnimateAll()}
-                        >
-                          <PlayIcon size={13} />
-                          <span>Render Semua Klip ({plans.length})</span>
-                        </button>
-                      )
-                    ) : (
-                      <a
-                        href={ANIMATION_APP_LINKS.aiStudio}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btnSm"
-                      >
-                        <ExternalLinkIcon size={13} />
-                        <span>Ambil Key di AI Studio</span>
-                      </a>
-                    )}
-                  </div>
-                </div>
-
-                {omniKeyAvailable ? (
-                  <details className="subtleDetails">
-                    <summary>Kelola API Key &amp; Info Biaya</summary>
-                    <div className="subtleDetailsBody">
-                      <div className="quickReviseRow">
-                        <input
-                          type="password"
-                          aria-label="Gemini API Key untuk Omni 1.2 Flash"
-                          className="input"
-                          value={geminiKeyDraft}
-                          onChange={(e) => setGeminiKeyDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              handleSaveGeminiKey();
-                            }
-                          }}
-                          placeholder="Tempel Gemini API Key baru untuk mengganti..."
-                        />
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={!geminiKeyDraft.trim()}
-                          onClick={handleSaveGeminiKey}
-                        >
-                          Simpan Key
-                        </button>
-                        {localGeminiKey ? (
-                          <button type="button" className="btn btnGhost" onClick={handleClearGeminiKey}>
-                            Hapus Key
-                          </button>
-                        ) : null}
-                      </div>
-                      <p className="fieldHint" style={{ margin: 0 }}>
-                        Model: <code className="mono">{OMNI_MODEL_ID}</code>. Estimasi biaya Google AI Studio sekitar
-                        $0.07/detik (720p, termasuk audio). Kunci free tier tanpa billing aktif akan ditolak Google;
-                        untuk opsi gratis, gunakan tab Google Flow atau Preview di Browser.
-                      </p>
-                    </div>
-                  </details>
-                ) : (
-                  <>
-                    <div className="quickReviseRow">
-                      <input
-                        type="password"
-                        aria-label="Gemini API Key untuk Omni 1.2 Flash"
-                        className="input"
-                        value={geminiKeyDraft}
-                        onChange={(e) => setGeminiKeyDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            handleSaveGeminiKey();
-                          }
-                        }}
-                        placeholder="Tempel Gemini API Key (AIza...) dengan billing aktif..."
-                      />
-                      <button
-                        type="button"
-                        className="btn btnPrimary"
-                        disabled={!geminiKeyDraft.trim()}
-                        onClick={handleSaveGeminiKey}
-                      >
-                        Simpan Key
-                      </button>
-                    </div>
-                    <p className="fieldHint" style={{ margin: 0 }}>
-                      Memerlukan Gemini API Key dengan billing aktif (~$0.07/detik 720p). Jika belum punya, gunakan
-                      tab <strong>Google Flow</strong> atau <strong>Preview di Browser</strong>.
-                    </p>
-                  </>
-                )}
-              </section>
-
-              {/* Per-Clip API Cards (1-2 core buttons each) */}
-              <div className="omniClipGrid">
-                {plans.map((plan, idx) => {
-                  const st = clipStates[plan.id] ?? { status: "idle" };
-                  const isBusyClip = st.status === "processing" || st.status === "queued";
-                  const editText = editInputs[plan.id] ?? "";
-                  const canRecoverSaved = Boolean((st.fileUri || st.interactionId) && !st.blobUrl);
-
-                  return (
-                    <article
-                      key={plan.id}
-                      data-segment-id={plan.segmentId}
-                      className="panelCard omniClipCard"
-                      data-status={st.status}
-                    >
-                      <div className="omniClipHead">
-                        <div className="metaInline">
-                          <span className="frameIndexPill mono">KLIP {String(idx + 1).padStart(2, "0")}</span>
-                          <strong>{plan.label}</strong>
-                        </div>
-                        <span
-                          className="statusBadge mono"
-                          data-tone={
-                            st.status === "ready"
-                              ? "ok"
-                              : st.status === "processing"
-                                ? "warn"
-                                : undefined
-                          }
-                        >
-                          {st.status === "ready"
-                            ? st.blobUrl
-                              ? "Selesai"
-                              : "Tersimpan"
-                            : st.status === "processing"
-                              ? "Merender..."
-                              : st.status === "queued"
-                                ? "Mengantre"
-                                : st.status === "error"
-                                  ? "Gagal"
-                                  : `${plan.durationSec} dtk · ${plan.resolution}`}
-                        </span>
-                      </div>
-
-                      {plan.images.length > 0 ? (
-                        <div className="omniThumbRow">
-                          {plan.images.map((im, i) => (
-                            <div key={`${plan.id}-t-${i}`} className="omniThumbItem" title={im.label}>
-                              <img src={im.dataUrl} alt={im.label} width={78} height={48} />
-                              <span className="mono">
-                                {plan.images.length === 2 ? (i === 0 ? "AWAL" : "AKHIR") : `#${i + 1}`}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-
-                      {st.progressText ? (
-                        <div className="alertBox" role="status">
-                          {st.progressText}
-                        </div>
-                      ) : null}
-
-                      {st.error ? (
-                        <div className="alertBox" data-tone="error" role="alert">
-                          {st.error}
-                        </div>
-                      ) : null}
-
-                      {/* 1-2 Core Actions Only */}
-                      <div className="actionGroup">
-                        {canRecoverSaved ? (
-                          <button
-                            type="button"
-                            className="btn btnOk btnSm"
-                            disabled={!omniKeyAvailable || isBusyClip}
-                            onClick={() => void handleRecoverSavedClip(plan)}
-                          >
-                            <RefreshIcon size={13} />
-                            <span>Muat Ulang (Gratis)</span>
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          className={canRecoverSaved || st.blobUrl ? "btn btnSm" : "btn btnPrimary btnSm"}
-                          disabled={!omniKeyAvailable || isBusyClip}
-                          onClick={() => void runOmniClipJob(plan, "create")}
-                        >
-                          {st.blobUrl || canRecoverSaved ? <RefreshIcon size={13} /> : <PlayIcon size={13} />}
-                          <span>{st.blobUrl || canRecoverSaved ? "Render Ulang" : "Buat Video"}</span>
-                        </button>
-                      </div>
-
-                      {st.blobUrl ? (
-                        <div className="omniClipVideoBox">
-                          <video src={st.blobUrl} controls playsInline className="omniVideoPlayer" />
-                          <div className="actionGroup">
-                            <button
-                              type="button"
-                              className="btn btnSm"
-                              onClick={() => {
-                                if (!st.blob) return;
-                                const slug =
-                                  project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") ||
-                                  "nmcgen";
-                                downloadBlob(st.blob, `${slug}-klip-${String(idx + 1).padStart(2, "0")}.mp4`);
-                              }}
-                            >
-                              <DownloadIcon size={13} />
-                              <span>Unduh MP4</span>
-                            </button>
-
-                            {st.interactionId ? (
-                              <button
-                                type="button"
-                                className="btn btnSm"
-                                disabled={isBusyClip}
-                                onClick={() =>
-                                  void runOmniClipJob(
-                                    plan,
-                                    "extend",
-                                    "Continue the scene smoothly with natural motion and matching audio.",
-                                    st.interactionId,
-                                  )
-                                }
-                              >
-                                <span>+ Perpanjang 5 dtk</span>
-                              </button>
-                            ) : null}
-                          </div>
-
-                          {/* Multi-turn conversational video edit using previous_interaction_id */}
-                          {st.interactionId ? (
-                            <div className="inlineEditRow">
-                              <input
-                                aria-label={`Revisi video Klip ${idx + 1}`}
-                                className="input inputSm"
-                                value={editText}
-                                disabled={isBusyClip}
-                                onChange={(e) =>
-                                  setEditInputs((prev) => ({ ...prev, [plan.id]: e.target.value }))
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" && editText.trim()) {
-                                    e.preventDefault();
-                                    void runOmniClipJob(plan, "edit", editText.trim(), st.interactionId);
-                                  }
-                                }}
-                                placeholder="Minta revisi video (mis. buat gerakan lebih halus)..."
-                              />
-                              <button
-                                type="button"
-                                className="btn btnSm"
-                                disabled={isBusyClip || !editText.trim()}
-                                onClick={() =>
-                                  void runOmniClipJob(plan, "edit", editText.trim(), st.interactionId)
-                                }
-                              >
-                                Revisi
-                              </button>
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-
-                      <details className="subtleDetails">
-                        <summary>Edit Prompt Video</summary>
-                        <div className="subtleDetailsBody">
-                          <textarea
-                            aria-label={`Prompt untuk ${plan.label}`}
-                            className="textarea omniPromptBox"
-                            value={plan.prompt}
-                            disabled={isBusyClip}
-                            onChange={(e) =>
-                              setPromptOverrides((prev) => ({ ...prev, [plan.id]: e.target.value }))
-                            }
-                          />
-                          <div className="actionGroup">
-                            <button
-                              type="button"
-                              className="btn btnGhost btnSm"
-                              onClick={() => void handleCopyText(plan.prompt, plan.id)}
-                            >
-                              {copyFeedback === plan.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                              <span>{copyFeedback === plan.id ? "Tersalin" : "Salin Prompt"}</span>
-                            </button>
-                          </div>
-                        </div>
-                      </details>
-                    </article>
-                  );
-                })}
-              </div>
             </div>
           ) : null}
 

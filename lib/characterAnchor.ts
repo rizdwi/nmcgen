@@ -180,6 +180,69 @@ export const CHARACTER_ANCHOR_PRESETS: CharacterAnchorPreset[] = [
       voiceRate: "+8%",
       signatureProp: "book",
       distinctiveNotes: "kemeja biru navy modern rapi, pembawaan tenang dan jelas",
+      personality: "penasaran, analitis, ramah, dan selalu antusias menjelaskan fakta unik",
+      speechStyle: "lugas, runtut, suka memakai analogi benda sehari-hari",
+      signatureGestures: "mengangkat satu alis saat melontarkan pertanyaan dan menunjuk objek penjelasan",
+    },
+  },
+  {
+    id: "komedi_ekspresif",
+    label: "Tokoh Komedi Ekspresif",
+    summary: "Tokoh komedi sehari-hari yang percaya diri tapi gampang panik dan salah paham.",
+    defaultName: "Budi",
+    defaultRoleText: "Tokoh komedi sok tahu yang sering salah paham tapi polos.",
+    profile: {
+      role: "protagonist",
+      gender: "male",
+      ageGroup: "young",
+      skinTone: "warm",
+      hairStyle: "short",
+      hairColor: "#171412",
+      shirtColor: "#d97706",
+      pantsColor: "#1e293b",
+      jacketStyle: "hoodie",
+      scale: 0.98,
+      modelStyle: "toon",
+      bodyBuild: "standard",
+      accessory: "cap",
+      voiceId: "id-ID-ArdiNeural",
+      voicePitch: "+3Hz",
+      voiceRate: "+12%",
+      signatureProp: "cup",
+      distinctiveNotes: "hoodie mustard cerah dan topi cap terbalik/rapi, ekspresi wajah sangat hidup",
+      personality: "terlalu percaya diri di awal, gampang kaget, ekspresif dan dramatis",
+      speechStyle: "ceplas-ceplos, kalimat pendek cepat, sering melontarkan respons spontan",
+      signatureGestures: "kedua tangan terangkat saat panik atau menatap datar kamera saat sadar salah",
+    },
+  },
+  {
+    id: "sejarawan_history",
+    label: "Sejarawan / Tokoh Klasik",
+    summary: "Pembawa kisah sejarah berwibawa dengan kemeja klasik dan buku catatan era lama.",
+    defaultName: "Wira",
+    defaultRoleText: "Pencerita dan peneliti sejarah yang tenang, tajam, dan teliti.",
+    profile: {
+      role: "protagonist",
+      gender: "male",
+      ageGroup: "adult",
+      skinTone: "tan",
+      hairStyle: "swept",
+      hairColor: "#1f1a17",
+      shirtColor: "#5c4632",
+      pantsColor: "#1b1815",
+      jacketStyle: "shirt",
+      scale: 1.02,
+      modelStyle: "stylized",
+      bodyBuild: "standard",
+      accessory: "glasses",
+      voiceId: "id-ID-ArdiNeural",
+      voicePitch: "-8Hz",
+      voiceRate: "+4%",
+      signatureProp: "book",
+      distinctiveNotes: "kemeja cokelat tua klasik berkancing, kacamata bingkai tipis, aura dokumenter",
+      personality: "berwibawa, teliti, reflektif, menghargai detail zaman",
+      speechStyle: "tenang, ritmis, kalimat berkelas dokumenter sejarah",
+      signatureGestures: "membuka catatan tua perlahan dan memandang jauh ke arah bangunan bersejarah",
     },
   },
   {
@@ -420,6 +483,73 @@ export function buildAnchorVisualDescription(name: string, profile: CharacterAnc
   ]
     .filter(Boolean)
     .join(", ");
+}
+
+/**
+ * Deterministic English identity lock injected into storyboard image prompts so the character's
+ * face, hairstyle, age, outfit, and accessories NEVER drift across panels.
+ */
+export function buildLockedIdentityDirective(asset: StoryAsset): string {
+  const base = asset.anchorProfile
+    ? buildAnchorVisualDescription(asset.name, asset.anchorProfile)
+    : `${asset.name}: ${asset.visualDesc || asset.name}`;
+  const gestures = asset.anchorProfile?.signatureGestures?.trim();
+  const personality = asset.anchorProfile?.personality?.trim();
+  const actingNote = [personality, gestures].filter(Boolean).join("; ");
+  return actingNote
+    ? `[LOCKED IDENTITY ${asset.name}] ${base}. Living character vibe: ${actingNote}.`
+    : `[LOCKED IDENTITY ${asset.name}] ${base}.`;
+}
+
+/**
+ * Formats locked Anchor characters for Step 1 script generation so the LLM writes
+ * specifically FOR these permanent characters instead of inventing disposable ones.
+ */
+export function buildScriptCharacterGuide(anchors: StoryAsset[]): string {
+  const chars = anchors.filter((a) => a.category === "character" && (a.isAnchor || Boolean(a.anchorProfile)));
+  if (chars.length === 0) return "";
+  return chars
+    .map((c, idx) => {
+      const p = c.anchorProfile;
+      const traits = [
+        p?.personality ? `Sifat: ${p.personality}` : "",
+        p?.speechStyle ? `Gaya bicara: ${p.speechStyle}` : "",
+        p?.signatureGestures ? `Gestur khas: ${p.signatureGestures}` : "",
+        p?.distinctiveNotes ? `Ciri visual terkunci: ${p.distinctiveNotes}` : c.visualDesc ? `Visual: ${c.visualDesc}` : "",
+      ]
+        .filter(Boolean)
+        .join(" | ");
+      return `${idx + 1}. ${c.name} (${c.roleInScript || "Tokoh Tetap"})${traits ? ` -> ${traits}` : ""}`;
+    })
+    .join("\n");
+}
+
+/**
+ * Converts a saved cross-project character anchor into an approved StoryAsset ready for Step 1/2/3/4.
+ */
+export function savedAnchorToStoryAsset(saved: SavedCharacterAnchor, newId: string): StoryAsset {
+  const candId = saved.previewDataUrl ? `anchor_lib_${Date.now()}` : undefined;
+  return {
+    id: newId,
+    name: saved.name.trim() || "Karakter Tetap",
+    category: "character",
+    roleInScript: saved.roleInScript.trim() || `${saved.name} (Karakter Tetap)`,
+    visualDesc: saved.visualDesc.trim() || buildAnchorVisualDescription(saved.name, saved.profile),
+    approved: Boolean(saved.previewDataUrl),
+    candidates: saved.previewDataUrl
+      ? [
+          {
+            id: candId!,
+            dataUrl: saved.previewDataUrl,
+            model: "anchor-library",
+            createdAt: saved.updatedAt || Date.now(),
+          },
+        ]
+      : [],
+    selectedCandidateId: candId,
+    isAnchor: true,
+    anchorProfile: { ...saved.profile },
+  };
 }
 
 export function inferDefaultAnchorProfile(asset?: Partial<StoryAsset> | null): CharacterAnchorProfile {

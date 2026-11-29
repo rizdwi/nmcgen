@@ -14,6 +14,7 @@ import type {
   StoryFrame,
 } from "./types.ts";
 import { getStoryboardSegments, reindexStoryboardFrames } from "./storyboard.ts";
+import { getGenreRulebook } from "./genreRules.ts";
 import { buildZip, type ZipEntryInput } from "./zip.ts";
 
 export type Story3DMood = "horror" | "cinema" | "action" | "studio";
@@ -892,9 +893,19 @@ export function compileProjectToStory3DSpec(
     .filter(Boolean)
     .join(" ");
 
-  const mood: Story3DMood = opts.mood && opts.mood !== "auto" ? opts.mood : detectStoryMood(projectBlob);
+  const genreRule = sb.genre && sb.genre !== "umum" ? getGenreRulebook(sb.genre) : null;
+  const mood: Story3DMood =
+    opts.mood && opts.mood !== "auto"
+      ? opts.mood
+      : genreRule
+        ? genreRule.story3dMood
+        : detectStoryMood(projectBlob);
   const weather: Story3DResolvedWeather =
-    opts.weather && opts.weather !== "auto" ? opts.weather : detectStoryWeather(projectBlob, mood);
+    opts.weather && opts.weather !== "auto"
+      ? opts.weather
+      : genreRule && genreRule.story3dWeather !== "auto"
+        ? genreRule.story3dWeather
+        : detectStoryWeather(projectBlob, mood);
   const cast = buildDefaultCast(sb, mood);
   const propAssets = (sb.assets ?? []).filter((a) => a.category === "prop");
   const leadDefault = cast[0]?.id || "char_lead";
@@ -957,9 +968,11 @@ export function compileProjectToStory3DSpec(
     const segTitle = cleanText(seg?.title || fr.title || `Babak ${segIdx}`);
     const tag = `BABAK ${String(segIdx).padStart(2, "0")} · ${segTitle.slice(0, 34).toUpperCase()}`;
 
-    const frameText = `${seg?.locationHint || ""} ${fr.title} ${fr.sceneSummary} ${fr.dialogue} ${fr.visualPrompt}`;
-    const wordCount = cleanText(fr.dialogue || fr.sceneSummary).split(/\s+/).filter(Boolean).length;
-    const duration = Number(clamp(Math.max(baseSec, 1.4 + wordCount * 0.19), 2.4, 7.5).toFixed(2));
+    const frameText = `${seg?.locationHint || ""} ${fr.title} ${fr.sceneSummary} ${fr.narration || ""} ${fr.dialogue} ${fr.visualPrompt}`;
+    const spokenSample = cleanText(fr.dialogue || fr.narration || fr.sceneSummary);
+    const wordCount = spokenSample.split(/\s+/).filter(Boolean).length;
+    const minDur = fr.durationSec && Number.isFinite(fr.durationSec) ? clamp(fr.durationSec, 1.8, 8.0) : baseSec;
+    const duration = Number(clamp(Math.max(minDur, 1.4 + wordCount * 0.19), 2.2, 8.0).toFixed(2));
     const start = Number(cursor.toFixed(3));
     const end = Number((cursor + duration).toFixed(3));
     cursor = end;
@@ -967,7 +980,7 @@ export function compileProjectToStory3DSpec(
     const { env, isIndoor } = inferEnvironment(frameText, mood);
     const sceneProp = inferProp(frameText, propAssets);
     const action = inferAction(frameText, i, sourceFrames.length, isIndoor, sceneProp);
-    const emotion = inferEmotion(frameText, mood, action);
+    const emotion: Story3DEmotion = fr.emotion ? fr.emotion : inferEmotion(frameText, mood, action);
     const lighting = inferLighting(frameText, mood, env, action);
     const hasMirror = action === "mirror_reveal" || /(cermin|mirror|pantulan)/.test(frameText.toLowerCase());
     const hasCape = action === "sit_chair" || action === "mirror_reveal" || /(jubah|kain cukur|cape)/.test(frameText.toLowerCase());
@@ -996,15 +1009,26 @@ export function compileProjectToStory3DSpec(
       }
     }
 
+    const explicitNarration = cleanText(fr.narration || "");
+    const explicitDialogue = cleanText(fr.dialogue || "");
+    const userSpeechOverride = opts.speechOverrides?.[fr.id];
+    const explicitSpeaker = fr.speakerAssetId ? cast.find((c) => c.id === fr.speakerAssetId) : undefined;
+    const derivedOverride: Story3DSpeechOverride | undefined =
+      userSpeechOverride ??
+      (explicitDialogue && explicitSpeaker
+        ? { kind: "dialogue", speakerId: explicitSpeaker.id }
+        : !explicitDialogue && explicitNarration
+          ? { kind: "narration" }
+          : undefined);
     const speech = classifySpeechLine({
-      rawDialogue: fr.dialogue || fr.scriptExcerpt || "",
+      rawDialogue: explicitDialogue || explicitNarration || fr.scriptExcerpt || "",
       sceneSummary: `${fr.title}. ${fr.sceneSummary}`,
       cast,
       leadId,
       otherId,
       shotStart: start,
       shotEnd: end,
-      override: opts.speechOverrides?.[fr.id],
+      override: derivedOverride,
     });
 
     const showPins = opts.showPins !== false;

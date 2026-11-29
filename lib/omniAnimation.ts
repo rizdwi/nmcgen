@@ -1,4 +1,4 @@
-// Storyboard-to-Animation engine for Antigravity, Gemini, Google Flow/Vids, and Gemini Omni 1.2 Flash Interactions API.
+// Storyboard-to-Animation engine for Google Flow, Veo 3.1, and local/extension handoff.
 import type {
   AspectRatio,
   NmcProject,
@@ -18,10 +18,6 @@ import {
 } from "./storyboard.ts";
 import { buildZip, type ZipEntryInput } from "./zip.ts";
 
-export const OMNI_MODEL_ID = "gemini-omni-1.2-flash";
-export const OMNI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
-export const OMNI_FILES_PREFIX = "https://generativelanguage.googleapis.com/v1beta/files/";
-
 export const ANIMATION_APP_LINKS = {
   gemini: "https://gemini.google.com/app",
   googleFlow: "https://labs.google/fx/tools/flow",
@@ -32,7 +28,7 @@ export const ANIMATION_APP_LINKS = {
   flowConnectorDocs: "https://github.com/srijan-kaiwart/flow-connector",
 } as const;
 
-export type FlowConnectorVideoModel = "omni-flash" | "veo-3.1-lite" | "veo-3.1-fast";
+export type FlowConnectorVideoModel = "veo-3.1-lite" | "veo-3.1-fast";
 
 export const FLOW_CONNECTOR_MODELS: Array<{
   value: FlowConnectorVideoModel;
@@ -40,12 +36,6 @@ export const FLOW_CONNECTOR_MODELS: Array<{
   hint: string;
   supportsCustomDuration: boolean;
 }> = [
-  {
-    value: "omni-flash",
-    label: "Omni 1.2 Flash (Hemat · Awal → Akhir)",
-    hint: "Mendukung Frame Awal & Akhir, durasi 3–10 dtk, kredit paling hemat di Google Flow",
-    supportsCustomDuration: true,
-  },
   {
     value: "veo-3.1-lite",
     label: "Veo 3.1 Lite (8 dtk · Awal → Akhir)",
@@ -62,7 +52,7 @@ export const FLOW_CONNECTOR_MODELS: Array<{
 
 export const OMNI_RESOLUTIONS: Array<{ value: OmniResolution; label: string; hint: string }> = [
   { value: "360p", label: "360p (Draft Cepat)", hint: "Paling cepat & hemat untuk cek gerak" },
-  { value: "720p", label: "720p (Standar)", hint: "Default Omni 1.2 (~$0.07/detik)" },
+  { value: "720p", label: "720p (Standar)", hint: "Default Google Flow (seimbang)" },
   { value: "1080p", label: "1080p (Full HD)", hint: "Upscale tajam 1920×1080 / 1080×1920" },
   { value: "4k", label: "4K (Ultra HD)", hint: "Kualitas tertinggi, proses lebih lama" },
 ];
@@ -93,25 +83,6 @@ export function clampOmniDuration(seconds: number | undefined, mode: OmniAnimati
   const fallback = mode === "segment" ? 8 : mode === "transition" ? 6 : 6;
   const v = Math.round(Number(seconds) || fallback);
   return Math.max(3, Math.min(maxSec, v));
-}
-
-export function validateGoogleFileUri(uri: string): { ok: true; fileName: string; normalizedUrl: string } | { ok: false; error: string } {
-  const trimmed = String(uri || "").trim();
-  const m = trimmed.match(
-    /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/(files\/[A-Za-z0-9._-]+)(?::download(?:\?alt=media)?)?$/,
-  );
-  if (!m) {
-    return {
-      ok: false,
-      error: "URI berkas tidak valid (harus berasal dari Google Gemini Files API).",
-    };
-  }
-  const fileName = m[1];
-  return {
-    ok: true,
-    fileName,
-    normalizedUrl: `https://generativelanguage.googleapis.com/v1beta/${fileName}`,
-  };
 }
 
 export function parseDataUrlBase64(dataUrl: string): { mimeType: string; data: string; ext: string } | null {
@@ -426,162 +397,7 @@ export function buildOmniClipPlans(
 }
 
 /**
- * Builds the exact verified JSON request body for Google's Gemini Omni 1.2 Flash Interactions API
- * (`POST https://generativelanguage.googleapis.com/v1beta/interactions`).
- */
-export function buildOmniInteractionsPayload(params: {
-  prompt: string;
-  images?: Array<{ mimeType: string; data: string }>;
-  durationSec: number;
-  resolution: OmniResolution;
-  aspectRatio: AspectRatio;
-  previousInteractionId?: string;
-  mode?: OmniAnimationMode | "extend";
-  delivery?: "uri" | "inline";
-}): Record<string, unknown> {
-  const safeDuration = clampOmniDuration(params.durationSec, params.mode ?? "segment");
-  const cleanPrompt = params.prompt.trim();
-
-  let input: unknown;
-  if (params.images && params.images.length > 0) {
-    const parts: Array<Record<string, string>> = params.images.slice(0, 6).map((img) => ({
-      type: "image",
-      mime_type: img.mimeType,
-      data: img.data,
-    }));
-    parts.push({ type: "text", text: cleanPrompt });
-    input = parts;
-  } else {
-    input = cleanPrompt;
-  }
-
-  const payload: Record<string, unknown> = {
-    model: OMNI_MODEL_ID,
-    input,
-    response_format: {
-      type: "video",
-      delivery: params.delivery ?? "uri",
-      duration: `${safeDuration}s`,
-      resolution: params.resolution,
-      aspect_ratio: params.aspectRatio,
-    },
-    background: true,
-    store: true,
-  };
-
-  if (params.previousInteractionId?.trim()) {
-    payload.previous_interaction_id = params.previousInteractionId.trim();
-  }
-
-  return payload;
-}
-
-export interface ParsedOmniInteraction {
-  id: string;
-  status: string;
-  done: boolean;
-  failed: boolean;
-  videoBase64?: string;
-  videoMime?: string;
-  fileUri?: string;
-  error?: string;
-}
-
-/**
- * Robustly extracts status, inline base64 MP4, or Files API URI from a Gemini Interactions API response
- * (supports both REST `steps[].content[]` and `outputs[]` / `output_video` shapes).
- */
-export function extractOmniVideoFromInteraction(raw: unknown): ParsedOmniInteraction {
-  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const id = String(obj.id || obj.name || "").trim();
-  const status = String(obj.status || "unknown").toLowerCase();
-  const errObj = obj.error as Record<string, unknown> | string | undefined;
-  const errFromSteps = (() => {
-    if (!Array.isArray(obj.steps)) return undefined;
-    for (const step of obj.steps) {
-      if (!step || typeof step !== "object") continue;
-      const s = step as Record<string, unknown>;
-      const se = s.error as Record<string, unknown> | string | undefined;
-      if (typeof se === "string" && se.trim()) return se;
-      if (se && typeof se === "object") {
-        const m = se.message || se.reason;
-        if (typeof m === "string" && m.trim()) return m;
-      }
-      for (const key of ["failureReason", "failure_reason", "reason"]) {
-        const v = s[key];
-        if (typeof v === "string" && v.trim()) return v;
-      }
-    }
-    return undefined;
-  })();
-  const topReason = [obj.failureReason, obj.failure_reason, obj.reason].find(
-    (v): v is string => typeof v === "string" && v.trim().length > 0,
-  );
-  const errorMsg =
-    typeof errObj === "string"
-      ? errObj
-      : errObj && typeof errObj === "object"
-        ? String(errObj.message || JSON.stringify(errObj))
-        : (errFromSteps ?? topReason);
-
-  let videoBase64: string | undefined;
-  let videoMime: string | undefined;
-  let fileUri: string | undefined;
-
-  const inspectContentItem = (item: unknown) => {
-    if (!item || typeof item !== "object") return;
-    const part = item as Record<string, unknown>;
-    const pType = String(part.type || "").toLowerCase();
-    const mime = String(part.mime_type || part.mimeType || "").toLowerCase();
-    if (pType === "video" || mime.startsWith("video/")) {
-      if (!fileUri && typeof part.uri === "string" && part.uri.trim()) {
-        fileUri = part.uri.trim();
-      }
-      if (!videoBase64 && typeof part.data === "string" && part.data.trim()) {
-        videoBase64 = part.data.trim();
-        videoMime = mime || "video/mp4";
-      }
-    }
-  };
-
-  // Official REST structure: steps[] -> { type: "model_output", content: [{ type: "video", uri | data }] }
-  if (Array.isArray(obj.steps)) {
-    for (const step of obj.steps) {
-      if (!step || typeof step !== "object") continue;
-      const s = step as Record<string, unknown>;
-      if (Array.isArray(s.content)) {
-        for (const item of s.content) inspectContentItem(item);
-      }
-    }
-  }
-
-  // Alternate / SDK-serialized outputs[] or output_video
-  if (Array.isArray(obj.outputs)) {
-    for (const item of obj.outputs) inspectContentItem(item);
-  }
-  if (obj.output_video && typeof obj.output_video === "object") {
-    inspectContentItem({ type: "video", ...(obj.output_video as Record<string, unknown>) });
-  }
-
-  const failed = status === "failed" || status === "cancelled" || status === "canceled" || Boolean(errorMsg);
-  const done = status === "completed" || status === "succeeded" || Boolean(videoBase64 || fileUri);
-
-  return {
-    id,
-    status,
-    done,
-    failed,
-    videoBase64,
-    videoMime: videoMime || "video/mp4",
-    fileUri,
-    // Jangan pernah menelan alasan kegagalan: tanpa ini UI hanya bisa
-    // menampilkan "Generasi video Omni 1.2 gagal." tanpa penyebab.
-    error: errorMsg ?? (failed ? `Status interaksi Omni 1.2: ${status || "tidak diketahui"}` : undefined),
-  };
-}
-
-/**
- * Generates a ready-to-paste Master Prompt for Antigravity or Gemini chat to animate the entire storyboard.
+ * Generates a ready-to-paste Master Prompt for Antigravity or Google Flow to animate the entire storyboard.
  */
 export function buildAntigravityGeminiHandoff(project: NmcProject, plans: OmniClipPlan[]): string {
   const sb = ensureStoryboard(project);
@@ -589,17 +405,17 @@ export function buildAntigravityGeminiHandoff(project: NmcProject, plans: OmniCl
   const totalSec = plans.reduce((s, p) => s + p.durationSec, 0);
 
   const lines: string[] = [
-    `# Permintaan Animasi Storyboard (Antigravity / Gemini / Omni 1.2 Flash)`,
+    `# Permintaan Animasi Storyboard (Google Flow / Veo 3.1)`,
     "",
     `Tolong animasikan seluruh storyboard proyek **"${project.name}"** menjadi video sinematik lengkap dengan audio & dialog yang tersinkronisasi.`,
     "",
     `- **Gaya Visual Wajib:** ${sb.visualStyle}`,
     `- **Rasio:** ${sb.aspectRatio} · **Total Segmen:** ${segments.length} · **Total Klip Rencana:** ${plans.length} (~${totalSec} detik)`,
-    `- **Target Model Video:** \`${OMNI_MODEL_ID}\` (Gemini Omni 1.2 Flash — mendukung 3–15 dtk/klip, interpolasi First→Last Frame 3–10 dtk, dan hingga 6 gambar acuan per klip)`,
+    `- **Target Model Video:** Google Flow / Veo 3.1 (interpolasi Frame Awal → Frame Akhir 8 dtk per klip)`,
     "",
     `## Instruksi Kerja`,
     `1. Gunakan file keyframe pada folder \`keyframes/\` (dan acuan karakter ACC pada \`assets/\`) dari paket ZIP terlampir agar wajah, pakaian, dan pencahayaan tetap 100% konsisten.`,
-    `2. Animasikan setiap klip di bawah secara berurutan menggunakan \`${OMNI_MODEL_ID}\` (atau FFmpeg + TTS + gerak kamera sinematik jika berjalan lokal di Antigravity).`,
+    `2. Animasikan setiap klip di bawah secara berurutan menggunakan Google Flow (Veo 3.1) atau pipeline render lokal 3D/Motion.`,
     `3. Gabungkan seluruh klip menjadi satu video MP4 utuh beresolusi 1080p dengan transisi halus dan audio seimbang.`,
     "",
     `## Daftar Klip & Prompt Siap Jalan`,
@@ -610,7 +426,7 @@ export function buildAntigravityGeminiHandoff(project: NmcProject, plans: OmniCl
       "",
       `### Klip ${String(idx + 1).padStart(2, "0")} — ${plan.label} (${plan.durationSec} dtk · ${plan.resolution})`,
       `- **Gambar Input (${plan.images.length}):** ${plan.images.map((im) => `\`${im.fileName}\``).join(", ") || "(Text-to-Video)"}`,
-      `- **Prompt Omni 1.2 Flash:**`,
+      `- **Prompt Animasi:**`,
       "```text",
       plan.prompt,
       "```",
@@ -623,11 +439,11 @@ export function buildAntigravityGeminiHandoff(project: NmcProject, plans: OmniCl
 export function buildOmniPromptsMarkdown(project: NmcProject, plans: OmniClipPlan[]): string {
   const sb = ensureStoryboard(project);
   const lines: string[] = [
-    `# Prompt Animasi Gemini Omni 1.2 Flash — ${project.name}`,
+    `# Prompt Animasi Google Flow / Veo 3.1 - ${project.name}`,
     "",
-    `- Model: \`${OMNI_MODEL_ID}\` (Google Flow / Google Vids / Gemini App / Interactions API)`,
+    `- Model: Google Flow (Veo 3.1 Lite / Veo 3.1 Fast)`,
     `- Rasio: \`${sb.aspectRatio}\` · Gaya Visual: ${sb.visualStyle}`,
-    `- Catatan: Lampirkan gambar keyframe sesuai urutan di bawah — prompt sudah memakai natural-language binding resmi Omni 1.2 Flash (tanpa tag usang).`,
+    `- Catatan: Lampirkan gambar keyframe sesuai urutan di bawah untuk interpolasi Frame Awal → Frame Akhir.`,
     "",
   ];
 
@@ -757,7 +573,7 @@ export function buildFlowConnectorCliCommand(
     wait?: boolean;
   },
 ): string {
-  const model: FlowConnectorVideoModel = options.model ?? "omni-flash";
+  const model: FlowConnectorVideoModel = options.model ?? "veo-3.1-lite";
   const mode = plan.images.length > 0 ? "flow-frame-to-video" : "flow-text-to-video";
   const safePrompt = plan.prompt
     .replace(/\\/g, "\\\\")
@@ -780,9 +596,6 @@ export function buildFlowConnectorCliCommand(
 
   parts.push(`--model ${model}`);
   parts.push(`--aspect-ratio ${plan.aspectRatio}`);
-  if (model === "omni-flash") {
-    parts.push(`--duration ${plan.durationSec}`);
-  }
   parts.push(`--resolution ${resFlag}`);
   parts.push(`--index ${options.index}`);
   parts.push(`--folder ${options.folderSlug}`);
@@ -802,15 +615,15 @@ export function buildFlowConnectorAgentPrompt(
   options?: { model?: FlowConnectorVideoModel },
 ): string {
   const sb = ensureStoryboard(project);
-  const model: FlowConnectorVideoModel = options?.model ?? "omni-flash";
+  const model: FlowConnectorVideoModel = options?.model ?? "veo-3.1-lite";
   const folderSlug = buildFlowConnectorFolderSlug(project.name);
 
   const lines: string[] = [
-    `# Otomatisasi Google Flow via Flow Connector — ${project.name}`,
+    `# Otomatisasi Google Flow via Flow Connector - ${project.name}`,
     "",
     `Tolong jalankan animasi otomatis seluruh segmen proyek **"${project.name}"** di Google Flow menggunakan **Flow Connector** (\`flow-auto\` / MCP \`flow-connector\`).`,
     "",
-    `- **Model Target:** \`${model}\` (${model === "omni-flash" ? "Omni 1.2 Flash · mendukung Frame Awal & Akhir + durasi fleksibel" : "Veo 3.1 · 8 dtk · Frame Awal & Akhir"})`,
+    `- **Model Target:** \`${model}\` (Veo 3.1 · 8 dtk · Frame Awal & Akhir)`,
     `- **Rasio:** \`${sb.aspectRatio}\` · **Total Klip:** ${plans.length}`,
     `- **Folder Unduhan Wajib (\`--folder\`):** \`${folderSlug}\` (agar nmcGen otomatis menangkap semua MP4 via Pantau Downloads)`,
     "",
@@ -852,7 +665,7 @@ export function buildFlowConnectorRunnerScript(
   plans: OmniClipPlan[],
   options?: { model?: FlowConnectorVideoModel },
 ): string {
-  const defaultModel: FlowConnectorVideoModel = options?.model ?? "omni-flash";
+  const defaultModel: FlowConnectorVideoModel = options?.model ?? "veo-3.1-lite";
   const folderSlug = buildFlowConnectorFolderSlug(project.name);
 
   const manifest = plans.map((plan, idx) => ({
@@ -957,9 +770,6 @@ export function buildFlowConnectorRunnerScript(
     "    }",
     '    args.push("--model", opts.model);',
     '    args.push("--aspect-ratio", job.aspectRatio);',
-    '    if (opts.model === "omni-flash") {',
-    '      args.push("--duration", String(job.durationSec));',
-    "    }",
     '    args.push("--resolution", job.resolution);',
     '    args.push("--index", String(job.index));',
     '    args.push("--folder", opts.folder);',
@@ -1025,7 +835,7 @@ export function buildFlowConnectorCommandWrapper(): string {
 }
 
 /**
- * Packages the full Antigravity / Gemini / Flow Connector / Omni 1.2 Flash animation kit into a zero-dependency ZIP.
+ * Packages the Google Flow / Veo 3.1 animation handoff kit into a zero-dependency ZIP.
  */
 export function buildOmniAnimationPackZip(
   project: NmcProject,
@@ -1033,15 +843,15 @@ export function buildOmniAnimationPackZip(
   options?: { flowModel?: FlowConnectorVideoModel },
 ): Uint8Array {
   const sb = ensureStoryboard(project);
-  const flowModel: FlowConnectorVideoModel = options?.flowModel ?? "omni-flash";
+  const flowModel: FlowConnectorVideoModel = options?.flowModel ?? "veo-3.1-lite";
   const entries: ZipEntryInput[] = [
     { name: "run_flow_connector.mjs", data: buildFlowConnectorRunnerScript(project, plans, { model: flowModel }) },
     { name: "run_flow_connector.bat", data: buildFlowConnectorBatWrapper() },
     { name: "run_flow_connector.command", data: buildFlowConnectorCommandWrapper() },
     { name: "FLOW_CONNECTOR_PROMPT.md", data: buildFlowConnectorAgentPrompt(project, plans, { model: flowModel }) },
     { name: "ANTIGRAVITY_ANIMATE_PROMPT.md", data: buildAntigravityGeminiHandoff(project, plans) },
-    { name: "OMNI_1.2_PROMPTS.md", data: buildOmniPromptsMarkdown(project, plans) },
-    { name: "omni_batch_jobs.json", data: buildOmniBatchJobsJson(project, plans) },
+    { name: "FLOW_PROMPTS.md", data: buildOmniPromptsMarkdown(project, plans) },
+    { name: "flow_batch_jobs.json", data: buildOmniBatchJobsJson(project, plans) },
   ];
 
   const addedPaths = new Set<string>();

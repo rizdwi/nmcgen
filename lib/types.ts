@@ -4,6 +4,17 @@ export type NodeKind = "script" | "asset" | "segment" | "audio" | "assembly" | "
 export type AspectRatio = "9:16" | "16:9";
 export type ImageAspect = "16:9" | "9:16" | "3:4" | "1:1";
 export type StoryboardStep = "script" | "assets" | "storyboard" | "animate";
+export type StoryGenre = "umum" | "science" | "komedi" | "horror" | "history";
+export type StoryEmotion =
+  | "neutral"
+  | "curious"
+  | "suspense"
+  | "fear"
+  | "shock"
+  | "angry"
+  | "sad"
+  | "menace"
+  | "happy";
 export type AssetCategory = "character" | "location" | "prop";
 export type ShotSize = "WS" | "MS" | "MCU" | "CU" | "ECU";
 export type CameraAngle = "Front" | "Side 90" | "Rear 3/4" | "High" | "Low";
@@ -76,6 +87,9 @@ export interface CharacterAnchorProfile {
   accessory?: CharacterAnchorAccessory;
   signatureProp?: CharacterAnchorProp;
   distinctiveNotes?: string;
+  personality?: string;
+  speechStyle?: string;
+  signatureGestures?: string;
 }
 
 export interface StoryAsset {
@@ -116,7 +130,11 @@ export interface StoryFrame {
   title: string;
   scriptExcerpt: string;
   sceneSummary: string;
+  narration?: string;
   dialogue: string;
+  speakerAssetId?: string;
+  emotion?: StoryEmotion;
+  durationSec?: number;
   shotSize: ShotSize;
   cameraAngle: CameraAngle;
   assetIds: string[];
@@ -129,6 +147,7 @@ export interface StoryFrame {
 
 export interface StoryboardData {
   step: StoryboardStep;
+  genre?: StoryGenre;
   idea: string;
   storySpine?: string; // Benang merah 1 kesatuan cerita (Tokoh & Tujuan -> Konflik -> Titik Balik -> Resolusi)
   aspectRatio: AspectRatio;

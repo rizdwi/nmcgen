@@ -834,9 +834,43 @@ export default function CharacterAnchorModal({
                   </div>
                 </div>
 
+                {/* Living Character Personality & Acting */}
+                <div className="anchorSection">
+                  <span className="fieldLabel">4. Sifat &amp; Akting (Biar Karakter Hidup)</span>
+                  <div className="anchorFieldGrid2">
+                    <label className="anchorField">
+                      <span className="fieldHint">Sifat / Pembawaan</span>
+                      <input
+                        className="input inputSm"
+                        value={profile.personality || ""}
+                        onChange={(e) => patchProfile({ personality: e.target.value })}
+                        placeholder="Mis. penasaran, ekspresif, gampang panik"
+                      />
+                    </label>
+                    <label className="anchorField">
+                      <span className="fieldHint">Gaya Bicara Khas</span>
+                      <input
+                        className="input inputSm"
+                        value={profile.speechStyle || ""}
+                        onChange={(e) => patchProfile({ speechStyle: e.target.value })}
+                        placeholder="Mis. ceplas-ceplos, lugas pakai analogi"
+                      />
+                    </label>
+                  </div>
+                  <label className="anchorField">
+                    <span className="fieldHint">Gestur &amp; Ekspresi Khas</span>
+                    <input
+                      className="input inputSm"
+                      value={profile.signatureGestures || ""}
+                      onChange={(e) => patchProfile({ signatureGestures: e.target.value })}
+                      placeholder="Mis. sering angkat alis, menunjuk objek, tatapan datar saat kaget"
+                    />
+                  </label>
+                </div>
+
                 {/* Indonesian Voice Profile */}
                 <div className="anchorSection">
-                  <span className="fieldLabel">4. Profil Suara Dialog Indonesia (Story3D Lip-Sync)</span>
+                  <span className="fieldLabel">5. Profil Suara Dialog Indonesia (Story3D Lip-Sync)</span>
                   <div className="anchorFieldGrid3">
                     <label className="anchorField">
                       <span className="fieldHint">Suara Neural ID</span>

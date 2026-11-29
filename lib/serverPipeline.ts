@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -138,22 +138,5 @@ export async function detectRuntime(): Promise<RuntimeStatus> {
       openai: Boolean(openAiKey),
     },
   };
-}
-
-export async function readBundledScripts(): Promise<{ renderPy: string; capcutPy: string; motionCdpPy: string }> {
-  if (isServerlessRuntime()) {
-    return { renderPy: "", capcutPy: "", motionCdpPy: "" };
-  }
-  try {
-    const scriptsDir = path.resolve(process.cwd(), "public", "scripts");
-    const [renderPy, capcutPy, motionCdpPy] = await Promise.all([
-      readFile(path.join(scriptsDir, "render_ffmpeg.py"), "utf-8"),
-      readFile(path.join(scriptsDir, "build_capcut_draft.py"), "utf-8"),
-      readFile(path.join(scriptsDir, "render_motion_cdp.py"), "utf-8").catch(() => ""),
-    ]);
-    return { renderPy, capcutPy, motionCdpPy };
-  } catch {
-    return { renderPy: "", capcutPy: "", motionCdpPy: "" };
-  }
 }
 

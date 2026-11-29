@@ -1,7 +1,14 @@
 "use client";
-import React, { useMemo, useState } from "react";
-import type { AspectRatio, ProviderProfile, StoryboardData, StorySegment } from "@/lib/types";
+import React, { useEffect, useMemo, useState } from "react";
+import type { AspectRatio, ProviderProfile, StoryAsset, StoryboardData, StoryGenre, StorySegment } from "@/lib/types";
 import { matchVisualStylePreset, uid, VISUAL_STYLE_PRESETS } from "@/lib/presets";
+import { getGenreRulebook, STORY_GENRE_LIST } from "@/lib/genreRules";
+import {
+  applyAnchorAssetToList,
+  loadSavedCharacterAnchors,
+  savedAnchorToStoryAsset,
+  type SavedCharacterAnchor,
+} from "@/lib/characterAnchor";
 import { callAi } from "@/lib/storage";
 import {
   auditStoryCoherence,
@@ -10,8 +17,10 @@ import {
   clampTargetPanels,
   extractStorySpineFromScript,
   formatSegmentsToScript,
+  getSelectedAssetImage,
   parseScriptIntoSegments,
 } from "@/lib/storyboard";
+import CharacterAnchorModal, { type CharacterAnchorSaveDraft } from "./CharacterAnchorModal";
 import { ArrowRightIcon, CheckIcon, PlusIcon, SparklesIcon, TrashIcon } from "./Icons";
 
 interface ScriptStepProps {
@@ -65,6 +74,20 @@ export default function ScriptStep({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [reviseNote, setReviseNote] = useState("");
+  const [anchorModalOpen, setAnchorModalOpen] = useState(false);
+  const [editingAnchor, setEditingAnchor] = useState<StoryAsset | null>(null);
+  const [savedLibrary, setSavedLibrary] = useState<SavedCharacterAnchor[]>([]);
+
+  useEffect(() => {
+    setSavedLibrary(loadSavedCharacterAnchors());
+  }, [anchorModalOpen]);
+
+  const activeGenre: StoryGenre = sb.genre ?? "umum";
+  const genreRule = getGenreRulebook(activeGenre);
+  const lockedCharacters = useMemo(
+    () => sb.assets.filter((a) => a.category === "character" && (a.isAnchor || Boolean(a.anchorProfile))),
+    [sb.assets],
+  );
 
   const isBusy = Boolean(busy || externalBusy);
   const selectedPresetId = matchVisualStylePreset(sb.visualStyle);
@@ -72,9 +95,53 @@ export default function ScriptStep({
   const wordCount = sb.scriptText.trim() ? sb.scriptText.trim().split(/\s+/).length : 0;
   const totalTargetPanels = segments.reduce((sum, s) => sum + clampTargetPanels(s.targetPanels), 0);
   const coherence = useMemo(
-    () => auditStoryCoherence({ scriptText: sb.scriptText, segments, storySpine: sb.storySpine, frames: sb.frames }),
-    [sb.scriptText, segments, sb.storySpine, sb.frames],
+    () =>
+      auditStoryCoherence({
+        scriptText: sb.scriptText,
+        segments,
+        storySpine: sb.storySpine,
+        frames: sb.frames,
+        genre: activeGenre,
+        assets: sb.assets,
+      }),
+    [sb.scriptText, segments, sb.storySpine, sb.frames, activeGenre, sb.assets],
   );
+
+  const handleSelectGenre = (nextGenre: StoryGenre) => {
+    const rule = getGenreRulebook(nextGenre);
+    const recPreset = VISUAL_STYLE_PRESETS.find((p) => p.id === rule.recommendedVisualStyleId);
+    const curIsPreset = selectedPresetId !== "custom";
+    onPatchSb({
+      genre: nextGenre,
+      ...(curIsPreset && recPreset ? { visualStyle: recPreset.prompt } : {}),
+    });
+  };
+
+  const handleSaveAnchorFromModal = (draft: CharacterAnchorSaveDraft) => {
+    const nextAssets = applyAnchorAssetToList(sb.assets, draft);
+    onPatchSb({ assets: nextAssets });
+    setAnchorModalOpen(false);
+    setEditingAnchor(null);
+    setSavedLibrary(loadSavedCharacterAnchors());
+    setNotice(`Karakter tetap "${draft.name}" dikunci di proyek ini. AI naskah akan langsung memakainya.`);
+  };
+
+  const handleAttachSavedAnchor = (saved: SavedCharacterAnchor) => {
+    const exists = sb.assets.some(
+      (a) => a.category === "character" && a.name.trim().toLowerCase() === saved.name.trim().toLowerCase(),
+    );
+    if (exists) {
+      setNotice(`Karakter "${saved.name}" sudah terpasang di proyek ini.`);
+      return;
+    }
+    const asset = savedAnchorToStoryAsset(saved, uid());
+    onPatchSb({ assets: [asset, ...sb.assets] });
+    setNotice(`Karakter tetap "${saved.name}" diambil dari pustaka dan dikunci untuk naskah ini.`);
+  };
+
+  const handleRemoveLockedAnchor = (assetId: string) => {
+    onPatchSb({ assets: sb.assets.filter((a) => a.id !== assetId) });
+  };
 
   const commitSegments = (nextList: StorySegment[]) => {
     const normalized = nextList.map((s, idx) => ({
@@ -130,15 +197,17 @@ export default function ScriptStep({
       setError("Tulis ide cerita terlebih dahulu sebelum generate naskah.");
       return;
     }
-    setBusy("Menyusun benang merah & naskah 4 babak sebab–akibat dari ide cerita...");
+    setBusy(`Menyusun benang merah & naskah tema ${genreRule.label}...`);
     setError("");
     setNotice("");
     try {
       const built = buildGenerateScriptPrompt({
         projectName: projectName.trim() || "Proyek Storyboard",
         idea,
+        genre: activeGenre,
         visualStyle: sb.visualStyle,
         aspectRatio: sb.aspectRatio,
+        lockedCharacters,
       });
       const res = await callAi(textProfile, "text", built);
       if (res.discovered) onSyncDiscoveredModels(textProfile.id, res.discovered);
@@ -186,9 +255,11 @@ export default function ScriptStep({
       const built = buildReviseScriptPrompt({
         projectName: projectName.trim() || "Proyek Storyboard",
         idea: sb.idea,
+        genre: activeGenre,
         storySpine: sb.storySpine,
         currentScript: sb.scriptText,
         instruction,
+        lockedCharacters,
       });
       const res = await callAi(textProfile, "text", built);
       if (res.discovered) onSyncDiscoveredModels(textProfile.id, res.discovered);
@@ -272,8 +343,130 @@ export default function ScriptStep({
               value={projectName}
               disabled={isBusy}
               onChange={(e) => onRenameProject(e.target.value)}
-              placeholder="Contoh: Subuh di Kampung Asing"
+              placeholder="Contoh: Kenapa Langit Berwarna Biru?"
             />
+          </div>
+
+          {/* Theme / Genre Rulebook Selector */}
+          <div className="fieldGroup">
+            <span className="fieldLabel">Jenis Tema Video (Aturan Narasi Otomatis)</span>
+            <div className="genrePickerGrid" role="radiogroup" aria-label="Pilih tema video">
+              {STORY_GENRE_LIST.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={activeGenre === g.id}
+                  className="genreChipBtn"
+                  data-active={activeGenre === g.id}
+                  disabled={isBusy}
+                  onClick={() => handleSelectGenre(g.id)}
+                >
+                  <strong>{g.badge}</strong>
+                  <span>{g.label}</span>
+                </button>
+              ))}
+            </div>
+            <div className="genreRuleBox">
+              <div className="metaInline" style={{ justifyContent: "space-between", width: "100%" }}>
+                <strong>Aturan {genreRule.label}</strong>
+                <span className="metaTag mono">{genreRule.voiceBalanceLabel}</span>
+              </div>
+              <p className="fieldHint" style={{ margin: 0 }}>
+                Alur wajib: <strong>{genreRule.actTitles.join(" -> ")}</strong>. {genreRule.summary}
+              </p>
+              <details className="subtleDetails" style={{ marginTop: 4 }}>
+                <summary>Lihat aturan lengkap &amp; larangan tema {genreRule.badge}</summary>
+                <div className="subtleDetailsBody">
+                  <ul className="genreRuleList">
+                    {genreRule.scriptRules.map((r, i) => (
+                      <li key={`sr-${i}`}>{r}</li>
+                    ))}
+                    {genreRule.forbiddenRules.map((f, i) => (
+                      <li key={`fr-${i}`} className="genreForbidItem">
+                        {f}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          {/* Reusable Locked Character Anchors right in Step 1 */}
+          <div className="fieldGroup">
+            <div className="metaInline" style={{ justifyContent: "space-between", width: "100%" }}>
+              <span className="fieldLabel">Karakter Tetap / Anchor ({lockedCharacters.length} terkunci)</span>
+              <button
+                type="button"
+                className="btn btnSm"
+                disabled={isBusy}
+                onClick={() => {
+                  setEditingAnchor(null);
+                  setAnchorModalOpen(true);
+                }}
+              >
+                <PlusIcon size={13} />
+                <span>Buat / Kelola Karakter</span>
+              </button>
+            </div>
+
+            {lockedCharacters.length > 0 ? (
+              <div className="lockedCastRow">
+                {lockedCharacters.map((c) => {
+                  const thumb = getSelectedAssetImage(c);
+                  return (
+                    <div key={c.id} className="lockedCastPill">
+                      {thumb ? <img src={thumb} alt={c.name} width={34} height={34} className="lockedCastThumb" /> : null}
+                      <div className="lockedCastInfo">
+                        <strong>{c.name}</strong>
+                        <span>{c.anchorProfile?.personality || c.roleInScript}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btnGhost btnSm"
+                        onClick={() => {
+                          setEditingAnchor(c);
+                          setAnchorModalOpen(true);
+                        }}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btnGhost btnSm"
+                        aria-label={`Lepas karakter ${c.name}`}
+                        onClick={() => handleRemoveLockedAnchor(c.id)}
+                      >
+                        <TrashIcon size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="fieldHint" style={{ margin: 0 }}>
+                Opsional: kunci karakter/host tetap sejak awal agar wajah, kostum, sifat, dan suaranya tidak berubah di
+                semua adegan maupun episode lain.
+              </p>
+            )}
+
+            {savedLibrary.length > 0 ? (
+              <div className="savedAnchorQuickRow">
+                <span className="fieldHint">Ambil dari Pustaka:</span>
+                {savedLibrary.slice(0, 6).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="btn btnGhost btnSm"
+                    disabled={isBusy}
+                    onClick={() => handleAttachSavedAnchor(item)}
+                  >
+                    + {item.name}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
 
           <div className="fieldGroup">
@@ -644,6 +837,16 @@ export default function ScriptStep({
           </div>
         </section>
       </div>
+
+      <CharacterAnchorModal
+        open={anchorModalOpen}
+        initialAsset={editingAnchor}
+        onClose={() => {
+          setAnchorModalOpen(false);
+          setEditingAnchor(null);
+        }}
+        onSave={handleSaveAnchorFromModal}
+      />
     </div>
   );
 }

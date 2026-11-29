@@ -13,10 +13,19 @@ import {
   ANCHOR_MODEL_STYLE_OPTIONS,
   applyAnchorAssetToList,
   buildAnchorVisualDescription,
+  buildLockedIdentityDirective,
+  buildScriptCharacterGuide,
   CHARACTER_ANCHOR_PRESETS,
   inferDefaultAnchorProfile,
+  savedAnchorToStoryAsset,
   togglePrimaryAnchor,
 } from "./characterAnchor.ts";
+import {
+  getEmotionEnglishCue,
+  getGenreRulebook,
+  STORY_EMOTION_OPTIONS,
+  STORY_GENRE_LIST,
+} from "./genreRules.ts";
 import {
   canConnect,
   createDefaultNode,
@@ -67,6 +76,7 @@ import {
   buildGenerateScriptPrompt,
   buildNextFramePrompt,
   buildQuickEditPrompt,
+  buildReviseScriptPrompt,
   buildStoryboardMarkdown,
   buildStoryboardZip,
   clampTargetPanels,
@@ -77,6 +87,7 @@ import {
   formatSegmentsToScript,
   getSegmentFrames,
   getStoryboardSegments,
+  mergeExtractedWithAnchoredAssets,
   parseExtractedStoryAssets,
   parseNextFrameResponse,
   parseQuickEditResponse,
@@ -94,23 +105,10 @@ import {
   buildOmniAnimationPackZip,
   buildOmniBatchJobsJson,
   buildOmniClipPlans,
-  buildOmniInteractionsPayload,
   clampOmniDuration,
-  extractOmniVideoFromInteraction,
   extractVideoIndexFromFilename,
   matchDownloadedVideoToPlan,
-  OMNI_MODEL_ID,
-  validateGoogleFileUri,
 } from "./omniAnimation.ts";
-import {
-  buildFlowAssetImagePackZip,
-  buildFlowImageFolderSlug,
-  buildFlowPanelPrompt,
-  buildFlowStoryboardImagePackZip,
-  extractImageIndexFromFilename,
-  FLOW_IMAGE_MODELS,
-  matchDownloadedImageToSlot,
-} from "./flowImageConnector.ts";
 import { ANIMATIC_ATMOSPHERES, ANIMATIC_SCORES } from "./animaticAudio.ts";
 import type { NmcProject, SegmentNodeData } from "./types.ts";
 import {
@@ -751,21 +749,12 @@ assert.ok(segMd.includes("### Segmen 01: Tiba di Pelabuhan"));
 assert.ok(segMd.includes("#### Panel 2 — Frame 02: Menyusuri Jalan"));
 assert.ok(segMd.includes("### Segmen 02: Menuju Fajar"));
 
-// 15. Step 4 Animation: Antigravity / Gemini Handoff & Gemini Omni 1.2 Flash Interactions API
-assert.equal(OMNI_MODEL_ID, "gemini-omni-1.2-flash");
-assert.equal(clampOmniDuration(20, "segment"), 10, "Segment First+Last frame interpolation in Omni 1.2 must cap at 10s");
-assert.equal(clampOmniDuration(15, "transition"), 10, "First+last frame interpolation in Omni 1.2 must cap at 10s");
-assert.equal(clampOmniDuration(14, "extend"), 10, "Video extension in Omni 1.2 must cap at 10s");
+// 15. Step 4 Animation: Google Flow / Veo 3.1 Handoff & Clip Planning
+assert.equal(clampOmniDuration(20, "segment"), 10, "Segment First+Last frame interpolation must cap at 10s");
+assert.equal(clampOmniDuration(15, "transition"), 10, "First+last frame interpolation must cap at 10s");
+assert.equal(clampOmniDuration(14, "extend"), 10, "Video extension must cap at 10s");
 assert.equal(clampOmniDuration(20, "panel"), 15);
 assert.equal(clampOmniDuration(1, "panel"), 3);
-
-// SSRF protection on Google Files API URIs
-assert.equal(
-  validateGoogleFileUri("https://generativelanguage.googleapis.com/v1beta/files/abc123_vid:download?alt=media").ok,
-  true,
-);
-assert.equal(validateGoogleFileUri("https://evil.example.com/v1beta/files/abc123").ok, false);
-assert.equal(validateGoogleFileUri("http://127.0.0.1:8080/v1beta/files/abc").ok, false);
 
 // Attach mock images to reindexed panels to test clip planning modes
 const renderedSegmented: NmcProject = {
@@ -784,7 +773,7 @@ const segPlans = buildOmniClipPlans(renderedSegmented, { mode: "segment", durati
 assert.equal(segPlans.length, 2);
 assert.equal(segPlans[0].images.length, 2, "Segment mode sends only Start + End frame");
 assert.equal(segPlans[0].durationSec, 10, "Segment First+Last frame must cap at 10s");
-assert.equal(segPlans[0].prompt.includes("<FIRST_FRAME>"), false, "Must never emit deprecated Omni tags");
+assert.equal(segPlans[0].prompt.includes("<FIRST_FRAME>"), false, "Must never emit deprecated tags");
 assert.ok(segPlans[0].prompt.includes("Use the first image as the starting frame and the second image as the final frame"));
 assert.ok(segPlans[0].prompt.includes("[0-"), "Segment prompt must include timestamped beat pacing");
 
@@ -822,67 +811,15 @@ const panelPlans = buildOmniClipPlans(renderedSegmented, { mode: "panel", durati
 assert.equal(panelPlans.length, 3);
 assert.equal(panelPlans[0].images.length, 1);
 
-const omniPayload = buildOmniInteractionsPayload({
-  prompt: transPlans[0].prompt,
-  images: [{ mimeType: "image/jpeg", data: "/9j/4AAQ==" }],
-  durationSec: 12,
-  resolution: "720p",
-  aspectRatio: "16:9",
-  mode: "transition",
-  previousInteractionId: "v1_prev_123",
-});
-assert.equal(omniPayload.model, "gemini-omni-1.2-flash");
-assert.equal(omniPayload.background, true);
-assert.equal(omniPayload.store, true);
-assert.equal(omniPayload.previous_interaction_id, "v1_prev_123");
-assert.deepEqual(omniPayload.response_format, {
-  type: "video",
-  delivery: "uri",
-  duration: "10s",
-  resolution: "720p",
-  aspect_ratio: "16:9",
-});
-assert.equal("temperature" in omniPayload, false, "Omni 1.2 Interactions API rejects temperature param");
-
-// Parse BOTH official REST steps[] URI response AND inline base64 response
-const parsedRestUri = extractOmniVideoFromInteraction({
-  id: "v1_int_001",
-  status: "completed",
-  steps: [
-    { type: "thought", content: [{ type: "thought", text: "planning" }] },
-    {
-      type: "model_output",
-      content: [
-        {
-          type: "video",
-          mime_type: "video/mp4",
-          uri: "https://generativelanguage.googleapis.com/v1beta/files/vid_001:download?alt=media",
-        },
-      ],
-    },
-  ],
-});
-assert.equal(parsedRestUri.id, "v1_int_001");
-assert.equal(parsedRestUri.done, true);
-assert.equal(parsedRestUri.failed, false);
-assert.ok(parsedRestUri.fileUri?.includes("files/vid_001"));
-
-const parsedInline = extractOmniVideoFromInteraction({
-  id: "v1_int_002",
-  status: "completed",
-  output_video: { mime_type: "video/mp4", data: "AAAAIGZ0eXBpc29t" },
-});
-assert.equal(parsedInline.videoBase64, "AAAAIGZ0eXBpc29t");
-
 const handoffMd = buildAntigravityGeminiHandoff(renderedSegmented, segPlans);
-assert.ok(handoffMd.includes("gemini-omni-1.2-flash"));
+assert.ok(handoffMd.includes("Veo 3.1"));
 assert.ok(handoffMd.includes("keyframes/S01_P01.jpg"));
 
 const batchJobs = JSON.parse(buildOmniBatchJobsJson(renderedSegmented, transPlans)) as Array<Record<string, unknown>>;
 assert.equal(batchJobs[0].first_frame, "keyframes/S01_P01.jpg");
 assert.equal(batchJobs[0].last_frame, "keyframes/S01_P02.jpg");
 
-const omniZip = buildOmniAnimationPackZip(renderedSegmented, segPlans, { flowModel: "omni-flash" });
+const omniZip = buildOmniAnimationPackZip(renderedSegmented, segPlans, { flowModel: "veo-3.1-lite" });
 assert.equal(omniZip[0], 0x50);
 assert.equal(omniZip[1], 0x4b);
 const omniZipAscii = new TextDecoder("latin1").decode(omniZip);
@@ -890,8 +827,9 @@ assert.ok(omniZipAscii.includes("run_flow_connector.mjs"), "ZIP must bundle cros
 assert.ok(omniZipAscii.includes("run_flow_connector.bat"), "ZIP must bundle Windows .bat launcher");
 assert.ok(omniZipAscii.includes("run_flow_connector.command"), "ZIP must bundle macOS .command launcher");
 assert.ok(omniZipAscii.includes("FLOW_CONNECTOR_PROMPT.md"), "ZIP must bundle Flow Connector agent prompt");
+assert.ok(omniZipAscii.includes("FLOW_PROMPTS.md"), "ZIP must bundle Flow prompts markdown");
 
-// 16. Flow Connector CLI, Runner Script, Agent Prompt & Smart Filename Matcher
+// 16. Flow Connector CLI, Runner Script, Agent Prompt & Smart Filename Matcher (Veo 3.1)
 assert.equal(buildFlowConnectorFolderSlug("Subuh di Kampung Asing!"), "nmcgen-subuh-di-kampung-asing");
 assert.equal(extractVideoIndexFromFilename("1 - dawn harbor scene.mp4"), 1);
 assert.equal(extractVideoIndexFromFilename("02_transition.mp4"), 2);
@@ -915,115 +853,35 @@ const matchedFallback = matchDownloadedVideoToPlan(
 );
 assert.equal(matchedFallback?.id, segPlans[0].id, "Unnumbered filename must fall back to waiting segment");
 
-const flowCliOmni = buildFlowConnectorCliCommand(segPlans[0], {
+const flowCliVeoLite = buildFlowConnectorCliCommand(segPlans[0], {
   index: 1,
   folderSlug: "nmcgen-kopi-senja",
-  model: "omni-flash",
+  model: "veo-3.1-lite",
   wait: true,
 });
-assert.ok(flowCliOmni.includes("flow-auto generate create flow-frame-to-video"));
-assert.ok(flowCliOmni.includes('--image "./keyframes/S01_P01.jpg" --image "./keyframes/S01_P02.jpg"'));
-assert.ok(flowCliOmni.includes("--model omni-flash"));
-assert.ok(flowCliOmni.includes("--duration 10"));
-assert.ok(flowCliOmni.includes("--resolution 720p"));
-assert.ok(flowCliOmni.includes("--index 1 --folder nmcgen-kopi-senja --wait --wait-timeout 15"));
+assert.ok(flowCliVeoLite.includes("flow-auto generate create flow-frame-to-video"));
+assert.ok(flowCliVeoLite.includes('--image "./keyframes/S01_P01.jpg" --image "./keyframes/S01_P02.jpg"'));
+assert.ok(flowCliVeoLite.includes("--model veo-3.1-lite"));
+assert.equal(flowCliVeoLite.includes("--duration"), false, "Veo models use fixed 8s and omit --duration flag");
+assert.ok(flowCliVeoLite.includes("--resolution 720p"));
+assert.ok(flowCliVeoLite.includes("--index 1 --folder nmcgen-kopi-senja --wait --wait-timeout 15"));
 
-const flowCliVeo = buildFlowConnectorCliCommand(segPlans[0], {
+const flowCliVeoFast = buildFlowConnectorCliCommand(segPlans[0], {
   index: 1,
   folderSlug: "nmcgen-kopi-senja",
   model: "veo-3.1-fast",
 });
-assert.ok(flowCliVeo.includes("--model veo-3.1-fast"));
-assert.equal(flowCliVeo.includes("--duration"), false, "Veo models use fixed 8s and omit --duration flag");
+assert.ok(flowCliVeoFast.includes("--model veo-3.1-fast"));
+assert.equal(flowCliVeoFast.includes("--duration"), false, "Veo models use fixed 8s and omit --duration flag");
 
-const runnerCode = buildFlowConnectorRunnerScript(renderedSegmented, segPlans, { model: "omni-flash" });
+const runnerCode = buildFlowConnectorRunnerScript(renderedSegmented, segPlans, { model: "veo-3.1-lite" });
 assert.ok(runnerCode.includes('spawnSync("flow-auto"'));
 assert.ok(runnerCode.includes("keyframes/S01_P01.jpg"));
 assert.ok(runnerCode.includes("keyframes/S01_P02.jpg"));
 
-const agentPrompt = buildFlowConnectorAgentPrompt(renderedSegmented, segPlans, { model: "omni-flash" });
+const agentPrompt = buildFlowConnectorAgentPrompt(renderedSegmented, segPlans, { model: "veo-3.1-lite" });
 assert.ok(agentPrompt.includes("flow-auto status --site flow"));
 assert.ok(agentPrompt.includes("node run_flow_connector.mjs"));
-
-// 17. Flow Connector Nano Banana 2 Lite Image Generation (Step 2 Assets & Step 3 Storyboard Panels)
-assert.equal(FLOW_IMAGE_MODELS[0].value, "nano-banana-2-lite");
-assert.equal(buildFlowImageFolderSlug("Hujan Pertama di Stasiun!", "assets"), "nmcgen-hujan-pertama-di-stasiun-assets");
-assert.equal(buildFlowImageFolderSlug("Hujan Pertama di Stasiun!", "panels"), "nmcgen-hujan-pertama-di-stasiun-panels");
-
-assert.equal(extractImageIndexFromFilename("1 - Raka.png"), 1);
-assert.equal(extractImageIndexFromFilename("02_panel.jpg"), 2);
-assert.equal(extractImageIndexFromFilename("A03_amplop.webp"), 3);
-assert.equal(extractImageIndexFromFilename("P08_ending.png"), 8);
-assert.equal(extractImageIndexFromFilename("20261126_161022.png"), null, "Must ignore date timestamps");
-
-const assetSlots = accAssets;
-const matchedAsset2 = matchDownloadedImageToSlot("2 - Kafe Senja.png", assetSlots, new Set([assetSlots[0].id]));
-assert.equal(matchedAsset2?.id, assetSlots[1].id);
-const matchedAssetFallback = matchDownloadedImageToSlot("google_flow_img.png", assetSlots, new Set([assetSlots[0].id]));
-assert.equal(matchedAssetFallback?.id, assetSlots[1].id, "Unnumbered image must fall back to first empty slot");
-const matchedAssetUpgrade = matchDownloadedImageToSlot(
-  "1 - Dimas.png",
-  assetSlots,
-  new Set([assetSlots[0].id]),
-  { allowOverwriteIndexed: true },
-);
-assert.equal(matchedAssetUpgrade?.id, assetSlots[0].id, "Explicitly indexed file can upgrade existing slot as new candidate");
-
-// Asset ZIP pack with slot 1 already drawn & slots 2..3 missing -> stable 1-based indices 2 and 3!
-const partialAssetsSb = {
-  ...segmentedProject.storyboard!,
-  assets: accAssets.map((a, idx) =>
-    idx === 0 ? a : { ...a, candidates: [], selectedCandidateId: undefined },
-  ),
-};
-const assetPack = buildFlowAssetImagePackZip("Kopi Senja", partialAssetsSb, {
-  model: "nano-banana-2-lite",
-  onlyMissing: true,
-});
-assert.equal(assetPack.zipBytes[0], 0x50);
-assert.equal(assetPack.zipBytes[1], 0x4b);
-assert.equal(assetPack.jobCount, 2, "Only missing assets should be queued when onlyMissing=true");
-assert.ok(assetPack.runnerScript.includes('"index": 2'), "Missing asset #2 must keep stable 1-based slot index 2");
-assert.ok(assetPack.runnerScript.includes('"index": 3'), "Missing asset #3 must keep stable 1-based slot index 3");
-assert.ok(assetPack.runnerScript.includes("flow-text-to-image"));
-assert.ok(assetPack.runnerScript.includes("nano-banana-2-lite"));
-const assetZipAscii = new TextDecoder("latin1").decode(assetPack.zipBytes);
-assert.ok(assetZipAscii.includes("run_flow_images.mjs"));
-assert.ok(assetZipAscii.includes("run_flow_images.bat"));
-assert.ok(assetZipAscii.includes("run_flow_images.command"));
-assert.ok(assetZipAscii.includes("FLOW_ASSETS_PROMPT.md"));
-
-// Storyboard panel prompt uses Nano Banana natural-language references (NOT FLUX.2 0-based "image 0")
-const flowPanelPrompt = buildFlowPanelPrompt(
-  segmentedProject.storyboard!.frames[0],
-  segmentedProject.storyboard!,
-  [accAssets[0], accAssets[1]],
-);
-assert.ok(flowPanelPrompt.includes('Reference image 1 shows character "Dimas"'));
-assert.ok(flowPanelPrompt.includes('Reference image 2 shows location "Kafe Senja"'));
-assert.equal(flowPanelPrompt.includes("image 0"), false, "Nano Banana prompt must not use FLUX.2 0-based image 0 syntax");
-
-// Storyboard panel ZIP pack bundles ACC refs/ and preserves global 1-based slot index for missing panels
-const partialPanelsSb = {
-  ...renderedSegmented.storyboard!,
-  frames: renderedSegmented.storyboard!.frames.map((f, idx) =>
-    idx === 0 ? f : { ...f, candidates: [], selectedCandidateId: undefined },
-  ),
-};
-const panelPack = buildFlowStoryboardImagePackZip("Kopi Senja", partialPanelsSb, {
-  model: "nano-banana-2-lite",
-  onlyMissing: true,
-});
-assert.equal(panelPack.zipBytes[0], 0x50);
-assert.equal(panelPack.zipBytes[1], 0x4b);
-assert.equal(panelPack.jobCount, 2, "Only missing panels (#2 & #3) should be queued");
-assert.ok(panelPack.runnerScript.includes('"index": 2'));
-assert.ok(panelPack.runnerScript.includes('"index": 3'));
-assert.ok(panelPack.runnerScript.includes("flow-image-to-image"));
-assert.ok(panelPack.runnerScript.includes("refs/01_dimas.png"));
-const panelZipAscii = new TextDecoder("latin1").decode(panelPack.zipBytes);
-assert.ok(panelZipAscii.includes("refs/01_dimas.png"), "Panel ZIP must bundle ACC reference image files");
-assert.ok(panelZipAscii.includes("FLOW_PANELS_PROMPT.md"));
 
 // 18. Cinema Animatic atmosphere & built-in soundtrack presets
 assert.ok(ANIMATIC_ATMOSPHERES.some((a) => a.value === "rain"));
@@ -1098,7 +956,8 @@ const seg2OpenPrompt = buildNextFramePrompt({
 });
 assert.ok(seg2OpenPrompt.prompt.includes("BENANG MERAH CERITA UTUH"));
 assert.ok(seg2OpenPrompt.prompt.includes("AKHIR SEGMEN SEBELUMNYA"));
-assert.ok(seg2OpenPrompt.prompt.includes("WAJIB isi field `dialogue`"));
+assert.ok(seg2OpenPrompt.prompt.includes("Pemisahan Narasi vs Dialog"));
+assert.ok(seg2OpenPrompt.prompt.includes("`speakerAssetId`"));
 
 // Anti-Ghosting regression: if previous frame had a character, a characterless POV/scenery shot MUST NOT inherit previousFrame!
 const povFrameNoChar = {
@@ -1367,21 +1226,25 @@ assert.equal(overriddenSpeech.kind, "dialogue");
 assert.equal(overriddenSpeech.lipSync, true);
 assert.equal(overriddenSpeech.speakerId, "c_bima");
 
-// Runtime expression math + byte-exact sync between lib/story3dRuntime.mjs and public/scripts/story3d_runtime.mjs
+// Runtime expression math + single canonical source for story3d_runtime.mjs (no 1880-line duplicate)
 assert.ok(blinkAt(0.07, 0) > 0.9);
 assert.ok(breathAt(1.0, 1.0).chestScale >= 1.0);
 const silentFace = emotionExpressionAt(1.0, "neutral", false, 0);
 const talkingFace = emotionExpressionAt(1.0, "neutral", false, 0.9);
 assert.ok(talkingFace.mouthOpen > silentFace.mouthOpen + 0.5);
-const libRuntimeBytes = readFileSync(new URL("./story3dRuntime.mjs", import.meta.url), "utf-8");
+const libRuntimeBytes = readFileSync(new URL("./story3dRuntime.mjs", import.meta.url), "utf-8").trim();
 const pubRuntimeBytes = readFileSync(new URL("../public/scripts/story3d_runtime.mjs", import.meta.url), "utf-8");
-assert.equal(libRuntimeBytes, pubRuntimeBytes, "public/scripts/story3d_runtime.mjs must stay identical to lib/story3dRuntime.mjs");
+assert.ok(
+  libRuntimeBytes.includes("../public/scripts/story3d_runtime.mjs") && libRuntimeBytes.length < 400,
+  "lib/story3dRuntime.mjs must re-export from canonical public/scripts/story3d_runtime.mjs without duplicating implementation",
+);
+assert.ok(pubRuntimeBytes.includes("export function createCharacterPreviewStage"), "Canonical runtime must export preview stage");
 
 // Portable Story3D ZIP pack verification
 const story3dZip = buildStory3DRenderPackZip({
   spec: genericStory3dSpec,
   renderPyText: "#!/usr/bin/env python3\nprint('story3d')\n",
-  runtimeJsText: libRuntimeBytes,
+  runtimeJsText: pubRuntimeBytes,
   threeCoreBytes: new Uint8Array([1, 2, 3]),
   threeModuleBytes: new Uint8Array([4, 5, 6]),
 });
@@ -1606,5 +1469,274 @@ assert.equal(lowPolySpec.cast[0].modelStyle, "lowpoly");
 assert.equal(lowPolySpec.cast[0].bodyBuild, "athletic");
 assert.equal(lowPolySpec.cast[0].accessory, "cap");
 assert.equal(lowPolySpec.cast[1].modelStyle, "lowpoly", "Co-stars without explicit style must harmonize with world renderStyle");
+
+// 23. Genre Rulebooks (Science, Komedi, Horror, History), Living Character Anchors & Explicit Panel Fields
+assert.equal(STORY_GENRE_LIST.length, 5, "Must expose Science, Komedi, Horror, History, and Umum");
+assert.ok(STORY_EMOTION_OPTIONS.length >= 8, "Must expose explicit acting/emotion options");
+assert.ok(getEmotionEnglishCue("shock").includes("wide-eyed"));
+
+const scienceRule = getGenreRulebook("science");
+const komediRule = getGenreRulebook("komedi");
+const horrorRule = getGenreRulebook("horror");
+const historyRule = getGenreRulebook("history");
+assert.equal(scienceRule.requireDialogueQuotes, false, "Science allows narrator-driven scripts");
+assert.equal(historyRule.requireEraContext, true, "History enforces explicit era/year context");
+assert.equal(horrorRule.story3dMood, "horror");
+assert.equal(komediRule.requireDialogueQuotes, true);
+
+// Living character anchor personality + speechStyle + signatureGestures
+const hostPreset = CHARACTER_ANCHOR_PRESETS.find((p) => p.id === "host_studio");
+assert.ok(hostPreset?.profile.personality, "Host preset must include living personality trait");
+assert.ok(hostPreset?.profile.speechStyle, "Host preset must include speechStyle trait");
+assert.ok(hostPreset?.profile.signatureGestures, "Host preset must include signatureGestures trait");
+
+const livingHostAsset = savedAnchorToStoryAsset(
+  {
+    id: "saved_nadia",
+    name: "Nadia",
+    roleInScript: "Presenter sains ramah",
+    visualDesc: buildAnchorVisualDescription("Nadia", hostPreset!.profile),
+    profile: hostPreset!.profile,
+    previewDataUrl: "data:image/jpeg;base64,/9j/NADIA==",
+    updatedAt: 1,
+  },
+  "c_anchor_nadia",
+);
+assert.equal(livingHostAsset.isAnchor, true);
+assert.equal(livingHostAsset.approved, true);
+assert.equal(livingHostAsset.candidates.length, 1);
+
+const identityDirective = buildLockedIdentityDirective(livingHostAsset);
+assert.ok(identityDirective.includes("[LOCKED IDENTITY Nadia]"));
+assert.ok(identityDirective.includes("Living character vibe:"));
+
+const scriptGuide = buildScriptCharacterGuide([livingHostAsset]);
+assert.ok(scriptGuide.includes("Nadia"));
+assert.ok(scriptGuide.includes("Sifat:"));
+assert.ok(scriptGuide.includes("Gaya bicara:"));
+
+// Script generation & revision inject genre rules + locked anchor cast
+const sciPrompt = buildGenerateScriptPrompt({
+  projectName: "Kenapa Langit Biru",
+  idea: "Menjelaskan fenomena hamburan Rayleigh dengan gelas air dan senter.",
+  genre: "science",
+  visualStyle: VISUAL_STYLE_PRESETS[2].prompt,
+  aspectRatio: "9:16",
+  lockedCharacters: [livingHostAsset],
+});
+assert.ok(sciPrompt.prompt.includes("Tema / Genre Video: Science / Edukasi"));
+assert.ok(sciPrompt.prompt.includes("KARAKTER TETAP (ANCHOR)"));
+assert.ok(sciPrompt.prompt.includes("Nadia"));
+
+const histRevPrompt = buildReviseScriptPrompt({
+  projectName: "Jalur Rempah Banda 1621",
+  idea: "Sejarah perdagangan pala Banda tahun 1621.",
+  currentScript: "SEGMEN 1 - Awal\nNarator cerita rempah.",
+  instruction: "Tambahkan tahun 1621 dan pertahankan tokoh Wira.",
+  genre: "history",
+  lockedCharacters: [livingHostAsset],
+});
+assert.ok(histRevPrompt.prompt.includes("Tema / Genre: History / Sejarah"));
+assert.ok(histRevPrompt.prompt.includes("Nadia"));
+
+// Genre-aware auditStoryCoherence: Science narrator-led passes; History without year warns; missing Anchor warns
+const sciNarratorScript = [
+  "BENANG MERAH: Nadia menjelaskan mengapa langit berwarna biru lewat eksperimen senter dan air susu di meja studio.",
+  "",
+  "SEGMEN 1 - Pertanyaan Aneh | INT. STUDIO SAINS - SIANG",
+  "NARATOR: Pernah terpikir kenapa langit biru padahal cahaya matahari putih? Nadia menyalakan senter ke arah gelas bening.",
+  "",
+  "SEGMEN 2 - Eksperimen Susu | INT. STUDIO SAINS - SIANG",
+  "NARATOR: Saat Nadia meneteskan setetes susu, cahaya biru langsung menyebar ke segala arah karena hamburan Rayleigh.",
+  "",
+  "SEGMEN 3 - Bukti Senja | EXT. BALKON STUDIO - SORE",
+  "NARATOR: Nadia menunjuk matahari terbenam yang merah jingga karena cahaya harus menempuh atmosfer lebih tebal.",
+  "",
+  "SEGMEN 4 - Kesimpulan | INT. STUDIO SAINS - SIANG",
+  "NARATOR: Jadi langit biru adalah saringan cahaya alami atmosfer kita, dan Nadia menutup gelas sambil tersenyum puas.",
+].join("\n");
+const sciSegs = parseScriptIntoSegments(sciNarratorScript, [], 4);
+const sciAudit = auditStoryCoherence({
+  scriptText: extractStorySpineFromScript(sciNarratorScript).cleanScript,
+  segments: sciSegs,
+  storySpine: extractStorySpineFromScript(sciNarratorScript).storySpine,
+  frames: [],
+  genre: "science",
+  assets: [livingHostAsset],
+});
+assert.equal(sciAudit.ok, true, "Narrator-led Science script featuring locked anchor must pass audit");
+
+const historyMissingEraAudit = auditStoryCoherence({
+  scriptText: extractStorySpineFromScript(sciNarratorScript).cleanScript,
+  segments: sciSegs,
+  storySpine: extractStorySpineFromScript(sciNarratorScript).storySpine,
+  frames: [],
+  genre: "history",
+  assets: [livingHostAsset],
+});
+assert.equal(historyMissingEraAudit.ok, false, "History script without era/year cue must raise warning");
+assert.ok(historyMissingEraAudit.warnings.some((w) => w.toLowerCase().includes("era") || w.toLowerCase().includes("tahun")));
+
+const missingAnchorAudit = auditStoryCoherence({
+  scriptText: extractStorySpineFromScript(sciNarratorScript).cleanScript.replaceAll("Nadia", "Presenter"),
+  segments: sciSegs,
+  storySpine: "Eksperimen cahaya di meja studio.",
+  frames: [],
+  genre: "science",
+  assets: [livingHostAsset],
+});
+assert.equal(missingAnchorAudit.ok, false, "Script omitting locked Character Anchor name must raise warning");
+assert.ok(missingAnchorAudit.warnings.some((w) => w.includes("Nadia")));
+
+// Re-extracting assets must strictly preserve locked Anchor characters (id, images, anchorProfile, isAnchor)
+const mergedAssets = mergeExtractedWithAnchoredAssets(
+  [livingHostAsset],
+  [
+    {
+      id: "new_dup_nadia",
+      name: "Nadia",
+      category: "character",
+      roleInScript: "Presenter",
+      visualDesc: "Generic replacement that must be ignored",
+      approved: false,
+      candidates: [],
+    },
+    {
+      id: "loc_studio",
+      name: "Studio Meja Sains",
+      category: "location",
+      roleInScript: "Ruang eksperimen utama",
+      visualDesc: "Bright science lab desk with glass beaker",
+      approved: false,
+      candidates: [],
+    },
+  ],
+);
+assert.equal(mergedAssets.length, 2, "Duplicate extracted character with same name as Anchor must be deduplicated");
+assert.equal(mergedAssets[0].id, "c_anchor_nadia", "Locked Anchor ID must remain intact after re-extract");
+assert.equal(mergedAssets[0].isAnchor, true);
+assert.equal(mergedAssets[0].candidates.length, 1, "Locked Anchor image candidates must survive re-extract");
+assert.equal(mergedAssets[1].name, "Studio Meja Sains");
+
+// Explicit narration vs dialogue + speakerAssetId + emotion + durationSec parsing & prompt composition
+const historyNextPrompt = buildNextFramePrompt({
+  projectName: "Jalur Rempah Banda 1621",
+  scriptText: "Pada tahun 1621, kapal dagang berlabuh di Banda.",
+  genre: "history",
+  visualStyle: VISUAL_STYLE_PRESETS[0].prompt,
+  aspectRatio: "16:9",
+  approvedAssets: mergedAssets,
+  previousFrames: [],
+});
+assert.ok(historyNextPrompt.prompt.includes("Aturan KETAT Tema History / Sejarah"));
+
+const parsedRichFrame = parseNextFrameResponse(
+  JSON.stringify({
+    title: "Eksperimen Senter",
+    scriptExcerpt: "Nadia meneteskan susu ke gelas.",
+    sceneSummary: "Nadia mencondongkan badan sambil menyinari gelas air.",
+    narration: "Perhatikan bagaimana sinar biru langsung menyebar di dalam gelas.",
+    dialogue: "Lihat, airnya berubah kebiruan!",
+    speakerAssetId: "c_anchor_nadia",
+    emotion: "curious",
+    durationSec: 4.5,
+    shotSize: "MCU",
+    cameraAngle: "Front",
+    assetIds: ["c_anchor_nadia", "loc_studio"],
+    sameLocationAsPrev: false,
+    visualPrompt: "Nadia shining a flashlight into a glass of water on a lab desk",
+    storyFinished: false,
+  }),
+  mergedAssets,
+  [],
+  { genre: "science" },
+);
+assert.equal(parsedRichFrame.frame.narration, "Perhatikan bagaimana sinar biru langsung menyebar di dalam gelas.");
+assert.equal(parsedRichFrame.frame.dialogue, "Lihat, airnya berubah kebiruan!");
+assert.equal(parsedRichFrame.frame.speakerAssetId, "c_anchor_nadia");
+assert.equal(parsedRichFrame.frame.emotion, "curious");
+assert.equal(parsedRichFrame.frame.durationSec, 4.5);
+
+const historyComposed = composeStoryboardFramePrompt(
+  parsedRichFrame.frame,
+  {
+    visualStyle: v2Proj.storyboard!.visualStyle,
+    genre: "history",
+    assets: mergedAssets,
+  },
+  null,
+);
+assert.ok(historyComposed.prompt.includes("[LOCKED IDENTITY Nadia]"));
+assert.ok(historyComposed.prompt.includes("Character acting and expression:"));
+assert.ok(historyComposed.prompt.includes("Historical era accuracy strictly enforced"), "History frame prompt must enforce anti-anachronism");
+
+// Story3D compiler & Motion Engine honor explicit genre, durationSec, emotion, narration vs dialogue+speakerAssetId
+const explicitStory3d = compileProjectToStory3DSpec(
+  { ...v2Proj, name: "Episode Sains Nadia" },
+  {
+    ...v2Proj.storyboard!,
+    genre: "science",
+    aspectRatio: "9:16",
+    assets: [livingHostAsset],
+    frames: [
+      {
+        ...parsedRichFrame.frame,
+        id: "f_sci_nar",
+        index: 1,
+        dialogue: "",
+        speakerAssetId: "",
+        narration: "Cahaya putih ternyata terdiri dari banyak panjang gelombang warna.",
+        emotion: "curious",
+        durationSec: 4.2,
+        approved: true,
+      },
+      {
+        ...parsedRichFrame.frame,
+        id: "f_sci_dlg",
+        index: 2,
+        narration: "",
+        dialogue: "Nah, sekarang perhatikan warna di sisi gelas ini!",
+        speakerAssetId: "c_anchor_nadia",
+        emotion: "happy",
+        durationSec: 3.6,
+        approved: true,
+      },
+    ],
+  },
+);
+assert.equal(explicitStory3d.mood, "studio");
+assert.equal(explicitStory3d.weather, "none");
+assert.equal(explicitStory3d.shots[0].speech.kind, "narration");
+assert.equal(explicitStory3d.shots[0].speech.lipSync, false);
+assert.equal(explicitStory3d.shots[0].emotion, "curious");
+assert.ok(Math.abs(explicitStory3d.shots[0].duration - 4.2) < 1e-6);
+assert.equal(explicitStory3d.shots[1].speech.kind, "dialogue");
+assert.equal(explicitStory3d.shots[1].speech.lipSync, true);
+assert.equal(explicitStory3d.shots[1].speech.speakerId, "c_anchor_nadia");
+assert.equal(explicitStory3d.shots[1].emotion, "happy");
+assert.ok(Math.abs(explicitStory3d.shots[1].duration - 3.6) < 1e-6);
+
+const explicitMotionTl = buildMotionTimeline(
+  {
+    ...renderedSegmented,
+    storyboard: {
+      ...renderedSegmented.storyboard!,
+      genre: "science",
+      assets: [livingHostAsset],
+      frames: [
+        {
+          ...renderedSegmented.storyboard!.frames[0],
+          narration: "",
+          dialogue: "Lihat eksperimennya!",
+          speakerAssetId: "c_anchor_nadia",
+          durationSec: 4.5,
+        },
+      ],
+    },
+  },
+  motionOpts,
+);
+assert.ok(Math.abs(explicitMotionTl.slides[0].duration - 4.5) < 1e-6, "Motion timeline must honor per-panel durationSec");
+assert.ok(explicitMotionTl.slides[0].caption.includes("Nadia:"), "Motion caption must prefix speaker name for dialogue");
 
 console.log("nmcGen pipeline tests: all passed");

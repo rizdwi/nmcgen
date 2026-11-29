@@ -2729,7 +2729,7 @@ video {
 
 .animateEngineBar {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -3593,6 +3593,131 @@ details[open] > .animateDetailsSummary::before {
 
 .assetCard[data-anchor="true"] {
   border-color: var(--accent);
+}
+
+/* Step 1 Genre Rulebook & Reusable Locked Character Cast */
+.genrePickerGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+}
+
+.genreChipBtn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink-muted);
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.genreChipBtn strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.genreChipBtn span {
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.genreChipBtn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.genreChipBtn[data-active="true"] {
+  border-color: var(--accent);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.genreChipBtn[data-active="true"] strong {
+  color: var(--accent-text);
+}
+
+.genreRuleBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.genreRuleList {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.genreForbidItem {
+  color: var(--accent-text);
+}
+
+.lockedCastRow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lockedCastPill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent);
+  background: var(--bg);
+}
+
+.lockedCastThumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.lockedCastInfo {
+  flex: 1 1 120px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lockedCastInfo strong {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.lockedCastInfo span {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.savedAnchorQuickRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
 }
 
 @media (max-width: 900px) {

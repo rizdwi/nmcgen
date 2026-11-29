@@ -1,11 +1,6 @@
-import { detectRuntime, readBundledScripts } from "@/lib/serverPipeline";
+import { detectRuntime } from "@/lib/serverPipeline";
 
-export async function GET(req: Request) {
-  const url = new URL(req.url);
+export async function GET() {
   const status = await detectRuntime();
-  if (url.searchParams.get("scripts") === "1") {
-    const scripts = await readBundledScripts();
-    return Response.json({ ok: true, runtime: status, scripts });
-  }
   return Response.json({ ok: true, runtime: status });
 }

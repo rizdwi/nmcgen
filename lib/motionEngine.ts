@@ -312,15 +312,22 @@ export function buildMotionTimeline(project: NmcProject, opts: MotionRenderOptio
           : "cover"
         : opts.fitMode;
 
-    const transSec = i === 0 || transition === "cut" ? 0 : Math.min(rawTrans, dur * 0.45);
+    const slideDur =
+      frame.durationSec && Number.isFinite(frame.durationSec)
+        ? clamp(frame.durationSec, 1.5, 10.0)
+        : dur;
+    const transSec = i === 0 || transition === "cut" ? 0 : Math.min(rawTrans, slideDur * 0.45);
     const start = i === 0 ? 0 : cursor - transSec;
-    const end = start + dur;
+    const end = start + slideDur;
     cursor = end;
 
     const rawDialogue = (frame.dialogue || "").trim();
+    const rawNarration = (frame.narration || "").trim();
     const rawSummary = (frame.sceneSummary || "").trim();
-    const caption = rawDialogue || rawSummary;
-    const subCaption = rawDialogue && rawSummary ? rawSummary : "";
+    const speakerName = frame.speakerAssetId ? assetNamesById.get(frame.speakerAssetId) : "";
+    const formattedDialogue = rawDialogue && speakerName && !rawDialogue.includes(":") ? `${speakerName}: ${rawDialogue}` : rawDialogue;
+    const caption = formattedDialogue || rawNarration || rawSummary;
+    const subCaption = (formattedDialogue || rawNarration) && rawSummary ? rawSummary : "";
 
     slides.push({
       index: i,
@@ -335,7 +342,7 @@ export function buildMotionTimeline(project: NmcProject, opts: MotionRenderOptio
       caption,
       subCaption,
       pins: opts.showPins === false ? [] : buildAutoPinsForFrame(frame, i, assetNamesById),
-      duration: dur,
+      duration: slideDur,
       start,
       end,
       fit: resolvedFit,

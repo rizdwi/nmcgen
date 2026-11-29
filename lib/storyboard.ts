@@ -11,11 +11,22 @@ import type {
   ShotSize,
   StoryAsset,
   StoryboardData,
+  StoryEmotion,
   StoryFrame,
+  StoryGenre,
   StorySegment,
 } from "./types.ts";
 import { DEFAULT_VISUAL_STYLE, uid } from "./presets.ts";
 import { buildZip, type ZipEntryInput } from "./zip.ts";
+import {
+  getEmotionEnglishCue,
+  getGenreRulebook,
+  VALID_STORY_EMOTIONS,
+} from "./genreRules.ts";
+import {
+  buildLockedIdentityDirective,
+  buildScriptCharacterGuide,
+} from "./characterAnchor.ts";
 
 export const VALID_SHOT_SIZES: ShotSize[] = ["WS", "MS", "MCU", "CU", "ECU"];
 export const VALID_CAMERA_ANGLES: CameraAngle[] = ["Front", "Side 90", "Rear 3/4", "High", "Low"];
@@ -82,11 +93,13 @@ export function trimCandidates<T extends { id: string }>(
 
 export function createEmptyStoryboard(options: {
   idea?: string;
+  genre?: StoryGenre;
   aspectRatio?: AspectRatio;
   visualStyle?: string;
 } = {}): StoryboardData {
   return {
     step: "script",
+    genre: options.genre ?? "umum",
     idea: options.idea ?? "",
     aspectRatio: options.aspectRatio ?? "16:9",
     visualStyle: options.visualStyle?.trim() || DEFAULT_VISUAL_STYLE,
@@ -104,6 +117,7 @@ export function createStoryboardProject(
   name = "Proyek Baru",
   options: {
     idea?: string;
+    genre?: StoryGenre;
     aspectRatio?: AspectRatio;
     visualStyle?: string;
   } = {},
@@ -334,27 +348,29 @@ export interface StoryCoherenceAudit {
 }
 
 /**
- * Deterministic check to catch fragmented, aimless, or shot-list-only scripts before generating assets/panels.
+ * Deterministic check to catch fragmented, aimless, or off-genre scripts before generating assets/panels.
  */
 export function auditStoryCoherence(
-  sb: Pick<StoryboardData, "scriptText" | "segments" | "storySpine" | "frames">,
+  sb: Pick<StoryboardData, "scriptText" | "segments" | "storySpine" | "frames"> &
+    Partial<Pick<StoryboardData, "genre" | "assets">>,
 ): StoryCoherenceAudit {
   const warnings: string[] = [];
   const text = (sb.scriptText || "").trim();
   if (!text) return { ok: true, warnings: [] };
 
+  const rule = getGenreRulebook(sb.genre);
   const segs = sb.segments && sb.segments.length > 0 ? sb.segments : parseScriptIntoSegments(text, [], 5);
   const { storySpine: inlineSpine } = extractStorySpineFromScript(text);
   const hasSpine = Boolean((sb.storySpine || inlineSpine).trim());
 
   if (!hasSpine) {
     warnings.push(
-      "Benang Merah cerita belum terkunci. Isi ringkasan 1 kalimat (Tokoh & Tujuan → Konflik → Akhir) atau klik Perkuat Benang Merah.",
+      "Benang Merah cerita belum terkunci. Isi ringkasan 1 kalimat atau klik Perkuat Benang Merah.",
     );
   }
   if (segs.length < 3) {
     warnings.push(
-      `Baru ada ${segs.length} segmen — minimal 3–4 segmen (Setup → Konflik → Titik Balik → Resolusi) agar alur cerita terasa utuh.`,
+      `Baru ada ${segs.length} segmen. Minimal 3 sampai 4 segmen (${rule.actTitles.join(" -> ")}) agar alur ${rule.label} terasa utuh.`,
     );
   }
 
@@ -362,16 +378,44 @@ export function auditStoryCoherence(
   const shotListHits = text.match(/\b(wide\s+shot|close[\s-]?up|medium\s+shot|kamera\s+fokus|kamera\s+memperlihatkan)\b/gi) ?? [];
   if (shotListHits.length >= 3) {
     warnings.push(
-      "Naskah terlalu banyak berisi instruksi kamera teknis ('Wide shot / Close-up') alih-alih alur cerita sebab–akibat.",
+      "Naskah terlalu banyak berisi instruksi kamera teknis ('Wide shot / Close-up') alih-alih aksi dan alur cerita.",
     );
   }
 
-  // Detect nearly silent scripts lacking dialogue or inner voiceover
+  // Genre-aware voice/dialogue audit: narrator-heavy genres (science/history) do not require dense dialogue quotes
   const quoteMatches = text.match(/["“][^"”\n]{4,}["”]/g) ?? [];
-  if (quoteMatches.length < Math.max(2, Math.floor(segs.length * 0.75))) {
+  const narratorHits = text.match(/\b(narator|voice\s*over|\bvo\b)\s*:/gi) ?? [];
+  if (rule.requireDialogueQuotes && quoteMatches.length < Math.max(2, Math.floor(segs.length * 0.75))) {
     warnings.push(
-      "Dialog/narasi terlalu sedikit — penonton berisiko bingung memahami tujuan tokoh dan makna adegan.",
+      `Untuk tema ${rule.label}, dialog tokoh masih terlalu sedikit. Tambahkan dialog tektokan atau ucapan bermakna di tiap segmen.`,
     );
+  } else if (!rule.requireDialogueQuotes && quoteMatches.length === 0 && narratorHits.length === 0) {
+    warnings.push(
+      `Belum terlihat garis Narator/VO atau dialog yang jelas untuk tema ${rule.label}.`,
+    );
+  }
+
+  if (rule.requireEraContext) {
+    const hasEraCue =
+      /\b(abad|tahun|era|zaman|masa|kerajaan|kesultanan|kolonial|dinasti|perang|revolusi|proklamasi|sebelum\s+masehi|\d{3,4}\s*(?:m|sm)?)\b/i.test(
+        text,
+      );
+    if (!hasEraCue) {
+      warnings.push(
+        "Tema History belum menyebut era, tahun, atau latar zaman secara eksplisit. Tambahkan penanda era agar kostum dan lokasi bebas anakronisme.",
+      );
+    }
+  }
+
+  // Verify locked Anchor characters appear in the script
+  const lockedAnchors = (sb.assets ?? []).filter((a) => a.category === "character" && a.isAnchor);
+  for (const anc of lockedAnchors) {
+    const firstWord = anc.name.trim().split(/\s+/)[0] || "";
+    if (firstWord.length >= 2 && !new RegExp(`\\b${firstWord.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)) {
+      warnings.push(
+        `Karakter Anchor terkunci "${anc.name}" belum disebut di naskah. Pastikan namanya muncul agar tetap dipakai dari awal sampai akhir.`,
+      );
+    }
   }
 
   return { ok: warnings.length === 0, warnings };
@@ -552,58 +596,71 @@ export function reindexStoryboardFrames(frames: StoryFrame[], segments: StorySeg
 export function buildGenerateScriptPrompt(params: {
   projectName: string;
   idea: string;
+  genre?: StoryGenre;
   visualStyle: string;
   aspectRatio: AspectRatio;
+  lockedCharacters?: StoryAsset[];
 }): { system: string; prompt: string } {
+  const rule = getGenreRulebook(params.genre);
+  const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   return {
-    system:
-      "Kamu adalah penulis skenario cerita visual berbahasa Indonesia kelas film pendek. Tugas utamamu menciptakan SATU KESATUAN CERITA UTUH dengan benang merah sebab–akibat yang sangat jelas (Siapa tokohnya → Apa tujuannya → Apa hambatannya → Apa titik balik & jawaban akhirnya) sehingga penonton langsung paham alurnya dari awal sampai selesai. DILARANG menulis daftar instruksi kamera teknis yang kosong tanpa cerita, dan DILARANG mengakhiri cerita menggantung tanpa resolusi.",
+    system: `${rule.scriptSystemRole} DILARANG menulis daftar instruksi kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') di dalam naskah, dan wajib mematuhi seluruh aturan tema ${rule.label}.`,
     prompt: [
-      `Tulis naskah cerita lengkap berbahasa Indonesia untuk proyek berjudul "${params.projectName}".`,
+      `Tulis naskah video lengkap berbahasa Indonesia untuk proyek berjudul "${params.projectName}".`,
+      `Tema / Genre Video: ${rule.label} (${rule.voiceBalanceLabel})`,
       `Ide cerita pengguna:\n${params.idea.trim()}`,
       `Gaya visual rencana: ${params.visualStyle}`,
       `Rasio frame: ${params.aspectRatio}`,
+      castBlock
+        ? `\nKARAKTER TETAP (ANCHOR) YANG WAJIB DIPAKAI DI NASKAH INI (JANGAN GANTI NAMA, SIFAT, ATAU KOSTUMNYA):\n${castBlock}`
+        : "",
       "",
-      "Aturan WAJIB Benang Merah & Kesatuan Cerita:",
-      "1. Bila ide pengguna masih singkat (misal 3–8 kata), kembangkan menjadi SATU cerita utuh yang membumi, jelas tujuannya, dan memuaskan — tetap 100% setia pada genre/suasana ide pengguna (JANGAN mengubah cerita hangat/drama menjadi horor/monster yang tidak diminta).",
-      "2. Baris PALING ATAS (sebelum SEGMEN 1) WAJIB menulis 1 kalimat ringkas dengan format persis:",
-      "   BENANG MERAH: [Siapa tokoh utama & misinya] menghadapi [hambatan utama], lalu menemukan [titik balik bermakna] yang berujung pada [resolusi/jawaban jelas di akhir].",
-      "3. Bagi cerita menjadi 4 SEGMEN sebab–akibat yang saling menyambung erat (akhir Segmen N langsung memicu awal Segmen N+1) dengan format header persis:",
-      "   SEGMEN 1 — Judul Singkat | EXT./INT. LOKASI SPESIFIK - WAKTU",
-      "   - SEGMEN 1 (Setup & Misi): Perkenalkan siapa tokohnya, sedang apa, KENAPA ia berada di situ (tujuan/taruhan konkretnya), dan pemicu awal yang menggerakkan cerita.",
-      "   - SEGMEN 2 (Hambatan & Petunjuk): Akibat langsung dari Segmen 1 — tokoh menghadapi rintangan nyata atau menemukan petunjuk penting yang memperjelas misteri/misi.",
-      "   - SEGMEN 3 (Titik Balik & Klimaks): Tokoh mengambil keputusan/aksi penentu dan menemukan inti kebenaran/jawaban atas misinya (bukan sekadar melamun atau melihat benda tanpa arti!).",
-      "   - SEGMEN 4 (Resolusi & Payoff): Akibat nyata dari klimaks; pertanyaan penonton terjawab tuntas, tujuan tokoh tercapai/berubah secara emosional, dan cerita ditutup dengan memuaskan.",
-      "4. Tulis isi setiap segmen dalam 4–5 kalimat narasi aksi visual yang mengalir berurutan (agar mulus dipecah menjadi 4–7 panel storyboard). DILARANG menulis istilah kamera/teknis seperti 'Wide shot', 'Close-up', 'Kamera fokus', atau 'rim lighting' di dalam naskah!",
-      "5. SETIAP SEGMEN WAJIB memiliki minimal 1–2 baris dialog lisan atau monolog batin singkat dalam tanda kutip (\"...\") yang natural dan memberi konteks jelas ke penonton tentang tujuan, perasaan, atau penemuan tokoh.",
-      "6. Saat pertama kali tokoh, lokasi, atau benda penting muncul, sebutkan ciri visual konkretnya (umur, pakaian & warna khas, bentuk benda, waktu/cuaca yang konsisten).",
-      "7. Balas langsung mulai dari baris BENANG MERAH: dilanjutkan SEGMEN 1 sampai SEGMEN 4 tanpa kata pengantar atau penutup.",
-    ].join("\n"),
+      `Aturan WAJIB Tema ${rule.label} & Kesatuan Alur:`,
+      `1. Baris PALING ATAS (sebelum SEGMEN 1) WAJIB menulis 1 kalimat ringkas dengan format persis:`,
+      `   BENANG MERAH: [Inti perjalanan/topik dari awal sampai penutup sesuai struktur ${rule.actTitles.join(" -> ")}].`,
+      `2. Bagi naskah menjadi 4 SEGMEN berurutan yang saling menyambung erat dengan format header persis:`,
+      `   SEGMEN 1 — Judul Singkat | EXT./INT. LOKASI SPESIFIK - WAKTU/ERA`,
+      ...rule.scriptRules.map((r) => `   - ${r}`),
+      `3. Tulis isi setiap segmen dalam 4 sampai 5 kalimat aksi visual & narasi yang mengalir berurutan agar mulus dipecah menjadi 4 sampai 7 panel storyboard. DILARANG menulis istilah kamera teknis!`,
+      `4. Pisahkan jelas antara suara Narator (` + "`Narator: \"...\"`" + `) dan dialog lisan tokoh (` + "`NamaTokoh: \"...\"`" + `) agar lip-sync dan narasi otomatis akurat.`,
+      `5. Larangan keras untuk tema ${rule.label}:`,
+      ...rule.forbiddenRules.map((f) => `   - ${f}`),
+      `6. Saat tokoh, lokasi, atau benda penting pertama kali muncul, sebutkan ciri visual konkretnya (umur, pakaian & warna, bentuk benda, waktu/era yang konsisten).`,
+      `7. Balas langsung mulai dari baris BENANG MERAH: dilanjutkan SEGMEN 1 sampai SEGMEN 4 tanpa kata pengantar atau penutup.`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
   };
 }
 
 export function buildReviseScriptPrompt(params: {
   projectName: string;
   idea: string;
+  genre?: StoryGenre;
   storySpine?: string;
   currentScript: string;
   instruction: string;
+  lockedCharacters?: StoryAsset[];
 }): { system: string; prompt: string } {
+  const rule = getGenreRulebook(params.genre);
+  const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   return {
-    system:
-      "Kamu adalah Story Doctor & editor skenario berbahasa Indonesia. Revisi naskah sesuai instruksi pengguna agar memiliki BENANG MERAH yang sangat jelas, alur sebab–akibat yang utuh dari SEGMEN 1 sampai penutup, dialog bermakna di tiap segmen, dan bebas dari istilah teknis kamera.",
+    system: `${rule.scriptSystemRole} Kamu bertugas sebagai Story Doctor yang merevisi naskah sesuai instruksi pengguna sambil mematuhi struktur tema ${rule.label} (${rule.actTitles.join(" -> ")}).`,
     prompt: [
       `Judul proyek: ${params.projectName}`,
+      `Tema / Genre: ${rule.label} (${rule.voiceBalanceLabel})`,
       params.idea.trim() ? `Ide awal: ${params.idea.trim()}` : "",
       params.storySpine?.trim() ? `Benang merah saat ini: ${params.storySpine.trim()}` : "",
+      castBlock ? `Karakter Tetap (Anchor) yang WAJIB dipertahankan:\n${castBlock}` : "",
       `Instruksi revisi dari pengguna:\n${params.instruction.trim()}`,
       `Naskah saat ini:\n${params.currentScript.trim()}`,
       "",
-      "Aturan revisi:",
-      "1. Awali baris pertama dengan `BENANG MERAH: ...` (1 kalimat utuh: Tokoh & Tujuan → Hambatan → Titik Balik → Resolusi).",
-      "2. Gunakan struktur 3–4 segmen sebab–akibat dengan header persis `SEGMEN N — Judul | EXT./INT. LOKASI - WAKTU`, di mana akhir tiap segmen langsung menyambung ke segmen berikutnya.",
-      "3. Hapus istilah teknis kamera ('Wide shot', 'Close-up', 'Kamera fokus') dan ganti dengan aksi cerita konkret + 1–2 dialog/monolog batin bermakna dalam tanda kutip di setiap segmen.",
-      "4. Balas langsung mulai dari `BENANG MERAH:` lalu `SEGMEN 1..N` tanpa kata pengantar.",
+      `Aturan revisi tema ${rule.label}:`,
+      `1. Awali baris pertama dengan \`BENANG MERAH: ...\` sesuai alur ${rule.actTitles.join(" -> ")}.`,
+      "2. Gunakan struktur 4 segmen dengan header persis `SEGMEN N — Judul | EXT./INT. LOKASI - WAKTU/ERA`.",
+      "3. Hapus istilah teknis kamera ('Wide shot', 'Close-up', 'Kamera fokus') dan pisahkan jelas `Narator: \"...\"` vs `NamaTokoh: \"...\"`.",
+      ...rule.forbiddenRules.map((f, i) => `${i + 4}. ${f}`),
+      "Balas langsung mulai dari `BENANG MERAH:` lalu `SEGMEN 1..4` tanpa kata pengantar.",
     ]
       .filter(Boolean)
       .join("\n\n"),
@@ -611,35 +668,89 @@ export function buildReviseScriptPrompt(params: {
 }
 
 // ============================================================================
-// STEP 2: SCRIPT -> ASSETS & CHARACTERS (Strict grounding, zero hallucination)
+// STEP 2: SCRIPT -> ASSETS & CHARACTERS (Strict grounding, preserves Anchors)
 // ============================================================================
 
 export function buildExtractAssetsFromScriptPrompt(params: {
   projectName: string;
   scriptText: string;
   visualStyle: string;
+  genre?: StoryGenre;
+  existingAnchors?: StoryAsset[];
 }): { system: string; prompt: string } {
+  const rule = getGenreRulebook(params.genre);
+  const lockedNames = (params.existingAnchors ?? [])
+    .filter((a) => a.category === "character" && (a.isAnchor || Boolean(a.anchorProfile)))
+    .map((a) => `${a.name} (${a.visualDesc.slice(0, 100)})`);
   return {
     system:
-      "Kamu adalah Art Director & Continuity Supervisor. Tugasmu mengekstrak daftar lengkap Karakter, Lokasi, dan Properti penting LANGSUNG dari naskah dengan pencahayaan/waktu yang 100% konsisten dan pemisahan tegas antara lokasi kosong dan properti kunci. DILARANG mengarang tokoh, lokasi, atau benda yang tidak ada di naskah. Balas HANYA JSON array valid tanpa markdown.",
+      "Kamu adalah Art Director & Continuity Supervisor. Tugasmu mengekstrak daftar lengkap Karakter, Lokasi, dan Properti penting LANGSUNG dari naskah dengan pencahayaan/waktu/era yang 100% konsisten. DILARANG mengarang tokoh, lokasi, atau benda yang tidak ada di naskah. Balas HANYA JSON array valid tanpa markdown.",
     prompt: [
-      `Baca keseluruhan naskah "${params.projectName}" berikut secara teliti, lalu ekstrak SEMUA aset visual yang benar-benar dibutuhkan untuk menggambar seluruh naskah ini.`,
+      `Baca keseluruhan naskah "${params.projectName}" (Tema: ${rule.label}) secara teliti, lalu ekstrak SEMUA aset visual yang benar-benar dibutuhkan.`,
       "",
-      'Format JSON array wajib: [{"name":"Nama Jelas","category":"character|location|prop","roleInScript":"Penjelasan singkat bahasa Indonesia + muncul di adegan mana sesuai naskah","visualDesc":"Concise pure English visual description strictly matching every physical/clothing/architectural/time-of-day detail stated in the script"}]',
+      'Format JSON array wajib: [{"name":"Nama Jelas","category":"character|location|prop","roleInScript":"Penjelasan singkat bahasa Indonesia + muncul di segmen mana","visualDesc":"Concise pure English visual description strictly matching every physical/clothing/architectural/era/time-of-day detail stated in the script"}]',
       "",
       "Aturan KETAT anti-melenceng & anti-bentrok visual:",
-      "1. HANYA ekstrak karakter, lokasi, dan properti kunci yang FISIKNYA MUNCUL di naskah. DILARANG menambah karakter/monster/lokasi baru yang tidak tertulis di naskah!",
-      "2. Ikuti detail naskah secara persis: umur, gender, etnis/latar budaya, rambut, warna & jenis pakaian, arsitektur ruangan, dan warna/bentuk properti. Untuk karakter, pastikan proporsi tubuh normal & ciri wajah/rambut/pakaian jelas dan konsisten.",
-      "3. KHUSUS ASET LOKASI (`location`): WAJIB menyertakan waktu hari & cuaca persis sesuai naskah (misal: night heavy rain, dawn mist, warm sunset — JANGAN menggambar lokasi siang terang jika adegannya malam!). DAN DILARANG memasukkan properti kunci bergerak/api/benda yang sudah dibuatkan kartu `prop` terpisah agar warna & bentuk tidak bentrok!",
-      "4. Field roleInScript WAJIB bahasa Indonesia dan menyebutkan muncul di segmen/adegan mana (misal: 'Tokoh utama (Segmen 1-4): pendaki muda yang mencari adiknya...').",
-      "5. Field visualDesc WAJIB bahasa Inggris murni (25-55 kata), HANYA mendeskripsikan ciri fisik tetap (wajah, rambut, pakaian untuk character; bentuk ruang, waktu hari & cuaca untuk location; bentuk, bahan & warna tepat untuk prop). JANGAN tulis nama gaya seni, JANGAN tulis sudut kamera, JANGAN tulis dialog, JANGAN tulis simbol @.",
-      "6. Jumlah aset ideal: semua karakter utama/pendukung yang tampil + lokasi utama yang tampil + maksimal 1-2 properti paling krusial jika memang penting di naskah (total biasanya 3 sampai 7 aset).",
+      "1. HANYA ekstrak karakter, lokasi, dan properti kunci yang FISIKNYA MUNCUL di naskah. DILARANG menambah karakter, lokasi, atau properti yang tidak ada di naskah.",
+      ...rule.assetRules.map((r, idx) => `${idx + 2}. Aturan tema ${rule.label}: ${r}`),
+      lockedNames.length > 0
+        ? `3. KARAKTER ANCHOR SUDAH TERKUNCI DI PROYEK (${lockedNames.join("; ")}): tetap cantumkan namanya bila muncul di naskah dengan roleInScript terbaru, tetapi JANGAN ubah pakaian, rambut, atau identitas fisiknya!`
+        : "3. Untuk setiap karakter, pastikan proporsi tubuh normal dan ciri wajah, rambut, serta pakaian sangat spesifik agar tidak berubah-ubah antar panel.",
+      "4. KHUSUS ASET LOKASI (`location`): WAJIB menyertakan waktu hari, era, dan cuaca persis sesuai naskah, tanpa manusia dan tanpa properti bergerak yang sudah dibuat kartu `prop` terpisah.",
+      "5. Field visualDesc WAJIB bahasa Inggris murni (25-55 kata), tanpa nama gaya seni, tanpa sudut kamera, tanpa dialog, tanpa simbol @.",
+      "6. Jumlah aset ideal: semua tokoh yang tampil + lokasi utama + 1-2 properti paling krusial (total biasanya 3 sampai 7 aset).",
       "",
-      `Gaya visual proyek (untuk konteks saja, tidak perlu ditulis ulang di visualDesc): ${params.visualStyle}`,
+      `Gaya visual proyek (untuk konteks saja): ${params.visualStyle}`,
       "",
       `NASKAH LENGKAP:\n${params.scriptText.trim().slice(0, 9000)}`,
     ].join("\n"),
   };
+}
+
+/**
+ * Merges newly extracted script assets with existing project assets while strictly
+ * preserving locked Character Anchors (id, images, anchorProfile, isAnchor, approved).
+ */
+export function mergeExtractedWithAnchoredAssets(
+  existingAssets: StoryAsset[],
+  extractedAssets: StoryAsset[],
+): StoryAsset[] {
+  const lockedExisting = existingAssets.filter(
+    (a) => a.category === "character" && (a.isAnchor || Boolean(a.anchorProfile)),
+  );
+  const existingByName = new Map(existingAssets.map((a) => [a.name.trim().toLowerCase(), a]));
+  const result: StoryAsset[] = [];
+  const usedNames = new Set<string>();
+
+  // 1. Always preserve locked Anchor characters first so they NEVER reset or disappear
+  for (const anc of lockedExisting) {
+    const key = anc.name.trim().toLowerCase();
+    const matchedExtracted = extractedAssets.find((e) => e.name.trim().toLowerCase() === key);
+    usedNames.add(key);
+    result.push({
+      ...anc,
+      roleInScript: matchedExtracted?.roleInScript || anc.roleInScript,
+    });
+  }
+
+  // 2. Append extracted assets, keeping previously generated images/ACC if name matches
+  for (const item of extractedAssets) {
+    const key = item.name.trim().toLowerCase();
+    if (usedNames.has(key)) continue;
+    usedNames.add(key);
+    const prev = existingByName.get(key);
+    if (prev && prev.category === item.category && prev.candidates.length > 0) {
+      result.push({
+        ...prev,
+        roleInScript: item.roleInScript || prev.roleInScript,
+        visualDesc: prev.approved ? prev.visualDesc : item.visualDesc || prev.visualDesc,
+      });
+    } else {
+      result.push(item);
+    }
+  }
+
+  return result.slice(0, 12);
 }
 
 export function parseExtractedStoryAssets(raw: string): StoryAsset[] {
@@ -714,6 +825,7 @@ export function buildAssetImagePrompt(
 export function buildNextFramePrompt(params: {
   projectName: string;
   scriptText: string;
+  genre?: StoryGenre;
   storySpine?: string;
   visualStyle: string;
   aspectRatio: AspectRatio;
@@ -724,6 +836,7 @@ export function buildNextFramePrompt(params: {
   totalSegments?: number;
   userDirection?: string;
 }): { system: string; prompt: string } {
+  const rule = getGenreRulebook(params.genre);
   const seg = params.activeSegment;
   const segFrames = params.segmentFrames ?? params.previousFrames;
   const targetPanels = clampTargetPanels(seg?.targetPanels ?? 5);
@@ -738,10 +851,19 @@ export function buildNextFramePrompt(params: {
   );
   const anchorNames = sortedApprovedAssets.filter((a) => a.isAnchor).map((a) => a.name);
   const assetCatalog = sortedApprovedAssets
-    .map(
-      (a) =>
-        `- id="${a.id}" | nama="${a.name}" | jenis=${a.category}${a.isAnchor ? " | [KARAKTER ANCHOR TERKUNCI - WAJIB KONSISTEN DI SETIAP PANEL]" : ""} | peran="${a.roleInScript}" | visual="${a.visualDesc}"`,
-    )
+    .map((a) => {
+      const p = a.anchorProfile;
+      const living = p
+        ? [
+            p.personality ? `sifat="${p.personality}"` : "",
+            p.speechStyle ? `gayaBicara="${p.speechStyle}"` : "",
+            p.signatureGestures ? `gestur="${p.signatureGestures}"` : "",
+          ]
+            .filter(Boolean)
+            .join(" | ")
+        : "";
+      return `- id="${a.id}" | nama="${a.name}" | jenis=${a.category}${a.isAnchor ? " | [KARAKTER ANCHOR TERKUNCI - WAJIB KONSISTEN DI SETIAP PANEL]" : ""} | peran="${a.roleInScript}"${living ? ` | ${living}` : ""} | visual="${a.visualDesc}"`;
+    })
     .join("\n");
 
   // Summarize closing beats of previous segments so Segment 2/3/4 bridges cause->effect without jump cuts
@@ -752,8 +874,9 @@ export function buildNextFramePrompt(params: {
     ? earlierSegFrames
         .slice(-3)
         .map((f) => {
+          const vo = f.narration?.trim() ? ` | Narasi: "${f.narration.trim()}"` : "";
           const dlg = f.dialogue.trim() ? ` | Dialog: "${f.dialogue.trim()}"` : "";
-          return `- Frame #${f.index} "${f.title}": ${f.sceneSummary}${dlg}`;
+          return `- Frame #${f.index} "${f.title}": ${f.sceneSummary}${vo}${dlg}`;
         })
         .join("\n")
     : "";
@@ -765,12 +888,14 @@ export function buildNextFramePrompt(params: {
             .map((id) => params.approvedAssets.find((a) => a.id === id)?.name)
             .filter(Boolean)
             .join(", ");
-          return `Panel ${f.panelNumber ?? i + 1}/${targetPanels} [${f.shotSize}/${f.cameraAngle}] "${f.title}" | Aset:[${names || "-"}] | Aksi: ${f.sceneSummary}${f.dialogue ? ` | Dialog: "${f.dialogue}"` : ""}`;
+          const vo = f.narration?.trim() ? ` | Narasi: "${f.narration.trim()}"` : "";
+          const dlg = f.dialogue ? ` | Dialog: "${f.dialogue}"` : "";
+          return `Panel ${f.panelNumber ?? i + 1}/${targetPanels} [${f.shotSize}/${f.cameraAngle}/${f.emotion || "neutral"}] "${f.title}" | Aset:[${names || "-"}] | Aksi: ${f.sceneSummary}${vo}${dlg}`;
         })
         .join("\n")
     : seg
-      ? `(Belum ada panel di Segmen ${seg.index} — ini adalah Panel 1/${targetPanels} pembuka Segmen ${seg.index}.)`
-      : "(Belum ada frame sebelumnya — ini adalah Frame 1 pembuka cerita.)";
+      ? `(Belum ada panel di Segmen ${seg.index}, ini adalah Panel 1/${targetPanels} pembuka Segmen ${seg.index}.)`
+      : "(Belum ada frame sebelumnya, ini adalah Frame 1 pembuka cerita.)";
 
   const lastGlobal = params.previousFrames[params.previousFrames.length - 1];
   const lastInSeg = segFrames[segFrames.length - 1];
@@ -779,47 +904,50 @@ export function buildNextFramePrompt(params: {
   const pacingGuide = seg
     ? panelNum === 1
       ? seg.index > 1 && lastGlobal
-        ? `Panel 1 dari ${targetPanels}: BUKA Segmen ${seg.index} dengan MENYAMBUNG LANGSUNG secara sebab–akibat dari akhir segmen sebelumnya ("${lastGlobal.title}"). Tunjukkan pergeseran situasi/aksi baru yang jelas (JANGAN mengulang pose atau ekspresi panel terakhir segmen lalu, dan JANGAN langsung melompat ke akhir segmen!).`
-        : `Panel 1 dari ${targetPanels}: BUKA Segmen ${seg.index} dengan memperkenalkan tokoh, latar, serta konteks/misi cerita secara jelas. JANGAN langsung melompat ke puncak/akhir segmen!`
+        ? `Panel 1 dari ${targetPanels}: BUKA Segmen ${seg.index} dengan MENYAMBUNG LANGSUNG secara sebab-akibat dari akhir segmen sebelumnya ("${lastGlobal.title}"). Tunjukkan pergeseran situasi/aksi baru yang jelas.`
+        : `Panel 1 dari ${targetPanels}: BUKA Segmen ${seg.index} sesuai aturan tema ${rule.label} (${rule.actTitles[Math.min(seg.index - 1, 3)]}). JANGAN langsung melompat ke akhir segmen.`
       : panelNum < targetPanels
-        ? `Panel ${panelNum} dari ${targetPanels}: MAJU 1 LANGKAH SEBAB–AKIBAT yang nyata setelah Panel ${panelNum - 1} ("${lastInSeg?.title ?? ""}") — hadirkan perkembangan aksi, penemuan, atau reaksi emosi baru (DILARANG mengulang pose/komposisi serupa!). JANGAN melompat ke akhir segmen karena masih ada ${targetPanels - panelNum} panel lagi setelah ini!`
-        : `Panel ${panelNum} dari ${targetPanels} (PANEL PENUTUP SEGMEN ${seg.index}): Selesaikan titik penting Segmen ${seg.index} dengan jelas dan berikan jembatan sebab–akibat yang kuat menuju segmen berikutnya (atau penutup resolusi utuh jika ini segmen terakhir).`
+        ? `Panel ${panelNum} dari ${targetPanels}: MAJU 1 LANGKAH SEBAB-AKIBAT yang nyata setelah Panel ${panelNum - 1} ("${lastInSeg?.title ?? ""}") dengan perkembangan aksi, ekspresi, atau reaksi emosi baru.`
+        : `Panel ${panelNum} dari ${targetPanels} (PANEL PENUTUP SEGMEN ${seg.index}): Selesaikan titik penting Segmen ${seg.index} dengan jembatan kuat ke segmen berikutnya (atau penutup tuntas jika segmen terakhir).`
     : globalIndex === 1
       ? "Mulailah tepat dari pembukaan cerita sesuai naskah."
-      : `Lanjutkan TEPAT 1 langkah sebab–akibat setelah Frame ${globalIndex - 1} tanpa melompat atau mengulang pose.`;
+      : `Lanjutkan TEPAT 1 langkah sebab-akibat setelah Frame ${globalIndex - 1} tanpa melompat atau mengulang pose.`;
 
   const isLastSegment = seg && params.totalSegments ? seg.index >= params.totalSegments : false;
-  const segDialogueCount = segFrames.filter((f) => Boolean(f.dialogue.trim())).length;
-  const dialogueGuide =
-    segDialogueCount < 2 && (panelNum === 1 || panelNum === Math.ceil(targetPanels / 2) || panelNum >= targetPanels)
-      ? "WAJIB isi field `dialogue` dengan 1 kalimat pendek natural bahasa Indonesia (5–16 kata: dialog lisan tokoh atau monolog batin singkat) yang memperjelas konteks, tujuan, atau reaksi tokoh agar penonton paham benang merah cerita!"
-      : "Isi field `dialogue` dengan dialog lisan / monolog batin singkat jika momen ini penting untuk pemahaman penonton (pastikan minimal 2–3 panel per segmen memiliki dialog/narasi bermakna).";
+  const voiceGuide =
+    rule.voiceBalance === "narrator-heavy"
+      ? `Tema ${rule.label}: prioritaskan \`narration\` (VO Narator 6-18 kata bahasa Indonesia, mulut tokoh diam). Isi \`dialogue\` + \`speakerAssetId\` HANYA saat karakter/host benar-benar berbicara di adegan.`
+      : rule.voiceBalance === "dialogue-heavy"
+        ? `Tema ${rule.label}: prioritaskan \`dialogue\` pendek & tajam (3-12 kata) + \`speakerAssetId\` karakter pembicara untuk lip-sync! Kosongkan \`narration\` kecuali perlu pengantar super singkat.`
+        : rule.voiceBalance === "atmospheric"
+          ? `Tema ${rule.label}: hemat kata, padukan \`narration\` atmosferik singkat atau \`dialogue\` bisikan/reaksi pendek + \`speakerAssetId\`, boleh hening jika visual sudah menegangkan.`
+          : `Tema ${rule.label}: seimbangkan \`narration\` (VO) dan \`dialogue\` + \`speakerAssetId\` agar alur dan emosi tokoh langsung mudah dipahami.`;
 
   return {
-    system:
-      "Kamu adalah Storyboard Director & Narrative Continuity Supervisor profesional. Tugasmu memecah SATU SEGMEN naskah menjadi 4-7 PANEL storyboard berurutan yang MENJAGA BENANG MERAH CERITA UTUH secara sebab–akibat — setiap panel wajib memajukan cerita secara visual & emosional (TIDAK lompat-lompat dan TIDAK mengulang pose/aksi statis). Gunakan HANYA aset dari daftar ACC. Balas HANYA 1 JSON object valid tanpa markdown.",
+    system: `Kamu adalah Storyboard Director & Narrative Continuity Supervisor profesional untuk tema ${rule.label}. Tugasmu memecah SATU SEGMEN naskah menjadi 4-7 PANEL storyboard berurutan yang hidup, ekspresif, menjaga karakter tetap konsisten, dan memisahkan tegas Narasi (VO) vs Dialog karakter. Gunakan HANYA aset dari daftar ACC. Balas HANYA 1 JSON object valid tanpa markdown.`,
     prompt: [
       seg
-        ? `Susun rancangan untuk PANEL ${panelNum} dari ${targetPanels} pada SEGMEN ${seg.index} ("${seg.title}") untuk proyek "${params.projectName}" (${params.aspectRatio}).`
-        : `Susun rancangan untuk FRAME ${globalIndex} dari storyboard "${params.projectName}" (${params.aspectRatio}).`,
-      effectiveSpine ? `\nBENANG MERAH CERITA UTUH (WAJIB TERJAGA DI TIAP PANEL):\n${effectiveSpine}` : "",
+        ? `Susun rancangan untuk PANEL ${panelNum} dari ${targetPanels} pada SEGMEN ${seg.index} ("${seg.title}") proyek "${params.projectName}" (${params.aspectRatio}, Tema: ${rule.label}).`
+        : `Susun rancangan untuk FRAME ${globalIndex} dari storyboard "${params.projectName}" (${params.aspectRatio}, Tema: ${rule.label}).`,
+      effectiveSpine ? `\nBENANG MERAH CERITA UTUH:\n${effectiveSpine}` : "",
       "",
-      'Format JSON object wajib: {"title":"judul sangat singkat 2-4 kata untuk label panel (mis. Tiba di Gerbang, Menemukan Jejak, Keputusan Berani)","scriptExcerpt":"bagian singkat naskah segmen yang sedang divisualkan","sceneSummary":"1-2 kalimat bahasa Indonesia tentang SATU perkembangan aksi sebab–akibat konkret di panel ini","dialogue":"dialog lisan atau monolog batin singkat bahasa Indonesia yang memperjelas alur cerita ke penonton","shotSize":"WS|MS|MCU|CU|ECU","cameraAngle":"Front|Side 90|Rear 3/4|High|Low","assetIds":["id-aset-acc-yang-fisiknya-tampil"],"sameLocationAsPrev":true,"visualPrompt":"Concise vivid pure English description (50-85 words) of THIS SINGLE PANEL: clear fresh pose, natural body proportions, facial expression, specific story action, exact time-of-day/weather lighting matching the segment, and foreground/background environment. NO Indonesian words, NO @ symbols, NO dialogue quotes, NO text on image.","segmentFinished":false,"storyFinished":false}',
+      'Format JSON object wajib: {"title":"judul singkat 2-4 kata","scriptExcerpt":"potongan naskah segmen yang divisualkan","sceneSummary":"1-2 kalimat bahasa Indonesia tentang SATU aksi sebab-akibat dan reaksi hidup di panel ini","narration":"teks VO Narator bahasa Indonesia (kosongkan jika adegan murni dialog tokoh)","dialogue":"dialog lisan yang diucapkan karakter di panel ini (kosongkan jika hanya narasi VO)","speakerAssetId":"id-aset-karakter-pembicara-atau-kosong","emotion":"neutral|curious|suspense|fear|shock|angry|sad|menace|happy","durationSec":3.5,"shotSize":"WS|MS|MCU|CU|ECU","cameraAngle":"Front|Side 90|Rear 3/4|High|Low","assetIds":["id-aset-acc-yang-fisiknya-tampil"],"sameLocationAsPrev":true,"visualPrompt":"Concise vivid pure English description (50-85 words) of THIS SINGLE PANEL: expressive pose & living facial acting, natural body proportions, exact story action, time-of-day/era lighting, foreground/background environment. NO Indonesian words, NO @ symbols, NO dialogue quotes, NO text on image.","segmentFinished":false,"storyFinished":false}',
       "",
-      "Aturan KETAT Benang Merah & Anti-Lompat:",
-      `1. Pacing & Sebab–Akibat: ${pacingGuide}`,
-      "2. SATU panel = SATU perkembangan cerita konkret yang nyata berbeda dari panel sebelumnya (DILARANG membuat 2 panel berturut-turut dengan pose/ekspresi/sudut hampir identik seperti sekadar menunduk lalu mendongak tanpa progres cerita!).",
-      `3. Kejelasan bagi Penonton (Dialog/Narasi): ${dialogueGuide}`,
-      "4. Field title WAJIB sangat singkat & jelas (2–4 kata seperti caption papan storyboard: 'Mencari Jejak Adik', 'Menemukan Lentera', 'Menerobos Hujan', 'Akhirnya Bertemu').",
-      "5. Field assetIds WAJIB hanya berisi `id` yang persis ada di DAFTAR ASET ACC di bawah, dan HANYA aset yang BENAR-BENAR TERLIHAT DI KAMERA pada panel ini (jika panel ini pure POV / close-up benda / pemandangan kosong tanpa tokoh, JANGAN masukkan id karakter!).",
+      `Aturan KETAT Tema ${rule.label} & Karakter Hidup:`,
+      `1. Pacing & Sebab-Akibat: ${pacingGuide}`,
+      `2. Pemisahan Narasi vs Dialog: ${voiceGuide}`,
+      ...rule.storyboardRules.map((r, i) => `${i + 3}. Arahan Tema ${rule.label}: ${r}`),
+      `5. SATU panel = SATU perkembangan aksi & ekspresi baru (pilih \`emotion\` yang hidup dan berubah mengikuti momen, bukan \`neutral\` terus!).`,
+      `6. Field \`assetIds\` WAJIB hanya berisi id dari DAFTAR ASET ACC yang BENAR-BENAR TERLIHAT DI KAMERA pada panel ini.`,
       prevRefFrame
-        ? `6. Variasikan framing & sudut kamera secara nyata dari panel sebelumnya (panel sebelumnya memakai ${prevRefFrame.shotSize} / ${prevRefFrame.cameraAngle} — pilih kombinasi shotSize & cameraAngle yang segar dan sesuai emosi momen ini!).`
-        : "6. Pilih komposisi pembuka yang kuat (biasanya WS atau MS).",
-      `7. Set sameLocationAsPrev = ${panelNum > 1 ? "true jika masih di lokasi/ruang yang sama dengan panel sebelumnya, atau false jika kamera berpindah ke ruang baru / pure insert POV berbeda" : "false jika lokasi atau suasana segmen ini berganti dari segmen sebelumnya, atau true hanya jika persis di tempat & momen yang sama"}.`,
-      `8. Set segmentFinished = ${panelNum >= targetPanels ? "true" : "false"} (true jika panel ini menutup Segmen ${seg?.index ?? 1}). Set storyFinished = ${isLastSegment && panelNum >= targetPanels ? "true" : "false"} (true HANYA jika ini penutup akhir seluruh cerita).`,
-      `9. Field visualPrompt WAJIB 100% bahasa Inggris murni (50-85 kata), wajib menjaga waktu hari, cuaca, warna pencahayaan (${seg?.locationHint || "sesuai naskah"}), dan proporsi tubuh karakter yang konsisten. TANPA nama gaya seni, TANPA teks Indonesia / simbol @.`,
+        ? `7. Variasikan framing & sudut kamera dari panel sebelumnya (${prevRefFrame.shotSize} / ${prevRefFrame.cameraAngle}).`
+        : "7. Pilih komposisi pembuka yang kuat (biasanya WS atau MS).",
+      `8. Set \`durationSec\` di kisaran ${Math.max(2, rule.defaultSecPerPanel - 1).toFixed(1)} sampai ${Math.min(7, rule.defaultSecPerPanel + 1.5).toFixed(1)} detik sesuai tempo tema ${rule.label}.`,
+      `9. Set sameLocationAsPrev = ${panelNum > 1 ? "true jika masih di lokasi yang sama, false jika pindah ruang/insert" : "false jika lokasi berganti dari segmen sebelumnya, true hanya jika tepat di tempat & momen yang sama"}.`,
+      `10. Set segmentFinished = ${panelNum >= targetPanels ? "true" : "false"}. Set storyFinished = ${isLastSegment && panelNum >= targetPanels ? "true" : "false"}.`,
+      `11. Field visualPrompt WAJIB 100% bahasa Inggris murni (50-85 kata), JANGAN mengganti warna pakaian/rambut/usia karakter dari daftar aset.`,
       anchorNames.length > 0
-        ? `10. KARAKTER ANCHOR TERKUNCI (${anchorNames.join(", ")}): kapan pun tokoh anchor ini tampil di adegan, WAJIB sertakan id-nya di assetIds dan pertahankan wajah, gaya rambut, warna pakaian, serta ciri khasnya tetap sama persis.`
+        ? `12. KARAKTER ANCHOR TERKUNCI (${anchorNames.join(", ")}): kapan pun tampil di adegan, WAJIB sertakan id-nya di \`assetIds\`, pertahankan identitas persis, dan hidupkan pose/ekspresinya sesuai sifat & gestur khasnya.`
         : "",
       params.userDirection?.trim()
         ? `\nARAHAN KHUSUS PENGGUNA UNTUK PANEL ${panelNum} (WAJIB DIIKUTI):\n${params.userDirection.trim()}`
@@ -830,11 +958,11 @@ export function buildNextFramePrompt(params: {
       seg
         ? `FOKUS NASKAH SEGMEN ${seg.index} (${seg.title}${seg.locationHint ? ` | ${seg.locationHint}` : ""}):\n${seg.scriptContent}`
         : "",
-      prevSegmentsRecap ? `\nAKHIR SEGMEN SEBELUMNYA (sambungkan sebab–akibat dari sini):\n${prevSegmentsRecap}` : "",
+      prevSegmentsRecap ? `\nAKHIR SEGMEN SEBELUMNYA:\n${prevSegmentsRecap}` : "",
       "",
       `PANEL YANG SUDAH DIBUAT DI SEGMEN INI:\n${prevInSegSummary}`,
       "",
-      `KONTEKS NASKAH KESELURUHAN (untuk menjaga kesinambungan):\n${params.scriptText.trim().slice(0, 6000)}`,
+      `KONTEKS NASKAH KESELURUHAN:\n${params.scriptText.trim().slice(0, 6000)}`,
     ]
       .filter(Boolean)
       .join("\n"),
@@ -848,12 +976,14 @@ export function parseNextFrameResponse(
   options?: {
     activeSegment?: StorySegment;
     segmentFrames?: StoryFrame[];
+    genre?: StoryGenre;
   },
 ): { frame: StoryFrame; segmentFinished: boolean; storyFinished: boolean } {
   const slice = extractJsonSlice(raw, "{");
   if (!slice) throw new Error("Respons AI untuk panel storyboard tidak berbentuk JSON object.");
   const obj = JSON.parse(slice) as Record<string, unknown>;
 
+  const rule = getGenreRulebook(options?.genre);
   const seg = options?.activeSegment;
   const segFrames = options?.segmentFrames ?? previousFrames;
   const targetPanels = clampTargetPanels(seg?.targetPanels ?? 5);
@@ -888,6 +1018,37 @@ export function parseNextFrameResponse(
     if (hit && !assetIds.includes(hit)) assetIds.push(hit);
   }
 
+  // Resolve explicit narration, dialogue, speakerAssetId, emotion, and durationSec
+  const narration = String(obj.narration || "").trim();
+  const dialogue = String(obj.dialogue || "").trim();
+  const rawSpeaker = String(obj.speakerAssetId || obj.speaker || "").trim();
+  let speakerAssetId = "";
+  if (rawSpeaker) {
+    const resolved = byId.get(rawSpeaker) ?? byName.get(rawSpeaker.replace(/^@/, "").toLowerCase());
+    if (resolved) {
+      const spkAsset = approvedAssets.find((a) => a.id === resolved && a.category === "character");
+      if (spkAsset) speakerAssetId = spkAsset.id;
+    }
+  }
+  if (!speakerAssetId && dialogue) {
+    const firstCharInShot = assetIds
+      .map((id) => approvedAssets.find((a) => a.id === id))
+      .find((a) => a?.category === "character");
+    if (firstCharInShot) speakerAssetId = firstCharInShot.id;
+  }
+
+  const rawEmotion = String(obj.emotion || "").trim().toLowerCase() as StoryEmotion;
+  const emotion: StoryEmotion = VALID_STORY_EMOTIONS.includes(rawEmotion)
+    ? rawEmotion
+    : rule.defaultEmotion;
+
+  const hasExplicitDur = obj.durationSec !== undefined && obj.durationSec !== null && obj.durationSec !== "";
+  const rawDur = hasExplicitDur ? Number(obj.durationSec) : NaN;
+  const durationSec =
+    Number.isFinite(rawDur) && rawDur >= 1.8 && rawDur <= 8.5
+      ? Number(rawDur.toFixed(1))
+      : undefined;
+
   // Inside a segment, Panel 2..K defaults to continuous lighting/location unless explicitly false
   const sameLocationAsPrev =
     nextIndex > 1 && (panelNumber > 1 ? obj.sameLocationAsPrev !== false : Boolean(obj.sameLocationAsPrev));
@@ -900,7 +1061,11 @@ export function parseNextFrameResponse(
     title: String(obj.title || `Panel ${panelNumber}`).trim(),
     scriptExcerpt: String(obj.scriptExcerpt || "").trim(),
     sceneSummary: String(obj.sceneSummary || obj.summary || "").trim(),
-    dialogue: String(obj.dialogue || "").trim(),
+    narration: narration || undefined,
+    dialogue,
+    speakerAssetId: speakerAssetId || undefined,
+    emotion,
+    durationSec,
     shotSize,
     cameraAngle,
     assetIds,
@@ -1016,7 +1181,7 @@ export function selectFrameReferences(
  */
 export function composeStoryboardFramePrompt(
   frame: StoryFrame,
-  sb: Pick<StoryboardData, "visualStyle" | "assets">,
+  sb: Pick<StoryboardData, "visualStyle" | "assets" | "genre">,
   previousFrame?: StoryFrame | null,
   options?: { approvedOnly?: boolean; refStyle?: "flux2" | "natural" },
 ): { prompt: string; refs: ResolvedFrameReference[] } {
@@ -1030,12 +1195,28 @@ export function composeStoryboardFramePrompt(
   const sceneCore = cleanPromptSnippet(frame.visualPrompt || frame.sceneSummary || frame.title);
   const scriptNote = refStyle === "natural" ? cleanPromptSnippet(frame.scriptExcerpt || "") : "";
 
+  const visibleChars = frame.assetIds
+    .map((id) => sb.assets.find((a) => a.id === id))
+    .filter((a): a is StoryAsset => Boolean(a && a.category === "character"));
+  const lockedDirectives = visibleChars
+    .filter((c) => c.isAnchor || Boolean(c.anchorProfile))
+    .map((c) => buildLockedIdentityDirective(c));
+
   const parts: string[] = [`${style}.`, `${shotLabel}, ${angleLabel}.`];
+  if (sb.genre === "history") {
+    parts.push("Historical era accuracy strictly enforced: period-authentic wardrobe, architecture, lighting, and props; no modern objects, phones, LED lights, or anachronisms.");
+  }
   if (scriptNote && !sceneCore.toLowerCase().includes(scriptNote.toLowerCase().slice(0, 24))) {
     parts.push(`Script context: ${scriptNote.endsWith(".") ? scriptNote : `${scriptNote}.`}`);
   }
   if (sceneCore) {
     parts.push(sceneCore.endsWith(".") ? sceneCore : `${sceneCore}.`);
+  }
+  if (frame.emotion && visibleChars.length > 0) {
+    parts.push(`Character acting and expression: ${getEmotionEnglishCue(frame.emotion)}.`);
+  }
+  if (lockedDirectives.length > 0) {
+    parts.push(lockedDirectives.join(" "));
   }
 
   if (refs.length > 0) {
@@ -1046,9 +1227,9 @@ export function composeStoryboardFramePrompt(
     );
     const hasPrevRef = refs.some((r) => r.kind === "previous-frame");
     parts.push(
-      `Reference alignment: ${refClauses.join("; ")}. Keep the exact face, hair, age, natural body proportions, and clothing of any referenced character while composing a fresh camera angle and pose matching this shot.${
+      `Reference alignment: ${refClauses.join("; ")}. Keep the exact face, hair, age, natural body proportions, and clothing of any referenced character while composing a fresh camera angle and expressive living pose matching this shot.${
         hasPrevRef
-          ? " Use the previous shot reference ONLY for lighting, color palette, and environment continuity—never copy its layout or pose."
+          ? " Use the previous shot reference ONLY for lighting, color palette, and environment continuity, never copy its layout or pose, and never alter the anchored character's face."
           : ""
       }`,
     );

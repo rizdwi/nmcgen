@@ -18,6 +18,7 @@ import {
   ensureStoryboard,
   formatSegmentsToScript,
   getSelectedAssetImage,
+  mergeExtractedWithAnchoredAssets,
   parseExtractedStoryAssets,
   parseScriptIntoSegments,
 } from "@/lib/storyboard";
@@ -225,6 +226,7 @@ export default function NmcStudio() {
 
   const handleCreateProjectFromDashboard = async (meta: ProjectMetaDraft) => {
     const fresh = createStoryboardProject(meta.name.trim() || `Storyboard ${projects.length + 1}`, {
+      genre: meta.genre,
       aspectRatio: meta.aspectRatio,
       visualStyle: meta.visualStyle,
       idea: meta.premise,
@@ -240,7 +242,11 @@ export default function NmcStudio() {
   const handleUpdateProjectMeta = async (projectId: string, meta: ProjectMetaDraft) => {
     const target = projects.find((p) => p.id === projectId);
     if (!target) return;
-    const updated = updateProjectMeta(target, meta);
+    const baseUpdated = updateProjectMeta(target, meta);
+    const updated: NmcProject =
+      baseUpdated.storyboard && meta.genre
+        ? { ...baseUpdated, storyboard: { ...baseUpdated.storyboard, genre: meta.genre } }
+        : baseUpdated;
     await persistProject(updated);
     setProjects((prev) =>
       prev.map((p) => (p.id === projectId ? updated : p)).sort((a, b) => b.updatedAt - a.updatedAt),
@@ -399,6 +405,8 @@ export default function NmcStudio() {
         projectName: curProj.name,
         scriptText: fullScript,
         visualStyle: curSb.visualStyle,
+        genre: curSb.genre,
+        existingAnchors: curSb.assets,
       });
       const res = await callAi(textProfile, "text", built);
       if (res.discovered) handleSyncDiscoveredModels(textProfile.id, res.discovered);
@@ -406,12 +414,13 @@ export default function NmcStudio() {
         throw new Error(res.error || "Gagal mengekstrak aset dari naskah.");
       }
       const extracted = parseExtractedStoryAssets(res.text);
+      const mergedAssets = mergeExtractedWithAnchoredAssets(curSb.assets, extracted);
       patchStoryboard({
         scriptText: fullScript,
         segments: syncedSegments,
         scriptApproved: true,
-        assets: extracted,
-        assetsApproved: false,
+        assets: mergedAssets,
+        assetsApproved: mergedAssets.length > 0 && mergedAssets.every((a) => a.approved),
         step: "assets",
       });
     } catch (err) {
@@ -450,7 +459,7 @@ export default function NmcStudio() {
       return;
     }
     if (target === "animate" && sb.frames.length === 0) {
-      setStepNotice("Buat minimal 1 panel storyboard dulu di Tahap 3 sebelum menganimasikan ke Gemini / Omni 1.2.");
+      setStepNotice("Buat minimal 1 panel storyboard dulu di Tahap 3 sebelum masuk ke Tahap 4 Buat Video.");
       return;
     }
     patchStoryboard({ step: target });
@@ -676,7 +685,6 @@ export default function NmcStudio() {
             project={project}
             sb={sb}
             runtime={runtime}
-            profiles={settings.profiles}
             autoAnimateSegmentId={autoAnimateSegmentId}
             onConsumeAutoAnimate={() => setAutoAnimateSegmentId(null)}
             onPatchSb={patchStoryboard}
