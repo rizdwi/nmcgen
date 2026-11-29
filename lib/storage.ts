@@ -188,19 +188,31 @@ function sendExtensionBridgeRequest<T>(
   }
   const requestId = `ext_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
       window.removeEventListener("message", onMessage);
+    };
+    const finish = (response: T) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(response);
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(new Error(timeoutError));
     }, timeoutMs);
 
     function onMessage(event: MessageEvent) {
-      if (event.source !== window) return;
+      if (event.origin && event.origin !== window.location.origin && event.source !== window) return;
       const msg = event.data;
       if (!msg || msg.channel !== EXTENSION_BRIDGE_CHANNEL || msg.direction !== "to-page") return;
       if (msg.requestId !== requestId) return;
-      clearTimeout(timer);
-      window.removeEventListener("message", onMessage);
-      resolve(msg.response as T);
+      finish(msg.response as T);
     }
 
     window.addEventListener("message", onMessage);
@@ -226,12 +238,19 @@ export interface ExtensionBridgePing {
 }
 
 export async function probeGeminiExtensionBridge(): Promise<ExtensionBridgePing> {
+  const marker =
+    typeof document !== "undefined"
+      ? document.documentElement?.getAttribute("data-gemini-image-bridge") || ""
+      : "";
+  const timeoutMsg = marker
+    ? `Script ekstensi v${marker} aktif di halaman ini, tetapi background service worker tidak membalas dalam 5 detik. Coba Reload ekstensi di chrome://extensions.`
+    : `Script ekstensi belum aktif di ${typeof window !== "undefined" ? window.location.origin : "halaman ini"}. Reload ekstensi di chrome://extensions lalu klik "Sambungkan Tab nmcGen" di Side Panel dan refresh halaman.`;
   try {
     return await sendExtensionBridgeRequest<ExtensionBridgePing>(
       "PING_BRIDGE",
       {},
-      1200,
-      "Ekstensi Gemini Web Image Bridge belum terpasang atau tidak aktif di halaman ini.",
+      5000,
+      timeoutMsg,
     );
   } catch (err) {
     return { ok: false, tabConnected: false, error: (err as Error).message };
