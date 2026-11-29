@@ -62,10 +62,19 @@ import {
   shouldSwitchModel,
 } from "./modelRouter.ts";
 import {
+  DEFAULT_ANTHROPIC_ID,
+  DEFAULT_CLOUDFLARE_ID,
   DEFAULT_EXTENSION_IMAGE_ID,
   DEFAULT_FLOW_EXTENSION_ID,
+  DEFAULT_GEMINI_ID,
+  DEFAULT_OPENAI_ID,
   defaultProfiles,
+  formatImageProviderLabel,
+  hasServerImageKeyForKind,
+  imageRefStyleForProvider,
   isBrowserExtensionImageKind,
+  isTrustedExtensionBridgeEvent,
+  resolveActiveImageProfileId,
 } from "./presets.ts";
 import { mergeProjects, projectToSupabaseRow, packProjectForCloud, unpackProjectFromCloud } from "./supabaseSync.ts";
 import {
@@ -1738,5 +1747,164 @@ const explicitMotionTl = buildMotionTimeline(
 );
 assert.ok(Math.abs(explicitMotionTl.slides[0].duration - 4.5) < 1e-6, "Motion timeline must honor per-panel durationSec");
 assert.ok(explicitMotionTl.slides[0].caption.includes("Nadia:"), "Motion caption must prefix speaker name for dialogue");
+
+// 25. Quick-edit refStyle fallback, provider labels, server-key image profile resolution, and bridge origin guard
+assert.equal(imageRefStyleForProvider("GeminiWebExtension"), "natural");
+assert.equal(imageRefStyleForProvider("FlowWebExtension"), "natural");
+assert.equal(imageRefStyleForProvider("Gemini"), "natural");
+assert.equal(imageRefStyleForProvider("OpenAI"), "natural");
+assert.equal(imageRefStyleForProvider("CloudflareAI"), "flux2");
+
+const naturalFallbackPlain = parseQuickEditResponse(
+  "Maaf gagal membuat JSON",
+  VISUAL_STYLE_PRESETS[0].prompt,
+  "ubah langit jadi senja",
+  "natural",
+);
+assert.ok(
+  naturalFallbackPlain.editPrompt.includes("Edit the attached reference image:"),
+  "Natural refStyle fallback must reference the attached reference image",
+);
+assert.ok(
+  !naturalFallbackPlain.editPrompt.includes("Edit image 0:"),
+  "Natural refStyle fallback must not emit FLUX.2 image 0 syntax",
+);
+
+const naturalFallbackBrokenJson = parseQuickEditResponse(
+  '{"editPrompt": "broken',
+  VISUAL_STYLE_PRESETS[0].prompt,
+  "buat pencahayaan lebih hangat",
+  "natural",
+);
+assert.ok(
+  naturalFallbackBrokenJson.editPrompt.includes("Edit the attached reference image:"),
+  "Malformed JSON must gracefully fall back instead of throwing",
+);
+
+const naturalFallbackEmptyPrompt = parseQuickEditResponse(
+  '{"editPrompt":"","updatedVisualDesc":"Warm sunset street"}',
+  VISUAL_STYLE_PRESETS[0].prompt,
+  "tambahkan hujan rintik",
+  "natural",
+);
+assert.ok(naturalFallbackEmptyPrompt.editPrompt.includes("Edit the attached reference image:"));
+assert.equal(naturalFallbackEmptyPrompt.updatedVisualDesc, "Warm sunset street");
+
+const flux2Fallback = parseQuickEditResponse(
+  "non-json output",
+  VISUAL_STYLE_PRESETS[0].prompt,
+  "ganti jaket merah",
+  "flux2",
+);
+assert.ok(flux2Fallback.editPrompt.includes("Edit image 0:"));
+
+const profs = defaultProfiles();
+assert.equal(
+  formatImageProviderLabel(profs.find((p) => p.id === DEFAULT_FLOW_EXTENSION_ID)!),
+  "Google Flow Extension",
+);
+assert.equal(
+  formatImageProviderLabel(profs.find((p) => p.id === DEFAULT_EXTENSION_IMAGE_ID)!),
+  "Gemini Web Extension",
+);
+assert.equal(
+  formatImageProviderLabel(profs.find((p) => p.id === DEFAULT_GEMINI_ID)!),
+  "Gemini API",
+);
+
+assert.equal(
+  resolveActiveImageProfileId({
+    profiles: profs,
+    imageProfileId: DEFAULT_CLOUDFLARE_ID,
+    hasBrowserKey: () => false,
+  }),
+  DEFAULT_EXTENSION_IMAGE_ID,
+  "Legacy CloudflareAI image profile must migrate to Gemini Web Extension",
+);
+assert.equal(
+  resolveActiveImageProfileId({
+    profiles: profs,
+    imageProfileId: DEFAULT_ANTHROPIC_ID,
+    hasBrowserKey: () => true,
+  }),
+  DEFAULT_EXTENSION_IMAGE_ID,
+  "Anthropic profile cannot be used for images and must migrate to Gemini Web Extension",
+);
+assert.equal(
+  resolveActiveImageProfileId({
+    profiles: profs,
+    imageProfileId: DEFAULT_GEMINI_ID,
+    hasBrowserKey: () => false,
+  }),
+  DEFAULT_GEMINI_ID,
+  "Gemini API profile without browser key must be preserved before runtime serverKeys arrive",
+);
+assert.equal(
+  resolveActiveImageProfileId({
+    profiles: profs,
+    imageProfileId: DEFAULT_GEMINI_ID,
+    hasBrowserKey: () => false,
+    serverKeys: { gemini: false, geminiImage: true, openai: false },
+  }),
+  DEFAULT_GEMINI_ID,
+  "Gemini API profile must stay active when server GEMINI_IMAGE_API_KEY is available",
+);
+assert.equal(
+  resolveActiveImageProfileId({
+    profiles: profs,
+    imageProfileId: DEFAULT_OPENAI_ID,
+    hasBrowserKey: () => false,
+    serverKeys: { gemini: false, geminiImage: false, openai: true },
+  }),
+  DEFAULT_OPENAI_ID,
+  "OpenAI image profile must stay active when server OPENAI_API_KEY is available",
+);
+assert.equal(
+  resolveActiveImageProfileId({
+    profiles: profs,
+    imageProfileId: DEFAULT_GEMINI_ID,
+    hasBrowserKey: () => false,
+    serverKeys: { gemini: false, geminiImage: false, openai: false },
+  }),
+  DEFAULT_EXTENSION_IMAGE_ID,
+  "Keyless Gemini image profile with no server key must migrate to Gemini Web Extension",
+);
+assert.equal(hasServerImageKeyForKind("Gemini", { gemini: true, geminiImage: false, openai: false }), true);
+assert.equal(hasServerImageKeyForKind("OpenAI", { gemini: false, geminiImage: false, openai: false }), false);
+
+assert.equal(
+  isTrustedExtensionBridgeEvent({
+    isSameWindow: true,
+    eventOrigin: "https://nmcgen.rizdwi.workers.dev",
+    pageOrigin: "https://nmcgen.rizdwi.workers.dev",
+  }),
+  true,
+);
+assert.equal(
+  isTrustedExtensionBridgeEvent({
+    isSameWindow: false,
+    eventOrigin: "https://nmcgen.rizdwi.workers.dev",
+    pageOrigin: "https://nmcgen.rizdwi.workers.dev",
+  }),
+  false,
+  "Cross-window postMessage must be rejected even if origin matches",
+);
+assert.equal(
+  isTrustedExtensionBridgeEvent({
+    isSameWindow: true,
+    eventOrigin: "https://evil.example",
+    pageOrigin: "https://nmcgen.rizdwi.workers.dev",
+  }),
+  false,
+  "Mismatched origin must be rejected",
+);
+assert.equal(
+  isTrustedExtensionBridgeEvent({
+    isSameWindow: true,
+    eventOrigin: "",
+    pageOrigin: "null",
+  }),
+  true,
+);
 
 console.log("nmcGen pipeline tests: all passed");

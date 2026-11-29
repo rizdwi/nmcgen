@@ -5,6 +5,7 @@ import { detectProviderKindFromKey } from "@/lib/modelRouter";
 import {
   DEFAULT_CLOUDFLARE_ID,
   DEFAULT_EXTENSION_IMAGE_ID,
+  hasServerImageKeyForKind,
   isBrowserExtensionImageKind,
 } from "@/lib/presets";
 import { callAi, getKeyHint, setApiKey } from "@/lib/storage";
@@ -295,6 +296,10 @@ export default function SettingsModal({
               <div className="alertBox" data-tone="ok">
                 Binding Cloudflare Workers AI (khusus teks) aktif di server ini. Tidak perlu API key.
               </div>
+            ) : hasServerImageKeyForKind(activeProfile.kind, runtime?.serverKeys) ? (
+              <div className="alertBox" data-tone="ok">
+                Server API key untuk {activeProfile.name} sudah aktif di environment server. API key lokal di browser bersifat opsional (untuk menimpa key server).
+              </div>
             ) : null}
 
             {autoSwitchedHint ? (
@@ -536,6 +541,16 @@ export default function SettingsModal({
                   <span className="metaTag" data-tone={runtime.supabaseConnected ? "ok" : "warn"}>
                     Supabase: {runtime.supabaseConnected ? "Terhubung" : "Penyimpanan Lokal"}
                   </span>
+                  {runtime.serverKeys.gemini || runtime.serverKeys.geminiImage ? (
+                    <span className="metaTag" data-tone="ok">
+                      Gemini Server Key: Aktif
+                    </span>
+                  ) : null}
+                  {runtime.serverKeys.openai ? (
+                    <span className="metaTag" data-tone="ok">
+                      OpenAI Server Key: Aktif
+                    </span>
+                  ) : null}
                 </div>
                 <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
                   Generate gambar aset &amp; panel memakai <strong>Gemini Web Extension</strong> atau{" "}

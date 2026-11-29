@@ -3,7 +3,8 @@ import {
   DEFAULT_CLOUDFLARE_ID,
   DEFAULT_EXTENSION_IMAGE_ID,
   defaultProfiles,
-  isBrowserExtensionImageKind,
+  isTrustedExtensionBridgeEvent,
+  resolveActiveImageProfileId,
 } from "./presets";
 import type { ImageAspect, NmcProject, NmcSettings, ProviderProfile } from "./types";
 
@@ -20,7 +21,7 @@ export interface StoredClipVideo {
   clipId: string;
   blob: Blob;
   filename: string;
-  source: "flow-upload" | "flow-extension" | "omni-api";
+  source: "flow-upload" | "flow-extension";
   updatedAt: number;
 }
 
@@ -98,19 +99,13 @@ export function loadSettings(): NmcSettings {
       merged.profiles = [...missing, ...merged.profiles];
     }
     if (!merged.textProfileId) merged.textProfileId = DEFAULT_CLOUDFLARE_ID;
-    // Migrate legacy Cloudflare or keyless API image profiles to Gemini Web Extension.
-    const activeImgProf = merged.profiles.find((p) => p.id === merged.imageProfileId);
-    const needsBrowserKey =
-      activeImgProf &&
-      !isBrowserExtensionImageKind(activeImgProf.kind) &&
-      activeImgProf.kind !== "OpenAICompatible";
-    if (
-      !activeImgProf ||
-      activeImgProf.kind === "CloudflareAI" ||
-      (needsBrowserKey && !getApiKey(activeImgProf.id))
-    ) {
-      merged.imageProfileId = DEFAULT_EXTENSION_IMAGE_ID;
-    }
+    // Migrate legacy Cloudflare/Anthropic or missing image profiles to Gemini Web Extension;
+    // API profiles that may use server env keys are reconciled after /api/runtime loads.
+    merged.imageProfileId = resolveActiveImageProfileId({
+      profiles: merged.profiles,
+      imageProfileId: merged.imageProfileId,
+      hasBrowserKey: (id) => Boolean(getApiKey(id)),
+    });
     return merged;
   } catch {
     return fallback;
@@ -212,8 +207,19 @@ function sendExtensionBridgeRequest<T>(
       reject(new Error(timeoutError));
     }, timeoutMs);
 
+    const pageOrigin = window.location.origin || "";
+    const targetOrigin = pageOrigin && pageOrigin !== "null" ? pageOrigin : "*";
+
     function onMessage(event: MessageEvent) {
-      if (event.origin && event.origin !== window.location.origin && event.source !== window) return;
+      if (
+        !isTrustedExtensionBridgeEvent({
+          isSameWindow: event.source === window,
+          eventOrigin: event.origin || "",
+          pageOrigin,
+        })
+      ) {
+        return;
+      }
       const msg = event.data;
       if (!msg || msg.channel !== EXTENSION_BRIDGE_CHANNEL || msg.direction !== "to-page") return;
       if (msg.requestId !== requestId) return;
@@ -229,7 +235,7 @@ function sendExtensionBridgeRequest<T>(
         action,
         payload,
       },
-      "*",
+      targetOrigin,
     );
   });
 }

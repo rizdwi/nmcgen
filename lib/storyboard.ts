@@ -1285,23 +1285,32 @@ export function parseQuickEditResponse(
   raw: string,
   fallbackStyle: string,
   fallbackInstruction: string,
+  refStyle: "flux2" | "natural" = "flux2",
 ): { editPrompt: string; updatedVisualDesc: string } {
+  const fallbackPrefix =
+    refStyle === "natural" ? "Edit the attached reference image:" : "Edit image 0:";
+  const fallbackPrompt = `${fallbackStyle}. ${fallbackPrefix} ${cleanPromptSnippet(fallbackInstruction)}. Keep consistent art style and subject identity, single clean frame, no text, no watermark.`;
   const slice = extractJsonSlice(raw, "{");
   if (!slice) {
     return {
-      editPrompt: `${fallbackStyle}. Edit image 0: ${cleanPromptSnippet(fallbackInstruction)}. Keep consistent art style and subject identity, single clean frame, no text, no watermark.`,
+      editPrompt: fallbackPrompt,
       updatedVisualDesc: "",
     };
   }
-  const obj = JSON.parse(slice) as Record<string, unknown>;
-  const editPrompt = cleanPromptSnippet(String(obj.editPrompt || ""));
-  const updatedVisualDesc = cleanPromptSnippet(String(obj.updatedVisualDesc || ""));
-  return {
-    editPrompt:
-      editPrompt ||
-      `${fallbackStyle}. Edit image 0: ${cleanPromptSnippet(fallbackInstruction)}. Keep consistent art style, single clean frame, no text, no watermark.`,
-    updatedVisualDesc,
-  };
+  try {
+    const obj = JSON.parse(slice) as Record<string, unknown>;
+    const editPrompt = cleanPromptSnippet(String(obj.editPrompt || ""));
+    const updatedVisualDesc = cleanPromptSnippet(String(obj.updatedVisualDesc || ""));
+    return {
+      editPrompt: editPrompt || fallbackPrompt,
+      updatedVisualDesc,
+    };
+  } catch {
+    return {
+      editPrompt: fallbackPrompt,
+      updatedVisualDesc: "",
+    };
+  }
 }
 
 export function buildSyncAssetVisualPrompt(asset: Pick<StoryAsset, "name" | "category" | "roleInScript">): {

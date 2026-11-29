@@ -22,6 +22,11 @@ interface LocalRenderBody {
   enableTts?: boolean;
 }
 
+const MAX_SPEC_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+const MAX_TOTAL_IMAGES_BYTES = 120 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 30 * 1024 * 1024;
+
 function sanitizeRelativePath(raw: string): string | null {
   const normalized = raw.replace(/\\/g, "/").replace(/^\/+/, "");
   if (!normalized || normalized.includes("..") || normalized.includes(":")) return null;
@@ -66,6 +71,13 @@ export async function POST(req: Request) {
   if (!spec || typeof spec !== "object") {
     return Response.json({ ok: false, error: "Spesifikasi storyboard/3D kosong." }, { status: 400 });
   }
+  const serializedSpec = JSON.stringify(spec, null, 2);
+  if (Buffer.byteLength(serializedSpec, "utf-8") > MAX_SPEC_BYTES) {
+    return Response.json(
+      { ok: false, error: "Ukuran spesifikasi render melebihi batas maksimum 5 MB." },
+      { status: 413 },
+    );
+  }
   if (!isStory3d && images.length === 0) {
     return Response.json({ ok: false, error: "Storyboard atau daftar gambar kosong." }, { status: 400 });
   }
@@ -80,9 +92,11 @@ export async function POST(req: Request) {
     isStory3d ? "render_story3d_cdp.py" : "render_motion_cdp.py",
   );
   const workDir = await mkdtemp(path.join(os.tmpdir(), isStory3d ? "nmcgen-story3d-render-" : "nmcgen-local-render-"));
+  const resolvedWorkDir = path.resolve(workDir);
 
   try {
     if (!isStory3d) {
+      let totalImageBytes = 0;
       for (const im of images) {
         const rel = sanitizeRelativePath(String(im.fileName || ""));
         if (!rel) {
@@ -92,9 +106,26 @@ export async function POST(req: Request) {
         if (!parsed) {
           return Response.json({ ok: false, error: `Data URL gambar rusak pada ${rel}.` }, { status: 400 });
         }
-        const dst = path.join(/*turbopackIgnore: true*/ workDir, rel);
+        const imgBuf = Buffer.from(parsed.data, "base64");
+        if (imgBuf.byteLength > MAX_IMAGE_BYTES) {
+          return Response.json(
+            { ok: false, error: `Ukuran gambar ${rel} melebihi batas 15 MB.` },
+            { status: 413 },
+          );
+        }
+        totalImageBytes += imgBuf.byteLength;
+        if (totalImageBytes > MAX_TOTAL_IMAGES_BYTES) {
+          return Response.json(
+            { ok: false, error: "Total ukuran gambar render lokal melebihi batas 120 MB." },
+            { status: 413 },
+          );
+        }
+        const dst = path.resolve(/*turbopackIgnore: true*/ workDir, rel);
+        if (!dst.startsWith(resolvedWorkDir + path.sep)) {
+          return Response.json({ ok: false, error: `Path gambar di luar direktori kerja: ${rel}` }, { status: 400 });
+        }
         await mkdir(path.dirname(dst), { recursive: true });
-        await writeFile(dst, Buffer.from(parsed.data, "base64"));
+        await writeFile(dst, imgBuf);
       }
     }
 
@@ -107,14 +138,21 @@ export async function POST(req: Request) {
     if (body.audioDataUrl && typeof body.audioDataUrl === "string") {
       const parsedAudio = parseDataUrlBase64(body.audioDataUrl);
       if (parsedAudio) {
+        const audioBuf = Buffer.from(parsedAudio.data, "base64");
+        if (audioBuf.byteLength > MAX_AUDIO_BYTES) {
+          return Response.json(
+            { ok: false, error: "Ukuran file audio latar melebihi batas maksimum 30 MB." },
+            { status: 413 },
+          );
+        }
         const cleanExt = String(body.audioExt || "mp3").replace(/[^a-z0-9]/gi, "").slice(0, 6) || "mp3";
         const audioPath = path.join(workDir, `bgm.${cleanExt}`);
-        await writeFile(audioPath, Buffer.from(parsedAudio.data, "base64"));
+        await writeFile(audioPath, audioBuf);
         args.push("--audio", audioPath);
       }
     }
 
-    await writeFile(path.join(workDir, specFileName), JSON.stringify(spec, null, 2), "utf-8");
+    await writeFile(path.join(workDir, specFileName), serializedSpec, "utf-8");
 
     const { stdout, stderr } = await execFileAsync(pyBin, args, {
       cwd: workDir,

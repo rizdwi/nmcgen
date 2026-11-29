@@ -6,7 +6,7 @@ import type {
   StoryAsset,
   StoryboardData,
 } from "@/lib/types";
-import { uid } from "@/lib/presets";
+import { formatImageProviderLabel, imageRefStyleForProvider, uid } from "@/lib/presets";
 import { callAi, fileToDataUrl } from "@/lib/storage";
 import { compressImageForStorage } from "@/lib/imageUtils";
 import {
@@ -133,7 +133,7 @@ export default function AssetsStep({
         {
           id: candId,
           dataUrl: optimizedImg,
-          model: res.usedModel ? res.usedModel.split("/").pop() : "gemini-web",
+          model: res.usedModel ? res.usedModel.split("/").pop() : imageProfile.imageModel || "gemini-web",
           createdAt: Date.now(),
         },
       ];
@@ -176,7 +176,7 @@ export default function AssetsStep({
         const target = targets[i];
         setBusyId(target.id);
         setBatchMsg(
-          `Generate gambar aset ${i + 1}/${targets.length}: ${target.name} (${imageProfile.kind === "GeminiWebExtension" ? "Gemini Web Extension" : imageProfile.name})...`,
+          `Generate gambar aset ${i + 1}/${targets.length}: ${target.name} (${formatImageProviderLabel(imageProfile)})...`,
         );
         await generateOneAsset(target);
       }
@@ -209,20 +209,18 @@ export default function AssetsStep({
     setError("");
     setNotice("");
     try {
+      const refStyle = imageRefStyleForProvider(imageProfile.kind);
       const built = buildQuickEditPrompt({
         mode: "asset",
         label: `${asset.name} (${ASSET_CATEGORY_LABEL[asset.category]})`,
         currentVisualDesc: asset.visualDesc,
         instruction,
         visualStyle: sb.visualStyle,
-        refStyle:
-          imageProfile.kind === "GeminiWebExtension" || imageProfile.kind === "FlowWebExtension"
-            ? "natural"
-            : "flux2",
+        refStyle,
       });
       const textRes = await callAi(textProfile, "text", built);
       if (textRes.discovered) onSyncDiscoveredModels(textProfile.id, textRes.discovered);
-      const parsed = parseQuickEditResponse(textRes.text || "", sb.visualStyle, instruction);
+      const parsed = parseQuickEditResponse(textRes.text || "", sb.visualStyle, instruction, refStyle);
 
       const refThumb = await compressImageForStorage(currentImg, { maxSide: 1024, quality: 0.9 });
       const imgRes = await callAi(imageProfile, "image", {

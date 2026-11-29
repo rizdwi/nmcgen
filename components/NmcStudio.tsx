@@ -7,8 +7,8 @@ import type {
   StoryboardData,
   StoryboardStep as StepKey,
 } from "@/lib/types";
-import { uid } from "@/lib/presets";
-import { callAi, clipVideoDb, downloadBlob, loadSettings, projectDb, saveSettings } from "@/lib/storage";
+import { resolveActiveImageProfileId, uid } from "@/lib/presets";
+import { callAi, clipVideoDb, downloadBlob, getApiKey, loadSettings, projectDb, saveSettings } from "@/lib/storage";
 import { cloudDb, mergeProjects } from "@/lib/supabaseSync";
 import { updateProjectMeta } from "@/lib/validator";
 import {
@@ -47,6 +47,8 @@ export default function NmcStudio() {
   const [autoAnimateSegmentId, setAutoAnimateSegmentId] = useState<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestProjectRef = useRef<NmcProject | null>(null);
+  const userTouchedImageProfileRef = useRef(false);
+  const runtimeReconciledRef = useRef(false);
 
   useEffect(() => {
     latestProjectRef.current = project;
@@ -56,7 +58,26 @@ export default function NmcStudio() {
     try {
       const res = await fetch("/api/runtime");
       const data = await res.json();
-      if (data?.runtime) setRuntime(data.runtime);
+      if (data?.runtime) {
+        const nextRuntime = data.runtime as RuntimeStatus;
+        setRuntime(nextRuntime);
+        if (!runtimeReconciledRef.current && !userTouchedImageProfileRef.current) {
+          runtimeReconciledRef.current = true;
+          setSettings((prev) => {
+            if (!prev) return prev;
+            const resolvedId = resolveActiveImageProfileId({
+              profiles: prev.profiles,
+              imageProfileId: prev.imageProfileId,
+              hasBrowserKey: (id) => Boolean(getApiKey(id)),
+              serverKeys: nextRuntime.serverKeys,
+            });
+            if (resolvedId === prev.imageProfileId) return prev;
+            const next = { ...prev, imageProfileId: resolvedId };
+            saveSettings(next);
+            return next;
+          });
+        }
+      }
     } catch {
       setRuntime({
         mode: "web-serverless",
@@ -113,6 +134,9 @@ export default function NmcStudio() {
     setSettings((prev) => {
       if (!prev) return prev;
       const next = fn(prev);
+      if (next.imageProfileId !== prev.imageProfileId) {
+        userTouchedImageProfileRef.current = true;
+      }
       saveSettings(next);
       return next;
     });

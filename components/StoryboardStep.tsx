@@ -10,7 +10,7 @@ import type {
   StoryFrame,
   StorySegment,
 } from "@/lib/types";
-import { uid } from "@/lib/presets";
+import { formatImageProviderLabel, imageRefStyleForProvider, uid } from "@/lib/presets";
 import { getGenreRulebook, STORY_EMOTION_OPTIONS } from "@/lib/genreRules";
 import { callAi, downloadBlob, fileToDataUrl } from "@/lib/storage";
 import {
@@ -270,11 +270,9 @@ export default function StoryboardStep({
     const ordered = reindexStoryboardFrames(curSb.frames, segs);
     const idx = ordered.findIndex((f) => f.id === workingFrame.id);
     const prev = idx > 0 ? ordered[idx - 1] : null;
-    const isExtensionImg =
-      imageProfile.kind === "GeminiWebExtension" || imageProfile.kind === "FlowWebExtension";
     const composed = composeStoryboardFramePrompt(workingFrame, curSb, prev, {
       approvedOnly: true,
-      refStyle: isExtensionImg ? "natural" : "flux2",
+      refStyle: imageRefStyleForProvider(imageProfile.kind),
     });
 
     const rawRefUrls = composed.refs.map((r) => r.dataUrl);
@@ -299,7 +297,7 @@ export default function StoryboardStep({
         {
           id: candId,
           dataUrl: optimizedImg,
-          model: res.usedModel ? res.usedModel.split("/").pop() : "gemini-web",
+          model: res.usedModel ? res.usedModel.split("/").pop() : imageProfile.imageModel || "gemini-web",
           promptUsed: composed.prompt,
           createdAt: Date.now(),
         },
@@ -317,13 +315,7 @@ export default function StoryboardStep({
   const handleGenerateActiveImage = async () => {
     if (!activeFrame || !activeSegment) return;
     setBusy(
-      `Menggambar Segmen ${activeSegment.index} · Panel ${activePanelNum} (${
-        imageProfile.kind === "FlowWebExtension"
-          ? "Google Flow Extension"
-          : imageProfile.kind === "GeminiWebExtension"
-            ? "Gemini Web Extension"
-            : imageProfile.name
-      })...`,
+      `Menggambar Segmen ${activeSegment.index} · Panel ${activePanelNum} (${formatImageProviderLabel(imageProfile)})...`,
     );
     setError("");
     setNotice("");
@@ -410,13 +402,7 @@ export default function StoryboardStep({
 
       if (autoGenOnContinue) {
         setBusy(
-          `Panel ${nextPanelNum}/${targetPanels} (Segmen ${seg.index}) tersusun - menggambar lewat ${
-            imageProfile.kind === "FlowWebExtension"
-              ? "Google Flow Extension"
-              : imageProfile.kind === "GeminiWebExtension"
-                ? "Gemini Web Extension"
-                : imageProfile.name
-          }...`,
+          `Panel ${nextPanelNum}/${targetPanels} (Segmen ${seg.index}) tersusun - menggambar lewat ${formatImageProviderLabel(imageProfile)}...`,
         );
         try {
           await runGenerateFrameImage(indexedNewFrame, nextSb);
@@ -479,20 +465,18 @@ export default function StoryboardStep({
     setError("");
     setNotice("");
     try {
+      const refStyle = imageRefStyleForProvider(imageProfile.kind);
       const built = buildQuickEditPrompt({
         mode: "frame",
         label: `Segmen ${activeSegment.index} Panel ${activePanelNum}: ${activeFrame.title}`,
         currentVisualDesc: activeFrame.visualPrompt || activeFrame.sceneSummary,
         instruction,
         visualStyle: sb.visualStyle,
-        refStyle:
-          imageProfile.kind === "GeminiWebExtension" || imageProfile.kind === "FlowWebExtension"
-            ? "natural"
-            : "flux2",
+        refStyle,
       });
       const textRes = await callAi(textProfile, "text", built);
       if (textRes.discovered) onSyncDiscoveredModels(textProfile.id, textRes.discovered);
-      const parsed = parseQuickEditResponse(textRes.text || "", sb.visualStyle, instruction);
+      const parsed = parseQuickEditResponse(textRes.text || "", sb.visualStyle, instruction, refStyle);
 
       const refsToResize = [currentImg];
       const primaryChar = activeFrame.assetIds
@@ -1051,10 +1035,7 @@ export default function StoryboardStep({
       activeFrame
         ? composeStoryboardFramePrompt(activeFrame, sb, previousFrame, {
             approvedOnly: true,
-            refStyle:
-          imageProfile.kind === "GeminiWebExtension" || imageProfile.kind === "FlowWebExtension"
-            ? "natural"
-            : "flux2",
+            refStyle: imageRefStyleForProvider(imageProfile.kind),
           })
         : null,
     [activeFrame, sb, previousFrame, imageProfile.kind],
@@ -2076,7 +2057,7 @@ export default function StoryboardStep({
                     {activeComposed && activeComposed.refs.length > 0 ? (
                       activeComposed.refs.map((r, i) => (
                         <span key={`${r.label}-${i}`} className="refChip mono">
-                          {imageProfile.kind === "GeminiWebExtension" || imageProfile.kind === "FlowWebExtension"
+                          {imageRefStyleForProvider(imageProfile.kind) === "natural"
                             ? `Ref ${i + 1}`
                             : `image ${i}`}
                           : {r.label}

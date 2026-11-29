@@ -17,9 +17,9 @@ const mono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "nmcGen · Storyboard Studio Per-Frame",
+  title: "nmcGen · AI Storyboard & Video Studio",
   description:
-    "Studio storyboard AI 3 langkah: tulis ide jadi naskah, kunci & ACC aset karakter sesuai naskah, lalu susun storyboard per-frame dengan FLUX.2 Klein 4B.",
+    "Studio produksi cerita & video AI 4 langkah: naskah bergenre & karakter anchor 3D, kunci aset ACC, storyboard per-frame (Gemini/Flow Extension), hingga animasi Motion 1080p & Story3D.",
 };
 
 export const viewport: Viewport = {

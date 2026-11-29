@@ -5,6 +5,7 @@ import type {
   NodeKind,
   PlatformPreset,
   ProviderProfile,
+  RuntimeStatus,
 } from "./types.ts";
 
 export const uid = () =>
@@ -22,6 +23,63 @@ export const DEFAULT_OLLAMA_ID = "default-ollama";
 
 export function isBrowserExtensionImageKind(kind: ProviderProfile["kind"] | undefined): boolean {
   return kind === "GeminiWebExtension" || kind === "FlowWebExtension";
+}
+
+export function imageRefStyleForProvider(kind: ProviderProfile["kind"] | undefined): "flux2" | "natural" {
+  return kind === "CloudflareAI" ? "flux2" : "natural";
+}
+
+export function formatImageProviderLabel(profile: Pick<ProviderProfile, "kind" | "name">): string {
+  if (profile.kind === "FlowWebExtension") return "Google Flow Extension";
+  if (profile.kind === "GeminiWebExtension") return "Gemini Web Extension";
+  return profile.name;
+}
+
+export function hasServerImageKeyForKind(
+  kind: ProviderProfile["kind"] | undefined,
+  serverKeys?: RuntimeStatus["serverKeys"] | null,
+): boolean {
+  if (!serverKeys) return false;
+  if (kind === "Gemini") return Boolean(serverKeys.geminiImage || serverKeys.gemini);
+  if (kind === "OpenAI") return Boolean(serverKeys.openai);
+  return false;
+}
+
+export function resolveActiveImageProfileId(params: {
+  profiles: ProviderProfile[];
+  imageProfileId: string;
+  hasBrowserKey: (profileId: string) => boolean;
+  serverKeys?: RuntimeStatus["serverKeys"] | null;
+}): string {
+  const activeImgProf = params.profiles.find((p) => p.id === params.imageProfileId);
+  if (!activeImgProf || activeImgProf.kind === "CloudflareAI" || activeImgProf.kind === "Anthropic") {
+    return DEFAULT_EXTENSION_IMAGE_ID;
+  }
+  if (isBrowserExtensionImageKind(activeImgProf.kind) || activeImgProf.kind === "OpenAICompatible") {
+    return activeImgProf.id;
+  }
+  if (params.hasBrowserKey(activeImgProf.id)) {
+    return activeImgProf.id;
+  }
+  // Preserve server-key candidates until runtime status confirms whether server env keys exist.
+  if (!params.serverKeys) {
+    return activeImgProf.id;
+  }
+  return hasServerImageKeyForKind(activeImgProf.kind, params.serverKeys)
+    ? activeImgProf.id
+    : DEFAULT_EXTENSION_IMAGE_ID;
+}
+
+export function isTrustedExtensionBridgeEvent(params: {
+  isSameWindow: boolean;
+  eventOrigin: string;
+  pageOrigin: string;
+}): boolean {
+  if (!params.isSameWindow) return false;
+  if (params.pageOrigin && params.pageOrigin !== "null" && params.eventOrigin) {
+    return params.eventOrigin === params.pageOrigin;
+  }
+  return true;
 }
 
 export interface VisualStylePreset {
