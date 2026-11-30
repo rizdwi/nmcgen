@@ -4,6 +4,7 @@ import type {
   NmcProject,
   OmniAnimationMode,
   OmniResolution,
+  StoryAsset,
   StoryFrame,
   StorySegment,
 } from "./types.ts";
@@ -79,8 +80,9 @@ export interface OmniClipPlan {
 }
 
 export function clampOmniDuration(seconds: number | undefined, mode: OmniAnimationMode | "extend"): number {
-  const maxSec = mode === "segment" || mode === "transition" || mode === "extend" ? 10 : 15;
-  const fallback = mode === "segment" ? 8 : mode === "transition" ? 6 : 6;
+  const maxSec =
+    mode === "ingredients" || mode === "segment" || mode === "transition" || mode === "extend" ? 10 : 15;
+  const fallback = mode === "ingredients" || mode === "segment" ? 8 : 6;
   const v = Math.round(Number(seconds) || fallback);
   return Math.max(3, Math.min(maxSec, v));
 }
@@ -96,6 +98,205 @@ export function parseDataUrlBase64(dataUrl: string): { mimeType: string; data: s
 
 function cleanLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
+}
+
+function buildAssetPackFileName(asset: StoryAsset, assetIndex: number, ext: string): string {
+  const slug =
+    asset.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_|_$/g, "") || `aset_${assetIndex + 1}`;
+  return `assets/${String(assetIndex + 1).padStart(2, "0")}_${slug}.${ext || "jpg"}`;
+}
+
+const ASSET_CATEGORY_EN: Record<StoryAsset["category"], string> = {
+  character: "Character",
+  location: "Location",
+  prop: "Prop",
+};
+
+const ASSET_CATEGORY_ID_SHORT: Record<StoryAsset["category"], string> = {
+  character: "Karakter",
+  location: "Lokasi",
+  prop: "Properti",
+};
+
+export interface SelectedIngredientAsset {
+  asset: StoryAsset;
+  assetIndex: number;
+  dataUrl: string;
+}
+
+/**
+ * Selects up to 3 asset reference images for Google Flow "Ingredients to Video" per segment.
+ * Prioritizes locked Character Anchor(s), then characters/locations/props mentioned in the segment or linked frames.
+ */
+export function selectSegmentIngredientAssets(
+  segment: StorySegment,
+  segFrames: StoryFrame[],
+  sbAssets: StoryAsset[],
+  maxCount = 3,
+): SelectedIngredientAsset[] {
+  const cap = Math.max(1, Math.min(3, maxCount));
+  const withImg: SelectedIngredientAsset[] = sbAssets
+    .map((asset, assetIndex) => ({
+      asset,
+      assetIndex,
+      dataUrl: getSelectedAssetImage(asset) || "",
+    }))
+    .filter((item) => Boolean(item.dataUrl));
+
+  if (withImg.length === 0) return [];
+
+  const approvedPool = withImg.filter((x) => x.asset.approved);
+  const pool = approvedPool.length > 0 ? approvedPool : withImg;
+
+  const linkedIds = new Set<string>();
+  for (const f of segFrames) {
+    for (const id of f.assetIds ?? []) linkedIds.add(id);
+  }
+
+  const hay = [
+    segment.title,
+    segment.locationHint,
+    segment.scriptContent,
+    ...segFrames.map((f) => `${f.title} ${f.sceneSummary} ${f.dialogue} ${f.scriptExcerpt}`),
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  const scoreOf = (item: SelectedIngredientAsset): number => {
+    const { asset } = item;
+    let score = 0;
+    if (asset.isAnchor && asset.category === "character") score += 200;
+    if (asset.approved) score += 20;
+    if (linkedIds.has(asset.id)) score += 60;
+    const nameLower = asset.name.trim().toLowerCase();
+    if (nameLower.length >= 2 && hay.includes(nameLower)) score += 40;
+    if (asset.category === "character") score += 24;
+    else if (asset.category === "location") score += 16;
+    else score += 10;
+    return score;
+  };
+
+  const ranked = [...pool].sort((a, b) => {
+    const diff = scoreOf(b) - scoreOf(a);
+    return diff !== 0 ? diff : a.assetIndex - b.assetIndex;
+  });
+
+  const chosen: SelectedIngredientAsset[] = [];
+  const chosenIds = new Set<string>();
+
+  const pushUnique = (item: SelectedIngredientAsset | undefined) => {
+    if (!item || chosen.length >= cap || chosenIds.has(item.asset.id)) return;
+    chosen.push(item);
+    chosenIds.add(item.asset.id);
+  };
+
+  // 1. Always lock primary Character Anchor(s) first (up to 2 so location/prop still has room)
+  const anchors = ranked.filter((x) => x.asset.isAnchor && x.asset.category === "character");
+  for (const anc of anchors.slice(0, Math.min(2, cap))) {
+    pushUnique(anc);
+  }
+
+  // 2. If no anchor character, pick top character first
+  if (chosen.length === 0) {
+    pushUnique(ranked.find((x) => x.asset.category === "character") ?? ranked[0]);
+  }
+
+  // 3. Prefer a matching/relevant location or second character + key prop while preserving score order
+  const remaining = () => ranked.filter((x) => !chosenIds.has(x.asset.id));
+  while (chosen.length < cap) {
+    const rem = remaining();
+    if (rem.length === 0) break;
+    const hasLocation = chosen.some((x) => x.asset.category === "location");
+    const bestLoc = !hasLocation
+      ? rem.find((x) => x.asset.category === "location" && scoreOf(x) >= 36)
+      : undefined;
+    // If this is the last slot and we have no location yet, prefer a segment-matched location over an unmentioned prop
+    if (chosen.length === cap - 1 && bestLoc && scoreOf(rem[0]) < scoreOf(bestLoc) + 25) {
+      pushUnique(bestLoc);
+      continue;
+    }
+    pushUnique(rem[0]);
+  }
+
+  return chosen.slice(0, cap);
+}
+
+function buildIngredientsPrompt(params: {
+  segment: StorySegment;
+  frames: StoryFrame[];
+  ingredients: SelectedIngredientAsset[];
+  durationSec: number;
+  visualStyle: string;
+}): string {
+  const { segment, frames, ingredients, durationSec, visualStyle } = params;
+  const lines: string[] = [];
+
+  if (ingredients.length > 0) {
+    const ingLabels = ingredients
+      .map((item, idx) => {
+        const cat = ASSET_CATEGORY_EN[item.asset.category] || "Reference";
+        const desc = cleanLine(item.asset.visualDesc || item.asset.roleInScript || "").slice(0, 110);
+        return `Ingredient ${idx + 1} (${cat}: ${item.asset.name}${desc ? ` — ${desc}` : ""})`;
+      })
+      .join("; ");
+    lines.push(
+      `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${ingLabels}) to preserve exact character faces, wardrobe, props, and environment in a cohesive ${durationSec}-second cinematic scene in ${visualStyle} style.`,
+    );
+  } else {
+    lines.push(
+      `Create a cohesive ${durationSec}-second cinematic scene in ${visualStyle} style with consistent character appearance, wardrobe, and lighting.`,
+    );
+  }
+
+  lines.push(`Scene: ${segment.title}${segment.locationHint ? ` (${segment.locationHint})` : ""}.`);
+
+  let hasDialogue = false;
+  if (frames.length > 0) {
+    const count = frames.length;
+    for (let i = 0; i < count; i++) {
+      const f = frames[i];
+      const t0 = Math.floor((i * durationSec) / count);
+      const t1 = i === count - 1 ? durationSec : Math.max(t0 + 1, Math.floor(((i + 1) * durationSec) / count));
+      const shot = SHOT_SIZE_META[f.shotSize]?.en || "medium shot";
+      const angle = CAMERA_ANGLE_META[f.cameraAngle]?.en || "eye-level angle";
+      const visual = cleanLine(f.visualPrompt || f.sceneSummary || f.title);
+      const dlg = f.dialogue.trim()
+        ? ` Spoken Indonesian dialogue with natural lip-sync: "${cleanLine(f.dialogue)}".`
+        : "";
+      if (f.dialogue.trim()) hasDialogue = true;
+      lines.push(`[${t0}-${t1}s] ${shot}, ${angle}. ${visual}.${dlg}`);
+    }
+  } else {
+    const rawScript = cleanLine(segment.scriptContent || segment.title);
+    const quotedMatches = Array.from(rawScript.matchAll(/[“"]([^”"]{2,180})[”"]/g)).map((m) => cleanLine(m[1]));
+    if (quotedMatches.length > 0) hasDialogue = true;
+    const chunks = rawScript
+      .split(/(?<=[.!?])\s+|\s*;\s*/)
+      .map((s) => cleanLine(s))
+      .filter(Boolean)
+      .slice(0, 4);
+    const beatCount = Math.max(1, chunks.length);
+    for (let i = 0; i < beatCount; i++) {
+      const t0 = Math.floor((i * durationSec) / beatCount);
+      const t1 = i === beatCount - 1 ? durationSec : Math.max(t0 + 1, Math.floor(((i + 1) * durationSec) / beatCount));
+      const cameraCue = i === 0 ? "establishing cinematic shot" : i === beatCount - 1 ? "expressive close-up reaction" : "smooth tracking medium shot";
+      lines.push(`[${t0}-${t1}s] ${cameraCue}: ${chunks[i] || rawScript}`);
+    }
+    if (quotedMatches.length > 0) {
+      lines.push(`Spoken Indonesian dialogue with natural lip-sync: ${quotedMatches.map((q) => `"${q}"`).join(" ")}.`);
+    }
+  }
+
+  lines.push(
+    hasDialogue
+      ? "Audio: Clear natural Indonesian voice acting matching lip movement, realistic matching ambient soundscape, subtle cinematic score, no on-screen text or subtitles."
+      : "Audio: Natural atmospheric sound effects matching the environment and movement, subtle cinematic background score, no spoken dialogue, no on-screen text.",
+  );
+
+  return lines.join(" ");
 }
 
 function buildSegmentTimestampPrompt(params: {
@@ -194,8 +395,8 @@ function buildSinglePanelPrompt(params: {
 }
 
 /**
- * Builds an ordered list of Omni 1.2 Flash animation clip plans directly from the project's
- * Per-Segment 4-7 Panel storyboard.
+ * Builds an ordered list of Google Flow / Veo 3.1 animation clip plans from the project's
+ * approved Ingredients assets (0 storyboard panel images required) or storyboard panels.
  */
 export function buildOmniClipPlans(
   project: NmcProject,
@@ -212,6 +413,50 @@ export function buildOmniClipPlans(
   const durationSec = clampOmniDuration(options.durationSec, options.mode);
 
   const plans: OmniClipPlan[] = [];
+
+  if (options.mode === "ingredients") {
+    const safeDuration = clampOmniDuration(durationSec, "ingredients");
+    segments.forEach((seg) => {
+      const segFrames = ordered.filter((f) => f.segmentId === seg.id);
+      const picked = selectSegmentIngredientAssets(seg, segFrames, sb.assets, 3);
+      const images: OmniInputImage[] = picked.map(({ asset, assetIndex, dataUrl }) => {
+        const dec = parseDataUrlBase64(dataUrl);
+        const catShort = ASSET_CATEGORY_ID_SHORT[asset.category] || "Aset";
+        return {
+          label: `${catShort}: ${asset.name}`,
+          fileName: buildAssetPackFileName(asset, assetIndex, dec?.ext || "jpg"),
+          dataUrl,
+        };
+      });
+
+      const prompt = buildIngredientsPrompt({
+        segment: seg,
+        frames: segFrames,
+        ingredients: picked,
+        durationSec: safeDuration,
+        visualStyle: sb.visualStyle,
+      });
+
+      plans.push({
+        id: `ing-${seg.id}`,
+        label: `Segmen ${String(seg.index).padStart(2, "0")}: ${seg.title}`,
+        mode: "ingredients",
+        segmentId: seg.id,
+        segmentIndex: seg.index,
+        frameIds: segFrames.map((f) => f.id),
+        durationSec: safeDuration,
+        resolution,
+        aspectRatio: sb.aspectRatio,
+        images,
+        prompt,
+        summary:
+          images.length > 0
+            ? `Ingredients (${images.length} aset: ${picked.map((x) => x.asset.name).join(", ")}) · 0 panel gambar`
+            : "Mode Ingredients (belum ada gambar aset ACC)",
+      });
+    });
+    return plans;
+  }
 
   if (options.mode === "segment") {
     segments.forEach((seg) => {
@@ -406,6 +651,7 @@ export function buildAntigravityGeminiHandoff(project: NmcProject, plans: OmniCl
   const sb = ensureStoryboard(project);
   const segments = getStoryboardSegments(sb);
   const totalSec = plans.reduce((s, p) => s + p.durationSec, 0);
+  const isIngredients = plans.some((p) => p.mode === "ingredients");
 
   const lines: string[] = [
     `# Permintaan Animasi Storyboard (Google Flow / Veo 3.1)`,
@@ -414,10 +660,12 @@ export function buildAntigravityGeminiHandoff(project: NmcProject, plans: OmniCl
     "",
     `- **Gaya Visual Wajib:** ${sb.visualStyle}`,
     `- **Rasio:** ${sb.aspectRatio} · **Total Segmen:** ${segments.length} · **Total Klip Rencana:** ${plans.length} (~${totalSec} detik)`,
-    `- **Target Model Video:** Google Flow / Veo 3.1 (interpolasi Frame Awal → Frame Akhir 8 dtk per klip)`,
+    `- **Target Model Video:** Google Flow / Veo 3.1 (${isIngredients ? "Ingredients to Video · 1–3 aset referensi per klip" : "interpolasi Frame Awal → Frame Akhir 8 dtk per klip"})`,
     "",
     `## Instruksi Kerja`,
-    `1. Gunakan file keyframe pada folder \`keyframes/\` (dan acuan karakter ACC pada \`assets/\`) dari paket ZIP terlampir agar wajah, pakaian, dan pencahayaan tetap 100% konsisten.`,
+    isIngredients
+      ? `1. Gunakan 1–3 gambar referensi karakter/lokasi/properti pada folder \`assets/\` dari paket ZIP terlampir di mode **Ingredients to Video** agar wajah, pakaian, properti, dan pencahayaan tetap 100% konsisten tanpa perlu panel storyboard.`
+      : `1. Gunakan file keyframe pada folder \`keyframes/\` (dan acuan karakter ACC pada \`assets/\`) dari paket ZIP terlampir agar wajah, pakaian, dan pencahayaan tetap 100% konsisten.`,
     `2. Animasikan setiap klip di bawah secara berurutan menggunakan Google Flow (Veo 3.1) atau pipeline render lokal 3D/Motion.`,
     `3. Gabungkan seluruh klip menjadi satu video MP4 utuh beresolusi 1080p dengan transisi halus dan audio seimbang.`,
     "",
@@ -441,12 +689,15 @@ export function buildAntigravityGeminiHandoff(project: NmcProject, plans: OmniCl
 
 export function buildOmniPromptsMarkdown(project: NmcProject, plans: OmniClipPlan[]): string {
   const sb = ensureStoryboard(project);
+  const isIngredients = plans.some((p) => p.mode === "ingredients");
   const lines: string[] = [
     `# Prompt Animasi Google Flow / Veo 3.1 - ${project.name}`,
     "",
     `- Model: Google Flow (Veo 3.1 Lite / Veo 3.1 Fast)`,
     `- Rasio: \`${sb.aspectRatio}\` · Gaya Visual: ${sb.visualStyle}`,
-    `- Catatan: Lampirkan gambar keyframe sesuai urutan di bawah untuk interpolasi Frame Awal → Frame Akhir.`,
+    isIngredients
+      ? `- Catatan: Pilih mode **Ingredients to Video** di Google Flow lalu lampirkan 1–3 gambar aset (\`assets/\`) sesuai daftar di bawah.`
+      : `- Catatan: Lampirkan gambar keyframe sesuai urutan di bawah untuk interpolasi Frame Awal → Frame Akhir.`,
     "",
   ];
 
@@ -485,7 +736,10 @@ export function buildOmniBatchJobsJson(project: NmcProject, plans: OmniClipPlan[
       aspect_ratio: plan.aspectRatio,
       output: `renders/${slug}_clip_${String(idx + 1).padStart(2, "0")}.mp4`,
     };
-    if ((plan.mode === "segment" || plan.mode === "transition") && plan.images.length >= 2) {
+    if (plan.mode === "ingredients" && plan.images.length > 0) {
+      base.mode = "ingredients";
+      base.ingredients = plan.images.slice(0, 3).map((im) => im.fileName);
+    } else if ((plan.mode === "segment" || plan.mode === "transition") && plan.images.length >= 2) {
       base.first_frame = plan.images[0].fileName;
       base.last_frame = plan.images[1].fileName;
     } else if (plan.images.length === 1) {
@@ -577,7 +831,13 @@ export function buildFlowConnectorCliCommand(
   },
 ): string {
   const model: FlowConnectorVideoModel = options.model ?? "veo-3.1-lite";
-  const mode = plan.images.length > 0 ? "flow-frame-to-video" : "flow-text-to-video";
+  const isIngredients = plan.mode === "ingredients";
+  const mode =
+    plan.images.length > 0
+      ? isIngredients
+        ? "flow-ingredients-to-video"
+        : "flow-frame-to-video"
+      : "flow-text-to-video";
   const safePrompt = plan.prompt
     .replace(/\\/g, "\\\\")
     .replace(/"/g, '\\"')
@@ -593,7 +853,7 @@ export function buildFlowConnectorCliCommand(
     `--prompt "${safePrompt}"`,
   ];
 
-  for (const im of plan.images.slice(0, 2)) {
+  for (const im of plan.images.slice(0, isIngredients ? 3 : 2)) {
     parts.push(`--image "./${im.fileName}"`);
   }
 
@@ -620,23 +880,24 @@ export function buildFlowConnectorAgentPrompt(
   const sb = ensureStoryboard(project);
   const model: FlowConnectorVideoModel = options?.model ?? "veo-3.1-lite";
   const folderSlug = buildFlowConnectorFolderSlug(project.name);
+  const isIngredients = plans.some((p) => p.mode === "ingredients");
 
   const lines: string[] = [
     `# Otomatisasi Google Flow via Flow Connector - ${project.name}`,
     "",
     `Tolong jalankan animasi otomatis seluruh segmen proyek **"${project.name}"** di Google Flow menggunakan **Flow Connector** (\`flow-auto\` / MCP \`flow-connector\`).`,
     "",
-    `- **Model Target:** \`${model}\` (Veo 3.1 · 8 dtk · Frame Awal & Akhir)`,
+    `- **Model Target:** \`${model}\` (Veo 3.1 · 8 dtk · ${isIngredients ? "Ingredients to Video (1–3 Aset)" : "Frame Awal & Akhir"})`,
     `- **Rasio:** \`${sb.aspectRatio}\` · **Total Klip:** ${plans.length}`,
     `- **Folder Unduhan Wajib (\`--folder\`):** \`${folderSlug}\` (agar nmcGen otomatis menangkap semua MP4 via Pantau Downloads)`,
     "",
     `## Langkah Eksekusi`,
     `1. Cek koneksi dulu dengan \`flow-auto status --site flow\`. Pastikan tab \`https://flow.google.com\` terbuka & terlihat di Chrome Desktop.`,
-    `2. Pastikan folder proyek ini adalah folder hasil ekstrak paket ZIP dari nmcGen (berisi folder \`keyframes/\` dan \`run_flow_connector.mjs\`).`,
+    `2. Pastikan folder proyek ini adalah folder hasil ekstrak paket ZIP dari nmcGen (berisi folder \`${isIngredients ? "assets/" : "keyframes/"}\` dan \`run_flow_connector.mjs\`).`,
     `3. Cara tercepat: jalankan \`node run_flow_connector.mjs\` di terminal (atau jalankan perintah \`flow-auto generate create\` per klip di bawah tanpa \`--wait\` agar masuk antrean batch dengan \`--index 1..${plans.length}\`, lalu pantau dengan \`flow-auto generate list\`).`,
     `4. Setelah selesai, jalankan \`flow-auto generate list --failed --run ${folderSlug}\` dan laporkan daftar file MP4 yang sudah tersimpan di \`Downloads/${folderSlug}/\`.`,
     "",
-    `## Daftar Klip Siap Kirim (Frame Awal → Akhir)`,
+    `## Daftar Klip Siap Kirim (${isIngredients ? "Ingredients 1–3 Aset" : "Frame Awal → Akhir"})`,
   ];
 
   plans.forEach((plan, idx) => {
@@ -649,7 +910,7 @@ export function buildFlowConnectorAgentPrompt(
     lines.push(
       "",
       `### Klip ${String(idx + 1).padStart(2, "0")} — ${plan.label} (${plan.summary})`,
-      `- **Keyframe:** ${plan.images.map((im) => `\`${im.fileName}\``).join(" → ") || "(Text-to-Video)"}`,
+      `- **${plan.mode === "ingredients" ? "Aset Ingredients" : "Keyframe"}:** ${plan.images.map((im) => `\`${im.fileName}\``).join(plan.mode === "ingredients" ? ", " : " → ") || "(Text-to-Video)"}`,
       "```bash",
       cmd,
       "```",
@@ -671,16 +932,24 @@ export function buildFlowConnectorRunnerScript(
   const defaultModel: FlowConnectorVideoModel = options?.model ?? "veo-3.1-lite";
   const folderSlug = buildFlowConnectorFolderSlug(project.name);
 
-  const manifest = plans.map((plan, idx) => ({
-    index: idx + 1,
-    label: plan.label,
-    mode: plan.images.length > 0 ? "flow-frame-to-video" : "flow-text-to-video",
-    images: plan.images.slice(0, 2).map((im) => im.fileName),
-    durationSec: plan.durationSec,
-    resolution: plan.resolution === "360p" ? "360p" : "720p",
-    aspectRatio: plan.aspectRatio,
-    prompt: plan.prompt,
-  }));
+  const manifest = plans.map((plan, idx) => {
+    const isIngredients = plan.mode === "ingredients";
+    return {
+      index: idx + 1,
+      label: plan.label,
+      mode:
+        plan.images.length > 0
+          ? isIngredients
+            ? "flow-ingredients-to-video"
+            : "flow-frame-to-video"
+          : "flow-text-to-video",
+      images: plan.images.slice(0, isIngredients ? 3 : 2).map((im) => im.fileName),
+      durationSec: plan.durationSec,
+      resolution: plan.resolution === "360p" ? "360p" : "720p",
+      aspectRatio: plan.aspectRatio,
+      prompt: plan.prompt,
+    };
+  });
 
   return [
     "#!/usr/bin/env node",
@@ -762,7 +1031,7 @@ export function buildFlowConnectorRunnerScript(
     "  for (const job of selected) {",
     "    for (const imgPath of job.images) {",
     "      if (!existsSync(join(__dirname, imgPath))) {",
-    '        console.error("[!] File keyframe tidak ditemukan: " + imgPath + " (pastikan ekstrak seluruh isi ZIP).");',
+    '        console.error("[!] File gambar tidak ditemukan: " + imgPath + " (pastikan ekstrak seluruh isi ZIP).");',
     "        process.exit(1);",
     "      }",
     "    }",
@@ -780,7 +1049,7 @@ export function buildFlowConnectorRunnerScript(
     '      args.push("--wait", "--wait-timeout", "15");',
     "    }",
     "",
-    '    console.log("[" + job.index + "/" + JOBS.length + "] Mengirim: " + job.label + " (" + job.images.length + " frame)...");',
+    '    console.log("[" + job.index + "/" + JOBS.length + "] Mengirim: " + job.label + " (" + job.images.length + " gambar)...");',
     "    const res = runFlowAuto(args, job.prompt);",
     '    if (res.stdout && res.stdout.trim()) console.log("  ->", res.stdout.trim());',
     '    if (res.stderr && res.stderr.trim()) console.error("  [info]", res.stderr.trim());',
@@ -877,8 +1146,7 @@ export function buildOmniAnimationPackZip(
     if (!dec) return;
     const bytes = decodeBase64Bytes(dec.data);
     if (!bytes) return;
-    const slug = a.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || `aset_${idx + 1}`;
-    const path = `assets/${String(idx + 1).padStart(2, "0")}_${slug}.${dec.ext}`;
+    const path = buildAssetPackFileName(a, idx, dec.ext);
     if (addedPaths.has(path)) return;
     addedPaths.add(path);
     entries.push({ name: path, data: bytes });

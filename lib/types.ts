@@ -22,7 +22,7 @@ export type CameraMotion = "Static" | "Push-In" | "Pull-Out" | "Pan Right" | "Pa
 export type AudioRole = "vo" | "bgm" | "sfx" | "ambient";
 export type PlatformPreset = "tiktok" | "reels" | "youtube" | "google-flow" | "custom";
 export type OmniResolution = "360p" | "720p" | "1080p" | "4k";
-export type OmniAnimationMode = "segment" | "transition" | "panel";
+export type OmniAnimationMode = "ingredients" | "segment" | "transition" | "panel";
 
 export interface StoryAnimationClip {
   id: string;

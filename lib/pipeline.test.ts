@@ -2229,4 +2229,115 @@ for (const p of sparseTransPlans) {
   assert.equal(p.images.length, 2, `Sparse transition clip ${p.id} must still pair two drawn frames`);
 }
 
+// 29. Mode A (Flow Ingredients): 0 storyboard panel images required, max 3 approved assets per segment (anchor prioritized), CLI/batch/ZIP clean
+const ingProjBase = createStoryboardProject("Hujan di Stasiun Tua", {
+  aspectRatio: "9:16",
+  genre: "umum",
+  idea: "Raka bertemu Nadia di Stasiun Lama sambil membawa lentera antik.",
+});
+const ingProj: NmcProject = {
+  ...ingProjBase,
+  storyboard: {
+    ...ingProjBase.storyboard!,
+    scriptText:
+      'SEGMEN 1: Pertemuan di Peron\nRaka berdiri di Stasiun Lama sambil memegang Lentera Antik. Raka: "Nadia, kamu datang juga?"\n\nSEGMEN 2: Kereta Terakhir\nNadia tersenyum di Stasiun Lama saat kereta melintas.',
+    segments: [
+      {
+        id: "ing_s1",
+        index: 1,
+        title: "Pertemuan di Peron",
+        locationHint: "Stasiun Lama",
+        scriptContent:
+          'Raka berdiri di Stasiun Lama sambil memegang Lentera Antik. Raka: "Nadia, kamu datang juga?"',
+        targetPanels: 5,
+      },
+      {
+        id: "ing_s2",
+        index: 2,
+        title: "Kereta Terakhir",
+        locationHint: "Stasiun Lama",
+        scriptContent: 'Nadia tersenyum di Stasiun Lama saat kereta melintas. Nadia: "Ayo kita berangkat!"',
+        targetPanels: 5,
+      },
+    ],
+    assets: [
+      {
+        id: "ing_prop_extra",
+        name: "Payung Hitam",
+        category: "prop",
+        roleInScript: "Properti tambahan",
+        visualDesc: "Black folded umbrella",
+        approved: true,
+        candidates: [{ id: "ic_p2", dataUrl: "data:image/jpeg;base64,/9j/PAYUNG==", createdAt: 1 }],
+        selectedCandidateId: "ic_p2",
+      },
+      {
+        id: "ing_char_nadia",
+        name: "Nadia",
+        category: "character",
+        roleInScript: "Sahabat Raka",
+        visualDesc: "Young Indonesian woman in mustard raincoat",
+        approved: true,
+        candidates: [{ id: "ic_n", dataUrl: "data:image/jpeg;base64,/9j/NADIA==", createdAt: 2 }],
+        selectedCandidateId: "ic_n",
+      },
+      {
+        id: "ing_loc_stasiun",
+        name: "Stasiun Lama",
+        category: "location",
+        roleInScript: "Latar utama",
+        visualDesc: "Vintage rainy train station platform at dusk",
+        approved: true,
+        candidates: [{ id: "ic_l", dataUrl: "data:image/jpeg;base64,/9j/STASIUN==", createdAt: 3 }],
+        selectedCandidateId: "ic_l",
+      },
+      {
+        id: "ing_anchor_raka",
+        name: "Raka",
+        category: "character",
+        roleInScript: "Tokoh utama",
+        visualDesc: "Young Indonesian man in navy denim jacket",
+        approved: true,
+        isAnchor: true,
+        candidates: [{ id: "ic_r", dataUrl: "data:image/jpeg;base64,/9j/RAKA==", createdAt: 4 }],
+        selectedCandidateId: "ic_r",
+      },
+    ],
+    // ZERO storyboard frames! Mode A must work with 0 panel images.
+    frames: [],
+  },
+};
+
+const ingPlans = buildOmniClipPlans(ingProj, { mode: "ingredients", durationSec: 8, resolution: "720p" });
+assert.equal(ingPlans.length, 2, "Ingredients mode must generate 1 clip per segment even with 0 storyboard frames");
+for (const plan of ingPlans) {
+  assert.equal(plan.mode, "ingredients");
+  assert.equal(plan.durationSec, 8);
+  assert.ok(plan.images.length >= 1 && plan.images.length <= 3, `Ingredients clip ${plan.id} must attach 1-3 asset images`);
+  assert.equal(plan.images[0].label, "Karakter: Raka", "Locked Character Anchor must occupy Ingredient slot 1");
+  assert.ok(plan.images.every((im) => im.fileName.startsWith("assets/")), "All ingredient image paths must live under assets/");
+  assert.ok(plan.prompt.includes("ingredient reference"), "Ingredients prompt must instruct Veo to use attached ingredient references");
+  assert.ok(plan.prompt.includes("Raka"), "Ingredients prompt must name the anchor character");
+}
+assert.ok(ingPlans[0].prompt.includes("Nadia, kamu datang juga?"), "Script dialogue must carry into Ingredients prompt even with 0 panels");
+assert.ok(
+  ingPlans[0].images.some((im) => im.label === "Lokasi: Stasiun Lama"),
+  "Mentioned location asset should be included among the 3 ingredients",
+);
+
+const ingCli = buildFlowConnectorCliCommand(ingPlans[0], { index: 1, folderSlug: "nmcgen-stasiun" });
+assert.ok(ingCli.includes("flow-ingredients-to-video"), "CLI command for ingredients mode must target flow-ingredients-to-video");
+assert.equal((ingCli.match(/--image /g) || []).length, 3, "CLI command for ingredients mode must pass all 3 asset images");
+
+const ingBatchJson = JSON.parse(buildOmniBatchJobsJson(ingProj, ingPlans));
+assert.equal(ingBatchJson[0].mode, "ingredients");
+assert.equal(ingBatchJson[0].ingredients.length, 3);
+
+const ingZipBytes = buildOmniAnimationPackZip(ingProj, ingPlans);
+assert.equal(ingZipBytes[0], 0x50);
+assert.equal(ingZipBytes[1], 0x4b);
+const ingZipText = new TextDecoder("latin1").decode(ingZipBytes);
+assert.ok(ingZipText.includes("assets/04_raka.jpg"), "Ingredients ZIP must include anchored character asset file");
+assert.ok(ingZipText.includes("flow-ingredients-to-video"), "Ingredients runner script in ZIP must reference flow-ingredients-to-video");
+
 console.log("nmcGen pipeline tests: all passed");

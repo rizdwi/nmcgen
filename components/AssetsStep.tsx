@@ -47,6 +47,7 @@ interface AssetsStepProps {
   ) => void;
   onReExtractAssets: () => Promise<void>;
   onApproveAllAndGoStoryboard: () => void;
+  onApproveAllAndGoAnimateIngredients?: () => void;
   onOpenSettings: () => void;
   externalBusy: string;
 }
@@ -60,6 +61,7 @@ export default function AssetsStep({
   onSyncDiscoveredModels,
   onReExtractAssets,
   onApproveAllAndGoStoryboard,
+  onApproveAllAndGoAnimateIngredients,
   onOpenSettings,
   externalBusy,
 }: AssetsStepProps) {
@@ -410,8 +412,9 @@ export default function AssetsStep({
           <h2 className="stepTitle">Aset &amp; Karakter Sesuai Naskah</h2>
           <p className="stepSubtitle">
             Semua karakter, lokasi, dan properti di bawah disesuaikan langsung dengan naskah{" "}
-            <strong>{projectName}</strong>. Kunci <strong>Karakter Anchor</strong> agar wajah, kostum, sifat, dan
-            suaranya tetap konsisten, lalu generate gambar lewat ekstensi otomatis atau unggah manual.
+            <strong>{projectName}</strong>. Cukup siapkan <strong>1–3 gambar aset utama</strong> (Karakter Anchor,
+            Lokasi, Properti) lalu langsung lanjut ke <strong>Video Ingredients (0 gambar panel)</strong> untuk hemat
+            kuota gambar!
           </p>
         </div>
 
@@ -484,10 +487,24 @@ export default function AssetsStep({
         </div>
 
         <div className="actionGroup">
-          {counts.withImages > 0 && !allApproved ? (
+          {counts.withImages > 0 && onApproveAllAndGoAnimateIngredients ? (
             <button
               type="button"
               className="btn btnOk btnSm"
+              disabled={isBusy}
+              onClick={onApproveAllAndGoAnimateIngredients}
+              title="Hemat kuota gambar! ACC aset bergambar lalu langsung buat video Google Flow Ingredients to Video tanpa perlu generate gambar panel storyboard"
+            >
+              <SparklesIcon size={14} />
+              <span>Langsung Video Ingredients (0 Panel)</span>
+              <ArrowRightIcon size={14} />
+            </button>
+          ) : null}
+
+          {counts.withImages > 0 && !allApproved ? (
+            <button
+              type="button"
+              className="btn btnSm"
               disabled={isBusy}
               onClick={onApproveAllAndGoStoryboard}
             >
@@ -498,12 +515,12 @@ export default function AssetsStep({
           ) : (
             <button
               type="button"
-              className={`btn btnSm ${allApproved ? "btnPrimary" : ""}`}
+              className={`btn btnSm ${allApproved && !onApproveAllAndGoAnimateIngredients ? "btnPrimary" : ""}`}
               disabled={isBusy || !canProceed}
               onClick={() => onPatchSb({ assetsApproved: true, step: "storyboard" })}
               title={canProceed ? "Masuk ke Storyboard Per-Frame" : "Beri ACC minimal 1 aset terlebih dahulu"}
             >
-              <span>Lanjut ke Storyboard Per-Frame</span>
+              <span>Lanjut ke Storyboard (Opsional)</span>
               <ArrowRightIcon size={14} />
             </button>
           )}

@@ -68,6 +68,7 @@ interface StoryboardStepProps {
     discovered: { textModels: string[]; imageModels: string[]; fetchedAt: number },
   ) => void;
   onGoToAnimate?: () => void;
+  onGoToAnimateIngredients?: () => void;
   onAnimateSegment?: (segmentId: string) => void;
   onAutoAnimateFlowVideo?: (segmentId?: string | null) => void;
   onOpenSettings: () => void;
@@ -88,6 +89,7 @@ export default function StoryboardStep({
   onPatchSb,
   onSyncDiscoveredModels,
   onGoToAnimate,
+  onGoToAnimateIngredients,
   onAnimateSegment,
   onAutoAnimateFlowVideo,
   onOpenSettings,
@@ -1194,20 +1196,34 @@ export default function StoryboardStep({
               Hentikan Auto
             </button>
           ) : remainingStats.remainingPanels > 0 ? (
-            <button
-              type="button"
-              className="btn btnPrimary btnSm"
-              disabled={Boolean(busy)}
-              onClick={() => void handleAutoGenerateAllSegments({ onlySingleSegment: false })}
-              title="Susun & gambar otomatis seluruh sisa panel di semua segmen"
-            >
-              <SparklesIcon size={13} />
-              <span>
-                {imageProfile.kind === "FlowWebExtension" && autoFlowVideoAfterPanels
-                  ? `Generate ${remainingStats.remainingPanels} Panel → Video Flow`
-                  : `Generate Semua (${remainingStats.remainingPanels} Panel)`}
-              </span>
-            </button>
+            <>
+              {remainingStats.unplannedPanels > 0 ? (
+                <button
+                  type="button"
+                  className="btn btnSm"
+                  disabled={Boolean(busy)}
+                  onClick={() => void handleAutoGenerateAllSegments({ onlySingleSegment: false, planOnly: true })}
+                  title="Hemat kuota gambar! Susun shot/beat teks saja (0 gambar) untuk dipakai sebagai prompt timestamp di Mode Flow Ingredients"
+                >
+                  <SparklesIcon size={13} />
+                  <span>Susun Beat Teks Saja (0 Gambar)</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="btn btnPrimary btnSm"
+                disabled={Boolean(busy)}
+                onClick={() => void handleAutoGenerateAllSegments({ onlySingleSegment: false })}
+                title="Susun & gambar otomatis seluruh sisa panel di semua segmen"
+              >
+                <SparklesIcon size={13} />
+                <span>
+                  {imageProfile.kind === "FlowWebExtension" && autoFlowVideoAfterPanels
+                    ? `Generate ${remainingStats.remainingPanels} Panel → Video Flow`
+                    : `Generate Semua (${remainingStats.remainingPanels} Panel)`}
+                </span>
+              </button>
+            </>
           ) : imageProfile.kind === "FlowWebExtension" && orderedFrames.length > 0 && onAutoAnimateFlowVideo ? (
             <button
               type="button"
@@ -1265,7 +1281,18 @@ export default function StoryboardStep({
             </button>
           ) : null}
 
-          {orderedFrames.length > 0 && onGoToAnimate ? (
+          {approvedAssets.length > 0 && onGoToAnimateIngredients && remainingStats.drawnPanels === 0 ? (
+            <button
+              type="button"
+              className="btn btnOk btnSm"
+              onClick={onGoToAnimateIngredients}
+              title="Lanjut langsung ke Tahap 4 Mode Flow Ingredients memakai 1–3 gambar aset ACC (0 gambar panel dibutuhkan)"
+            >
+              <SparklesIcon size={13} />
+              <span>Video Ingredients (0 Gambar)</span>
+              <ArrowRightIcon size={13} />
+            </button>
+          ) : orderedFrames.length > 0 && onGoToAnimate ? (
             <button
               type="button"
               className="btn btnOk btnSm"

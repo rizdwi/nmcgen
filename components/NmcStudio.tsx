@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type {
   NmcProject,
   NmcSettings,
+  OmniAnimationMode,
   RuntimeStatus,
   StoryboardData,
   StoryboardStep as StepKey,
@@ -46,6 +47,7 @@ export default function NmcStudio() {
   const [globalBusy, setGlobalBusy] = useState("");
   const [autoAnimateSegmentId, setAutoAnimateSegmentId] = useState<string | null>(null);
   const [autoStartFlowVideo, setAutoStartFlowVideo] = useState(false);
+  const [preferredAnimateMode, setPreferredAnimateMode] = useState<OmniAnimationMode | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestProjectRef = useRef<NmcProject | null>(null);
   const userTouchedImageProfileRef = useRef(false);
@@ -455,6 +457,12 @@ export default function NmcStudio() {
     }
   };
 
+  const hasScriptSegments =
+    Boolean(sb.scriptText.trim()) ||
+    Boolean(sb.segments && sb.segments.length > 0) ||
+    Boolean(sb.idea.trim());
+  const canOpenAnimate = sb.frames.length > 0 || (assetCounts.withImages > 0 && hasScriptSegments);
+
   const handleApproveAllAndGoStoryboard = () => {
     const curSb = ensureStoryboard(latestProjectRef.current ?? project);
     const updatedAssets = curSb.assets.map((a) =>
@@ -473,6 +481,32 @@ export default function NmcStudio() {
     });
   };
 
+  const handleApproveAllAndGoAnimateIngredients = () => {
+    const curSb = ensureStoryboard(latestProjectRef.current ?? project);
+    const updatedAssets = curSb.assets.map((a) =>
+      getSelectedAssetImage(a) ? { ...a, approved: true } : a,
+    );
+    const anyApproved = updatedAssets.some((a) => a.approved);
+    if (!anyApproved) {
+      setStepNotice("Generate atau unggah minimal 1 gambar aset terlebih dahulu untuk Mode Video Ingredients.");
+      return;
+    }
+    const syncedSegments =
+      curSb.segments && curSb.segments.length > 0
+        ? curSb.segments
+        : parseScriptIntoSegments(curSb.scriptText || curSb.idea, [], 5);
+    setStepNotice("");
+    setAutoAnimateSegmentId(null);
+    setAutoStartFlowVideo(false);
+    setPreferredAnimateMode("ingredients");
+    patchStoryboard({
+      assets: updatedAssets,
+      assetsApproved: updatedAssets.every((a) => a.approved),
+      segments: syncedSegments,
+      step: "animate",
+    });
+  };
+
   const handleNavigateStep = (target: StepKey) => {
     setStepNotice("");
     if (target === "assets" && !sb.scriptText.trim()) {
@@ -483,9 +517,14 @@ export default function NmcStudio() {
       setStepNotice("Generate dan beri ACC pada Aset & Karakter dulu di Tahap 2 agar Storyboard mengacu pada aset yang sudah ACC.");
       return;
     }
-    if (target === "animate" && sb.frames.length === 0) {
-      setStepNotice("Buat minimal 1 panel storyboard dulu di Tahap 3 sebelum masuk ke Tahap 4 Buat Video.");
+    if (target === "animate" && !canOpenAnimate) {
+      setStepNotice(
+        "Generate minimal 1 gambar aset di Tahap 2 (untuk Mode Flow Ingredients) atau buat panel di Tahap 3 sebelum masuk ke Tahap 4 Buat Video.",
+      );
       return;
+    }
+    if (target === "animate" && sb.frames.length === 0) {
+      setPreferredAnimateMode("ingredients");
     }
     patchStoryboard({ step: target });
   };
@@ -589,7 +628,7 @@ export default function NmcStudio() {
             className="stepperBtn"
             data-active={sb.step === "animate"}
             data-done={Boolean(sb.animationClips?.some((c) => c.status === "ready"))}
-            data-locked={sb.frames.length === 0}
+            data-locked={!canOpenAnimate}
             onClick={() => handleNavigateStep("animate")}
           >
             <span className="stepperNum mono">4</span>
@@ -680,6 +719,7 @@ export default function NmcStudio() {
             onSyncDiscoveredModels={handleSyncDiscoveredModels}
             onReExtractAssets={handleExtractAssetsFromScript}
             onApproveAllAndGoStoryboard={handleApproveAllAndGoStoryboard}
+            onApproveAllAndGoAnimateIngredients={handleApproveAllAndGoAnimateIngredients}
             onOpenSettings={() => setSettingsOpen(true)}
             externalBusy={globalBusy}
           />
@@ -696,16 +736,25 @@ export default function NmcStudio() {
             onGoToAnimate={() => {
               setAutoAnimateSegmentId(null);
               setAutoStartFlowVideo(false);
+              setPreferredAnimateMode(null);
+              patchStoryboard({ step: "animate" });
+            }}
+            onGoToAnimateIngredients={() => {
+              setAutoAnimateSegmentId(null);
+              setAutoStartFlowVideo(false);
+              setPreferredAnimateMode("ingredients");
               patchStoryboard({ step: "animate" });
             }}
             onAnimateSegment={(segmentId) => {
               setAutoAnimateSegmentId(segmentId);
               setAutoStartFlowVideo(false);
+              setPreferredAnimateMode(null);
               patchStoryboard({ step: "animate" });
             }}
             onAutoAnimateFlowVideo={(segmentId) => {
               setAutoAnimateSegmentId(segmentId ?? null);
               setAutoStartFlowVideo(true);
+              setPreferredAnimateMode(null);
               patchStoryboard({ step: "animate" });
             }}
             onOpenSettings={() => setSettingsOpen(true)}
@@ -717,6 +766,8 @@ export default function NmcStudio() {
             project={project}
             sb={sb}
             runtime={runtime}
+            preferredMode={preferredAnimateMode}
+            onConsumePreferredMode={() => setPreferredAnimateMode(null)}
             autoAnimateSegmentId={autoAnimateSegmentId}
             autoStartFlowVideo={autoStartFlowVideo}
             onConsumeAutoAnimate={() => {

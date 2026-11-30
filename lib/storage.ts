@@ -381,7 +381,9 @@ export interface FlowExtensionVideoResponse {
   height?: number;
   durationMs?: number;
   usedModel?: string;
+  videoMode?: string;
   refAttachMethod?: string;
+  refReused?: boolean;
   error?: string;
   code?: string;
 }
@@ -389,6 +391,9 @@ export interface FlowExtensionVideoResponse {
 export async function callFlowExtensionVideo(payload: {
   prompt: string;
   frames?: string[];
+  videoMode?: "ingredients" | "frames";
+  reuseAttachedRefs?: boolean;
+  projectId?: string;
   aspectRatio?: "9:16" | "16:9";
   durationSec?: number;
   outputCount?: number;
@@ -398,7 +403,7 @@ export async function callFlowExtensionVideo(payload: {
   if (!ping.ok) {
     return {
       ok: false,
-      error: `${ping.error} Pasang ekstensi nmcGen Bridge (v2.6.0) di Orion/Chrome lalu refresh halaman ini.`,
+      error: `${ping.error} Pasang ekstensi nmcGen Bridge (v2.7.0) di Orion/Chrome lalu refresh halaman ini.`,
     };
   }
   if (!ping.flowTabConnected) {
@@ -416,8 +421,11 @@ export async function callFlowExtensionVideo(payload: {
         target: "flow",
         prompt: payload.prompt,
         frames: payload.frames || [],
+        videoMode: payload.videoMode || "frames",
+        reuseAttachedRefs: Boolean(payload.reuseAttachedRefs),
+        projectId: payload.projectId || "",
         aspectRatio: payload.aspectRatio || "9:16",
-        durationSec: payload.durationSec || 6,
+        durationSec: payload.durationSec || 8,
         outputCount: Math.max(1, Math.min(4, payload.outputCount || 1)),
         timeoutMs: jobTimeoutMs,
       },

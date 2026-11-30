@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         nmcGen Gemini & Flow Bridge (Safari Userscript)
 // @namespace    https://nmcgen.rizdwi.workers.dev/
-// @version      2.6.0
+// @version      2.7.0
 // @description  Menghubungkan nmcGen dengan tab Gemini Web dan Google Flow di Safari (iOS/iPadOS/macOS) tanpa API key dan tanpa Xcode.
 // @author       nmcGen
 // @match        https://nmcgen.rizdwi.workers.dev/*
@@ -32,7 +32,7 @@
   "use strict";
 
   const CHANNEL = "NMCGEN_GEMINI_IMAGE_BRIDGE_V1";
-  const VERSION = "2.6.0-safari-userscript";
+  const VERSION = "2.7.0-safari-userscript";
   const KEY_HB_GEMINI = "nmcgen_hb_gemini_v1";
   const KEY_HB_FLOW = "nmcgen_hb_flow_v1";
   const KEY_JOB_REQ = "nmcgen_job_req_v1";
@@ -923,6 +923,9 @@
     let lastFlowAspect = "";
     let lastFlowOutputCount = 1;
     let lastFlowUsedModel = "nano-banana-2-lite";
+    let lastFlowVideoSubmode = "";
+    let lastFlowVideoRefSig = "";
+    let lastFlowVideoAttachObserved = false;
 
     function singleImageFingerprint(dataUrl) {
       const s = String(dataUrl || "");
@@ -949,38 +952,49 @@
       return source ? source.src || source.getAttribute?.("src") || "" : "";
     }
 
-    async function ensureFlowVideoSettings(promptEl, hasFrames, aspectRatio, outputCount = 1) {
+    async function ensureFlowVideoSettings(promptEl, videoSubmode, aspectRatio, outputCount = 1) {
+      const targetSubmode =
+        videoSubmode === "ingredients" || videoSubmode === "frames" || videoSubmode === "text"
+          ? videoSubmode
+          : videoSubmode
+            ? "frames"
+            : "text";
       let curPrompt = promptEl;
       let curBar = findComposerContainer(curPrompt) || document;
       const refresh = () => {
         curPrompt = findPromptInput() || curPrompt;
         curBar = findComposerContainer(curPrompt) || document;
       };
+      const submodeRe =
+        targetSubmode === "ingredients"
+          ? /\b(ingredients?\s*to\s*video|bahan\s*ke\s*video|^ingredients?$)\b/i
+          : targetSubmode === "frames"
+            ? /\b(frames?\s*to\s*video|image\s*to\s*video)\b/i
+            : /\b(text\s*to\s*video|teks\s*ke\s*video)\b/i;
+
       try {
         const aspectRe =
           aspectRatio === "16:9"
             ? /\b(16:9|landscape|lanskap|widescreen|crop_landscape)\b/i
             : /\b(9:16|portrait|potret|vertical|vertikal|crop_portrait)\b/i;
 
-        await trySelectMode("video", hasFrames, curBar);
+        await trySelectMode("video", targetSubmode !== "text", curBar);
         refresh();
 
         const triggers = deepQueryAll('button[aria-haspopup], [role="combobox"], button', curBar).filter((el) => {
           if (!isFlowVisible(el) || !isEnabledControl(el)) return false;
           const txt = `${normText(el)} ${getIconTokens(el)}`;
           if (txt.length > 68 || /\b(arrow_forward|arrow_upward|close|delete|remove|add_2|attach|upload|mic)\b/i.test(txt)) return false;
-          return /\b(nano\s*banana|imagen|veo|model|settings|tune|aspect|16:9|9:16|landscape|portrait|potret|x[1-4]|video|image|frames?)\b/i.test(txt);
+          return /\b(nano\s*banana|imagen|veo|model|settings|tune|aspect|16:9|9:16|landscape|portrait|potret|x[1-4]|video|image|frames?|ingredients?)\b/i.test(txt);
         });
         for (const t of triggers.slice(0, 3)) {
           humanClick(t);
           await sleep(340);
-          await trySelectMode("video", hasFrames, document);
-          if (hasFrames) {
-            const fOpt = findClickable((el, txt) => el !== t && /\b(frames?\s*to\s*video|image\s*to\s*video)\b/i.test(txt));
-            if (fOpt && !isSelected(fOpt)) {
-              humanClick(fOpt);
-              await sleep(320);
-            }
+          await trySelectMode("video", targetSubmode !== "text", document);
+          const subOpt = findClickable((el, txt) => el !== t && submodeRe.test(txt));
+          if (subOpt && !isSelected(subOpt)) {
+            humanClick(subOpt);
+            await sleep(320);
           }
           const aOpt = findClickable((el, txt, icons) => el !== t && (aspectRe.test(txt) || aspectRe.test(icons)));
           if (aOpt && !isSelected(aOpt)) {
@@ -1009,11 +1023,17 @@
       return { promptEl: curPrompt, composerBar: curBar };
     }
 
-    async function attachVideoFrames(promptEl, composerBar, dataUrls) {
+    async function attachVideoFrames(promptEl, composerBar, dataUrls, videoSubmode = "frames") {
       if (!Array.isArray(dataUrls) || dataUrls.length === 0) return "none";
+      const isIngredients = videoSubmode === "ingredients";
       const files = dataUrls
-        .slice(0, 2)
-        .map((u, i) => dataUrlToFile(u, i === 0 ? "nmcgen_frame_start.jpg" : "nmcgen_frame_end.jpg"))
+        .slice(0, isIngredients ? 3 : 2)
+        .map((u, i) =>
+          dataUrlToFile(
+            u,
+            isIngredients ? `nmcgen_ingredient_${i + 1}.jpg` : i === 0 ? "nmcgen_frame_start.jpg" : "nmcgen_frame_end.jpg",
+          ),
+        )
         .filter(Boolean);
       if (files.length === 0) return "none";
 
@@ -1035,28 +1055,26 @@
         if (files.length === 1) {
           feed(inputs[0], [files[0]]);
           await sleep(1100);
-          return "file-input-single";
+          return isIngredients ? "ingredients-single" : "file-input-single";
         }
-        const first = inputs[0];
-        feed(first, [files[0]]);
-        await sleep(1300);
-        const refreshed = getInputs();
-        const second = refreshed.find((el) => el !== first) || refreshed[1];
-        if (second) {
-          feed(second, [files[1]]);
-          await sleep(1100);
-          return "file-input-2slots";
+        if (isIngredients && inputs.length === 1 && inputs[0].multiple) {
+          feed(inputs[0], files);
+          await sleep(1400);
+          return "ingredients-multi";
         }
-        if (first.isConnected && (!first.files || first.files.length === 0)) {
-          feed(first, [files[1]]);
-          await sleep(1100);
-          return "file-input-sequential";
+        const used = new Set();
+        for (let i = 0; i < files.length; i++) {
+          const refreshed = getInputs();
+          const target =
+            refreshed.find((el) => !used.has(el)) ||
+            refreshed.find((el) => el.isConnected && (!el.files || el.files.length === 0)) ||
+            refreshed[refreshed.length - 1];
+          if (!target) break;
+          used.add(target);
+          feed(target, [files[i]]);
+          await sleep(1250);
         }
-        if (first.multiple) {
-          feed(first, files);
-          await sleep(1100);
-          return "file-input-multi";
-        }
+        return isIngredients ? "ingredients-sequential" : "file-input-2slots";
       }
       return attachFiles(findPromptInput() || promptEl, dataUrls);
     }
@@ -1070,20 +1088,39 @@
       let composerBar = findComposerContainer(promptEl);
 
       if (action === "GENERATE_VIDEO_JOB") {
-        const frames = Array.isArray(payload.frames) ? payload.frames.filter(Boolean) : [];
-        const setup = await ensureFlowVideoSettings(
-          promptEl,
-          frames.length > 0,
-          String(payload.aspectRatio || "9:16"),
-          Math.max(1, Math.min(4, Number(payload.outputCount) || 1)),
-        );
-        promptEl = setup.promptEl || findPromptInput() || promptEl;
-        composerBar = setup.composerBar || findComposerContainer(promptEl);
+        const rawFrames = Array.isArray(payload.frames) ? payload.frames.filter(Boolean) : [];
+        const requestedMode = String(payload.videoMode || "").toLowerCase();
+        const videoSubmode =
+          requestedMode === "ingredients"
+            ? rawFrames.length > 0
+              ? "ingredients"
+              : "text"
+            : rawFrames.length > 0
+              ? "frames"
+              : "text";
+        const frames = rawFrames.slice(0, videoSubmode === "ingredients" ? 3 : 2);
+        const fullRefSig = `${payload.projectId || ""}|${frames.map(singleImageFingerprint).join("|")}`;
+        const existingAttachments = countPromptAttachments(promptEl);
+        const canReuseIngredients =
+          videoSubmode === "ingredients" &&
+          Boolean(payload.reuseAttachedRefs) &&
+          frames.length > 0 &&
+          lastFlowMode === "video" &&
+          lastFlowVideoSubmode === "ingredients" &&
+          fullRefSig === lastFlowVideoRefSig &&
+          (existingAttachments > 0 || !lastFlowVideoAttachObserved || document.hidden);
 
-        await clearPromptAttachments(promptEl);
-        await sleep(300);
-        promptEl = findPromptInput() || promptEl;
-        composerBar = findComposerContainer(promptEl);
+        if (lastFlowMode !== "video" || lastFlowVideoSubmode !== videoSubmode) {
+          const setup = await ensureFlowVideoSettings(
+            promptEl,
+            videoSubmode,
+            String(payload.aspectRatio || "9:16"),
+            Math.max(1, Math.min(4, Number(payload.outputCount) || 1)),
+          );
+          promptEl = setup.promptEl || findPromptInput() || promptEl;
+          composerBar = setup.composerBar || findComposerContainer(promptEl);
+          lastFlowVideoSubmode = videoSubmode;
+        }
 
         lastFlowMode = "video";
         lastFlowRefSig = "";
@@ -1091,12 +1128,28 @@
         lastFlowAttachObserved = false;
 
         const beforeVids = new Set(deepQueryAll("video").map(extractVideoSrc).filter(Boolean));
-        const refAttachMethod = await attachVideoFrames(promptEl, composerBar, frames);
-        promptEl = findPromptInput() || promptEl;
-        composerBar = findComposerContainer(promptEl);
+        let refAttachMethod = "none";
+        if (canReuseIngredients) {
+          refAttachMethod = "ingredients-reused";
+        } else {
+          await clearPromptAttachments(promptEl);
+          await sleep(300);
+          promptEl = findPromptInput() || promptEl;
+          composerBar = findComposerContainer(promptEl);
+          refAttachMethod = await attachVideoFrames(promptEl, composerBar, frames, videoSubmode);
+          promptEl = findPromptInput() || promptEl;
+          composerBar = findComposerContainer(promptEl);
+          if (videoSubmode === "ingredients") {
+            lastFlowVideoAttachObserved = countPromptAttachments(promptEl) > 0;
+            lastFlowVideoRefSig = refAttachMethod !== "none" ? fullRefSig : "";
+          } else {
+            lastFlowVideoRefSig = "";
+            lastFlowVideoAttachObserved = false;
+          }
+        }
 
         await setPromptValue(promptEl, String(payload.prompt || "").trim());
-        await sleep(700);
+        await sleep(canReuseIngredients ? 400 : 700);
         let btn = null;
         for (let i = 0; i < 40; i++) {
           btn = findGenerateButton(promptEl, false);
@@ -1131,6 +1184,8 @@
               height: v.videoHeight || undefined,
               durationMs: Number.isFinite(v.duration) && v.duration > 0 ? Math.round(v.duration * 1000) : undefined,
               refAttachMethod,
+              refReused: canReuseIngredients,
+              videoMode: videoSubmode,
               usedModel: "google-flow-veo",
             };
           }
@@ -1139,6 +1194,9 @@
       }
 
       // Image job on Flow (Nano Banana · Portrait · x1)
+      lastFlowVideoSubmode = "";
+      lastFlowVideoRefSig = "";
+      lastFlowVideoAttachObserved = false;
       const refImages = Array.isArray(payload.referenceImages) ? payload.referenceImages.filter(Boolean) : [];
       const promptText = String(payload.prompt || "").trim();
       const aspectRatio = String(payload.aspectRatio || "9:16");

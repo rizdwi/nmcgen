@@ -91,6 +91,8 @@ interface AnimateStepProps {
   project: NmcProject;
   sb: StoryboardData;
   runtime: RuntimeStatus | null;
+  preferredMode?: OmniAnimationMode | null;
+  onConsumePreferredMode?: () => void;
   autoAnimateSegmentId?: string | null;
   autoStartFlowVideo?: boolean;
   onConsumeAutoAnimate?: () => void;
@@ -173,6 +175,8 @@ export default function AnimateStep({
   project,
   sb,
   runtime,
+  preferredMode,
+  onConsumePreferredMode,
   autoAnimateSegmentId,
   autoStartFlowVideo,
   onConsumeAutoAnimate,
@@ -180,10 +184,14 @@ export default function AnimateStep({
   onBackToStoryboard,
 }: AnimateStepProps) {
   const genreRule = getGenreRulebook(sb.genre);
-  const [engineTab, setEngineTab] = useState<EngineTab>(() => loadPreferredEngineTab());
+  const [engineTab, setEngineTab] = useState<EngineTab>(() =>
+    preferredMode === "ingredients" ? "handoff" : loadPreferredEngineTab(),
+  );
   const [flowModel, setFlowModel] = useState<FlowConnectorVideoModel>(() => loadPreferredFlowModel());
-  const [mode, setMode] = useState<OmniAnimationMode>("transition");
-  const [durationSec, setDurationSec] = useState<number>(6);
+  const [mode, setMode] = useState<OmniAnimationMode>(() => preferredMode ?? "ingredients");
+  const [durationSec, setDurationSec] = useState<number>(() =>
+    clampOmniDuration(preferredMode === "transition" ? 6 : 8, preferredMode ?? "ingredients"),
+  );
   const [resolution, setResolution] = useState<OmniResolution>("720p");
   const [clipsHydrated, setClipsHydrated] = useState(false);
   const pendingAutoFlowRunRef = useRef<{ segmentId: string | null } | null>(null);
@@ -569,12 +577,19 @@ export default function AnimateStep({
     setGlobalNotice(`Video pada ${plan.label} dilepas.`);
   };
 
-  // Download Start & End frames cleanly for 1 segment without requiring a ZIP unzip
+  // Download reference images cleanly for 1 clip without requiring a ZIP unzip
   const downloadFramesForPlan = (plan: OmniClipPlan) => {
     const segTag = `S${String(plan.segmentIndex).padStart(2, "0")}`;
     plan.images.forEach((im, idx) => {
       const blob = base64DataUrlToBlob(im.dataUrl);
-      const role = plan.images.length === 2 ? (idx === 0 ? "AWAL" : "AKHIR") : `P${idx + 1}`;
+      const role =
+        plan.mode === "ingredients"
+          ? `ASET_${idx + 1}`
+          : plan.images.length === 2
+            ? idx === 0
+              ? "AWAL"
+              : "AKHIR"
+            : `P${idx + 1}`;
       const ext = im.fileName.split(".").pop() || "jpg";
       setTimeout(() => {
         downloadBlob(blob, `${segTag}_${role}.${ext}`);
@@ -582,13 +597,20 @@ export default function AnimateStep({
     });
   };
 
-  // Mobile/iOS-safe 2-frame save (uses native Share Sheet when supported so both Start & End frames save to Photos)
+  // Mobile/iOS-safe image save (uses native Share Sheet when supported so all frames/ingredients save to Photos)
   const handleSaveFramesForPlan = async (plan: OmniClipPlan) => {
     if (plan.images.length === 0) return;
     const segTag = `S${String(plan.segmentIndex).padStart(2, "0")}`;
     const files = plan.images.map((im, idx) => {
       const blob = base64DataUrlToBlob(im.dataUrl);
-      const role = plan.images.length === 2 ? (idx === 0 ? "AWAL" : "AKHIR") : `P${idx + 1}`;
+      const role =
+        plan.mode === "ingredients"
+          ? `ASET_${idx + 1}`
+          : plan.images.length === 2
+            ? idx === 0
+              ? "AWAL"
+              : "AKHIR"
+            : `P${idx + 1}`;
       const ext = im.fileName.split(".").pop() || "jpg";
       return new File([blob], `${segTag}_${role}.${ext}`, { type: blob.type || "image/jpeg" });
     });
@@ -596,15 +618,17 @@ export default function AnimateStep({
     const nav = typeof navigator !== "undefined" ? navigator : null;
     if (nav && typeof nav.share === "function" && typeof nav.canShare === "function" && nav.canShare({ files })) {
       try {
-        await nav.share({ files, title: `Frame ${plan.label}` });
-        setGlobalNotice(`Frame ${plan.label} siap disimpan ke Galeri/Foto.`);
+        await nav.share({ files, title: `${plan.mode === "ingredients" ? "Aset" : "Frame"} ${plan.label}` });
+        setGlobalNotice(`${plan.mode === "ingredients" ? "Aset" : "Frame"} ${plan.label} siap disimpan ke Galeri/Foto.`);
         return;
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
       }
     }
     downloadFramesForPlan(plan);
-    setGlobalNotice(`Mengunduh ${files.length} frame (${files.map((f) => f.name).join(" & ")}).`);
+    setGlobalNotice(
+      `Mengunduh ${files.length} ${plan.mode === "ingredients" ? "aset" : "frame"} (${files.map((f) => f.name).join(" & ")}).`,
+    );
   };
 
   // Direct automatic video render via Gemini & Flow Chrome Extension (zero API key, zero manual upload)
@@ -619,7 +643,7 @@ export default function AnimateStep({
           setGlobalError(ping.error || "Ekstensi Chrome belum terhubung di halaman ini.");
         } else if (!ping.flowTabConnected) {
           setGlobalNotice(
-            `Ekstensi v${ping.version || "2.0.0"} aktif, tetapi tab Google Flow belum siap: ${ping.flowReason || "buka https://labs.google/fx/tools/flow lalu login."}`,
+            `Ekstensi v${ping.version || "2.7.0"} aktif, tetapi tab Google Flow belum siap: ${ping.flowReason || "buka https://labs.google/fx/tools/flow lalu login."}`,
           );
         } else {
           setGlobalNotice("Ekstensi & tab Google Flow siap. Klik Render Otomatis pada klip atau Render Semua Klip.");
@@ -639,31 +663,40 @@ export default function AnimateStep({
 
   const runFlowExtensionClipJob = async (plan: OmniClipPlan): Promise<boolean> => {
     setGlobalError("");
+    const isIngredients = plan.mode === "ingredients";
+    const maxImages = isIngredients ? 3 : 2;
+    const pickedImages = plan.images.slice(0, maxImages);
+
     setClipState(plan.id, {
       status: "processing",
       error: undefined,
       progressText:
-        plan.images.length > 0
-          ? `Mengirim ${plan.images.length} frame keyframe + prompt ke tab Google Flow...`
+        pickedImages.length > 0
+          ? isIngredients
+            ? `Mengirim ${pickedImages.length} aset Ingredients + prompt ke tab Google Flow...`
+            : `Mengirim ${pickedImages.length} frame keyframe + prompt ke tab Google Flow...`
           : "Mengirim prompt video ke tab Google Flow...",
     });
 
     try {
       const preparedFrames = await Promise.all(
-        plan.images
-          .slice(0, 2)
-          .map((im) => compressImageForStorage(im.dataUrl, { maxSide: 1024, quality: 0.86 })),
+        pickedImages.map((im) => compressImageForStorage(im.dataUrl, { maxSide: 1024, quality: 0.86 })),
       );
 
       setClipState(plan.id, {
         status: "processing",
         error: undefined,
-        progressText: "Merender video di Google Flow (menunggu hasil otomatis dari ekstensi)...",
+        progressText: isIngredients
+          ? "Merender video Ingredients di Google Flow (menunggu hasil otomatis dari ekstensi)..."
+          : "Merender video di Google Flow (menunggu hasil otomatis dari ekstensi)...",
       });
 
       const res = await callFlowExtensionVideo({
         prompt: plan.prompt,
         frames: preparedFrames,
+        videoMode: isIngredients ? "ingredients" : "frames",
+        reuseAttachedRefs: isIngredients,
+        projectId: project.id,
         aspectRatio: plan.aspectRatio,
         durationSec: plan.durationSec,
         timeoutMs: 420_000,
@@ -680,7 +713,7 @@ export default function AnimateStep({
         blob,
         `${plan.id}.${ext}`,
         "flow-extension",
-        `Video Google Flow untuk ${plan.label} selesai dirender dan otomatis terpasang!`,
+        `Video Google Flow${isIngredients ? " (Ingredients)" : ""} untuk ${plan.label} selesai dirender dan otomatis terpasang!`,
       );
       return true;
     } catch (err) {
@@ -1011,17 +1044,34 @@ export default function AnimateStep({
     await attachVideoBlobToPlan(plan, file, file.name, "flow-upload");
   };
 
+  // Capture explicit preferredMode handoff (e.g. Step 2 -> Step 4 "Langsung Video Ingredients")
+  useEffect(() => {
+    if (!preferredMode) return;
+    setMode(preferredMode);
+    setDurationSec((d) => clampOmniDuration(d, preferredMode));
+    if (preferredMode === "ingredients") {
+      selectEngineTab("handoff");
+    }
+    onConsumePreferredMode?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preferredMode]);
+
   // Capture 1-tap "Animasikan Segmen X" or "Nano Banana → Auto Video Flow" handoff coming from Step 3 Storyboard
   useEffect(() => {
     if (!autoAnimateSegmentId && !autoStartFlowVideo) return;
     if (autoStartFlowVideo) {
-      setEngineTab("handoff");
+      selectEngineTab("handoff");
+      if (renderedFrames.length > 0 && !preferredMode) {
+        setMode("transition");
+        setDurationSec((d) => clampOmniDuration(d, "transition"));
+      }
       pendingAutoFlowRunRef.current = { segmentId: autoAnimateSegmentId ?? null };
       if (autoAnimateSegmentId) setPendingSegmentId(autoAnimateSegmentId);
     } else if (autoAnimateSegmentId) {
       setPendingSegmentId(autoAnimateSegmentId);
     }
     onConsumeAutoAnimate?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoAnimateSegmentId, autoStartFlowVideo, onConsumeAutoAnimate]);
 
   // Execute queued automatic Google Flow Video render right after Step 3 Nano Banana completes
@@ -1974,8 +2024,18 @@ export default function AnimateStep({
           <span className="stepKicker mono">TAHAP 4 DARI 4</span>
           <h2 className="stepTitle">Buat Video</h2>
           <p className="stepSubtitle">
-            Pilih cara paling nyaman untuk mengubah <strong>{plans.length} klip</strong> ({renderedFrames.length} panel
-            bergambar) menjadi video.
+            {mode === "ingredients" ? (
+              <>
+                Mode <strong>Flow Ingredients</strong> aktif: ubah <strong>{plans.length} segmen</strong> langsung
+                menjadi video memakai <strong>{usedRenderedPanelCount} gambar aset ACC</strong> (0 gambar panel
+                dibutuhkan).
+              </>
+            ) : (
+              <>
+                Pilih cara paling nyaman untuk mengubah <strong>{plans.length} klip</strong> ({renderedFrames.length}{" "}
+                panel bergambar) menjadi video.
+              </>
+            )}
           </p>
         </div>
 
@@ -2067,12 +2127,25 @@ export default function AnimateStep({
             </button>
           </div>
 
-          {/* Visible Video Clip Mode & Panel Usage Bar (uses ALL storyboard panels by default) */}
+          {/* Visible Video Clip Mode & Asset/Panel Usage Bar */}
           {engineTab !== "animatic" ? (
             <section className="panelCard animateConfigBar" aria-label="Pola klip dan pengaturan video">
               <div className="animateConfigGroup">
                 <span className="fieldLabel">Pola Klip:</span>
                 <div className="segToggle" role="group" aria-label="Pola klip video">
+                  <button
+                    type="button"
+                    className="segBtn"
+                    aria-selected={mode === "ingredients"}
+                    disabled={flowBridgeQueueRunning}
+                    title="Paling hemat gambar! Pakai 1–3 gambar aset ACC langsung ke Google Flow Ingredients to Video (0 gambar panel dibutuhkan)"
+                    onClick={() => {
+                      setMode("ingredients");
+                      setDurationSec((d) => clampOmniDuration(d, "ingredients"));
+                    }}
+                  >
+                    Flow Ingredients (Aset Saja · Hemat)
+                  </button>
                   <button
                     type="button"
                     className="segBtn"
@@ -2116,16 +2189,22 @@ export default function AnimateStep({
                 <span
                   className="statusBadge"
                   data-tone={
-                    renderedFrames.length > 0 && usedRenderedPanelCount >= renderedFrames.length
-                      ? "ok"
-                      : renderedFrames.length > 0
-                        ? "warn"
-                        : undefined
+                    mode === "ingredients"
+                      ? usedRenderedPanelCount > 0
+                        ? "ok"
+                        : "warn"
+                      : renderedFrames.length > 0 && usedRenderedPanelCount >= renderedFrames.length
+                        ? "ok"
+                        : renderedFrames.length > 0
+                          ? "warn"
+                          : undefined
                   }
                 >
-                  {renderedFrames.length > 0
-                    ? `Memakai ${usedRenderedPanelCount}/${renderedFrames.length} gambar · ${plans.length} klip`
-                    : `${plans.length} klip rencana`}
+                  {mode === "ingredients"
+                    ? `Mode Ingredients · ${usedRenderedPanelCount} aset ACC · ${plans.length} klip (0 panel)`
+                    : renderedFrames.length > 0
+                      ? `Memakai ${usedRenderedPanelCount}/${renderedFrames.length} gambar · ${plans.length} klip`
+                      : `${plans.length} klip rencana`}
                 </span>
               </div>
 
@@ -2338,9 +2417,20 @@ export default function AnimateStep({
                   </div>
                 </div>
                 <p className="fieldHint" style={{ margin: 0 }}>
-                  Otomatis beralih ke mode <strong>Video (Veo · Frames to Video · x1)</strong>, fokus ke tab{" "}
-                  <code>https://labs.google/fx/tools/flow</code> 1x tanpa bolak-balik tab lewat ekstensi{" "}
-                  <strong>v2.6.0</strong>, lalu menarik MP4 hasilnya langsung ke nmcGen.
+                  {mode === "ingredients" ? (
+                    <>
+                      Otomatis beralih ke mode <strong>Video (Veo · Ingredients to Video · 1–3 Aset · x1)</strong>,
+                      upload aset 1x lalu ganti prompt per segmen, fokus ke tab{" "}
+                      <code>https://labs.google/fx/tools/flow</code> 1x lewat ekstensi <strong>v2.7.0</strong>, lalu
+                      menarik MP4 hasilnya langsung ke nmcGen.
+                    </>
+                  ) : (
+                    <>
+                      Otomatis beralih ke mode <strong>Video (Veo · Frames to Video · x1)</strong>, fokus ke tab{" "}
+                      <code>https://labs.google/fx/tools/flow</code> 1x tanpa bolak-balik tab lewat ekstensi{" "}
+                      <strong>v2.7.0</strong>, lalu menarik MP4 hasilnya langsung ke nmcGen.
+                    </>
+                  )}
                 </p>
               </section>
 
@@ -2415,14 +2505,22 @@ export default function AnimateStep({
                             <div key={`${plan.id}-im-${i}`} className="omniThumbItem" title={im.label}>
                               <img src={im.dataUrl} alt={im.label} width={78} height={48} />
                               <span className="mono">
-                                {plan.images.length === 2 ? (i === 0 ? "AWAL" : "AKHIR") : `#${i + 1}`}
+                                {plan.mode === "ingredients"
+                                  ? `ASET ${i + 1}`
+                                  : plan.images.length === 2
+                                    ? i === 0
+                                      ? "AWAL"
+                                      : "AKHIR"
+                                    : `#${i + 1}`}
                               </span>
                             </div>
                           ))}
                         </div>
                       ) : (
                         <p className="fieldHint" style={{ margin: 0 }}>
-                          Belum ada gambar panel di klip ini. Buat gambar di Tahap 3 terlebih dahulu.
+                          {plan.mode === "ingredients"
+                            ? "Belum ada gambar aset ACC. Generate atau unggah 1–3 gambar karakter/lokasi di Tahap 2 terlebih dahulu."
+                            : "Belum ada gambar panel di klip ini. Buat gambar di Tahap 3 terlebih dahulu."}
                         </p>
                       )}
 
@@ -2445,7 +2543,11 @@ export default function AnimateStep({
                           className={st?.blobUrl ? "btn btnSm" : "btn btnPrimary btnSm"}
                           disabled={isBusyFlowClip || flowBridgeQueueRunning}
                           onClick={() => void runFlowExtensionClipJob(plan)}
-                          title="Kirim otomatis Frame Awal & Akhir + prompt ke tab Google Flow via ekstensi dan pasang MP4 hasilnya"
+                          title={
+                            plan.mode === "ingredients"
+                              ? "Kirim otomatis 1–3 gambar aset (Ingredients to Video) + prompt ke tab Google Flow via ekstensi dan pasang MP4 hasilnya"
+                              : "Kirim otomatis Frame Awal & Akhir + prompt ke tab Google Flow via ekstensi dan pasang MP4 hasilnya"
+                          }
                         >
                           {st?.blobUrl ? <RefreshIcon size={13} /> : <PlayIcon size={13} />}
                           <span>{st?.blobUrl ? "Render Ulang (Flow)" : "Render Otomatis (Flow)"}</span>
@@ -2455,7 +2557,11 @@ export default function AnimateStep({
                           type="button"
                           className="btn btnSm"
                           onClick={() => void handleLaunchFlowForClip(plan)}
-                          title="Mode manual: salin prompt, unduh Frame Awal & Akhir, lalu buka Google Flow"
+                          title={
+                            plan.mode === "ingredients"
+                              ? "Mode manual: salin prompt, unduh gambar aset Ingredients, lalu buka Google Flow"
+                              : "Mode manual: salin prompt, unduh Frame Awal & Akhir, lalu buka Google Flow"
+                          }
                         >
                           <ExternalLinkIcon size={13} />
                           <span>Buka Flow Manual</span>
