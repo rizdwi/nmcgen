@@ -3,7 +3,9 @@ import { getCloudflareAiBinding, type WorkersAiBinding } from "@/lib/cfEnv";
 import {
   buildCandidateChain,
   classifyAndRankModels,
+  CLOUDFLARE_CREATIVE_TEXT_MODELS,
   CLOUDFLARE_FAST_TEXT_MODELS,
+  GEMINI_CREATIVE_TEXT_MODELS,
   GEMINI_FAST_TEXT_MODELS,
   CLOUDFLARE_FREE_TEXT_MODELS,
   extractWorkersAiText,
@@ -26,6 +28,8 @@ type Body = {
   prompt?: string;
   aspectRatio?: ImageAspect;
   referenceImages?: string[];
+  temperature?: number;
+  creativeMode?: boolean;
 };
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
@@ -35,7 +39,7 @@ const DEFAULT_FALLBACK_TEXT: Record<ProviderKind, string[]> = {
   GeminiWebExtension: [],
   FlowWebExtension: [],
   CloudflareAI: CLOUDFLARE_FREE_TEXT_MODELS,
-  Gemini: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-argon", "gemini-4-hydrogen"],
+  Gemini: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
   OpenAI: ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"],
   Anthropic: ["claude-sonnet-4-5", "claude-haiku-4-5"],
   OpenAICompatible: [],
@@ -256,6 +260,7 @@ async function runCloudflareTextOnce(
   model: string,
   system: string,
   prompt: string,
+  temperature: number,
 ): Promise<string> {
   const t = Math.max(p.timeoutSecs || 180, 90);
   const input = {
@@ -264,7 +269,7 @@ async function runCloudflareTextOnce(
       { role: "user", content: prompt },
     ],
     max_tokens: 4096,
-    temperature: 0.6,
+    temperature,
   };
 
   if (aiBinding) {
@@ -309,9 +314,10 @@ async function runTextOnce(
   system: string,
   prompt: string,
   aiBinding: WorkersAiBinding | null,
+  temperature: number,
 ): Promise<string> {
   if (p.kind === "CloudflareAI") {
-    return runCloudflareTextOnce(aiBinding, p, key, model, system, prompt);
+    return runCloudflareTextOnce(aiBinding, p, key, model, system, prompt, temperature);
   }
   const t = Math.max(p.timeoutSecs || 180, 90);
   if (p.kind === "Gemini") {
@@ -323,7 +329,7 @@ async function runTextOnce(
         body: JSON.stringify({
           systemInstruction: system ? { parts: [{ text: system }] } : undefined,
           contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { maxOutputTokens: 4096, temperature: 0.6 },
+          generationConfig: { maxOutputTokens: 4096, temperature },
         }),
       },
       t,
@@ -348,6 +354,7 @@ async function runTextOnce(
         body: JSON.stringify({
           model,
           max_tokens: 4096,
+          temperature: Math.min(1, temperature),
           system,
           messages: [{ role: "user", content: prompt }],
         }),
@@ -369,6 +376,7 @@ async function runTextOnce(
       headers,
       body: JSON.stringify({
         model,
+        temperature,
         messages: [
           ...(system ? [{ role: "system", content: system }] : []),
           { role: "user", content: prompt },
@@ -468,7 +476,27 @@ async function runTextWithFallback(
   system: string,
   prompt: string,
   aiBinding: WorkersAiBinding | null,
+  options?: { temperature?: number; creativeMode?: boolean },
 ) {
+  const creativeMode = Boolean(options?.creativeMode);
+  const rawTemp = typeof options?.temperature === "number" && Number.isFinite(options.temperature)
+    ? options.temperature
+    : creativeMode
+      ? 0.85
+      : 0.6;
+  const temperature = Math.max(0.1, Math.min(1.15, rawTemp));
+
+  const preferredFirst =
+    p.kind === "CloudflareAI"
+      ? creativeMode
+        ? CLOUDFLARE_CREATIVE_TEXT_MODELS
+        : CLOUDFLARE_FAST_TEXT_MODELS
+      : p.kind === "Gemini"
+        ? creativeMode
+          ? GEMINI_CREATIVE_TEXT_MODELS
+          : GEMINI_FAST_TEXT_MODELS
+        : [];
+
   let discovered: DiscoveredModels | undefined;
   let liveFetched = false;
   let knownText = p.discoveredTextModels ?? [];
@@ -488,14 +516,14 @@ async function runTextWithFallback(
   const fallbackNotes: string[] = [];
   const errState: { last: HttpErr | null } = { last: null };
 
-  const tryChain = async (candidates: string[], targetProfile = p, targetKey = key, maxAttempts = 4) => {
+  const tryChain = async (candidates: string[], targetProfile = p, targetKey = key, maxAttempts = 6) => {
     let attempts = 0;
     for (const model of candidates) {
       if (tried.has(model) || attempts >= maxAttempts) continue;
       tried.add(model);
       attempts++;
       try {
-        const text = await runTextOnce(targetProfile, targetKey, model, system, prompt, aiBinding);
+        const text = await runTextOnce(targetProfile, targetKey, model, system, prompt, aiBinding, temperature);
         return { text, usedModel: model, fallbackNotes, discovered };
       } catch (err) {
         const e = err instanceof HttpErr ? err : new HttpErr(500, (err as Error).message);
@@ -512,12 +540,7 @@ async function runTextWithFallback(
     preferred: p.textModel,
     discovered: knownText,
     fallbackDefaults: DEFAULT_FALLBACK_TEXT[p.kind],
-    fastFirst:
-        p.kind === "CloudflareAI"
-          ? CLOUDFLARE_FAST_TEXT_MODELS
-          : p.kind === "Gemini"
-            ? GEMINI_FAST_TEXT_MODELS
-            : [],
+    fastFirst: preferredFirst,
   });
   if (initial.length === 0) {
     throw new HttpErr(400, "Tidak ditemukan model teks yang tersedia untuk profil provider ini.");
@@ -532,12 +555,7 @@ async function runTextWithFallback(
       const refreshed = buildCandidateChain({
         autoModel: true,
         discovered: discovered.textModels,
-        fastFirst:
-        p.kind === "CloudflareAI"
-          ? CLOUDFLARE_FAST_TEXT_MODELS
-          : p.kind === "Gemini"
-            ? GEMINI_FAST_TEXT_MODELS
-            : [],
+        fastFirst: preferredFirst,
       });
       const hit2 = await tryChain(refreshed);
       if (hit2) return hit2;
@@ -559,7 +577,11 @@ async function runTextWithFallback(
       timeoutSecs: p.timeoutSecs || 180,
       autoModel: true,
     };
-    const cfHit = await tryChain(CLOUDFLARE_FREE_TEXT_MODELS, cfProfile, undefined);
+    const cfHit = await tryChain(
+      creativeMode ? CLOUDFLARE_CREATIVE_TEXT_MODELS : CLOUDFLARE_FREE_TEXT_MODELS,
+      cfProfile,
+      undefined,
+    );
     if (cfHit) return cfHit;
   }
 
@@ -725,7 +747,10 @@ export async function POST(req: Request) {
       return Response.json({ ok: true, text: textMsg, discovered });
     }
     if (body.op === "text") {
-      const out = await runTextWithFallback(p, key, body.system ?? "", body.prompt ?? "", aiBinding);
+      const out = await runTextWithFallback(p, key, body.system ?? "", body.prompt ?? "", aiBinding, {
+        temperature: body.temperature,
+        creativeMode: body.creativeMode,
+      });
       return Response.json({ ok: true, ...out });
     }
     const out = await runImageWithFallback(

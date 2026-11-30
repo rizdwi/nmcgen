@@ -2310,6 +2310,7 @@ video {
 /* Tactile 4 / 5 / 6 / 7 target panel selector */
 .panelCountPicker {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   background: var(--surface);

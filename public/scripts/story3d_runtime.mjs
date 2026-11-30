@@ -844,6 +844,30 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
   const isAthletic = bodyBuild === "athletic";
   const isSlim = bodyBuild === "slim";
 
+  // Deterministic per-character anatomical & facial variation so no two 3D characters share identical clone geometry
+  const idSeedStr = `${cfg.id || ""}:${cfg.name || ""}:${cfg.shirtColor || ""}:${idx || 0}`;
+  let charSeed = 2166136261;
+  for (let i = 0; i < idSeedStr.length; i++) {
+    charSeed ^= idSeedStr.charCodeAt(i);
+    charSeed = Math.imul(charSeed, 16777619);
+  }
+  const traitRng = seededRng((Math.abs(charSeed) % 99991) + 17);
+  const headWidthVar = 0.94 + traitRng() * 0.12;
+  const headHeightVar = 0.96 + traitRng() * 0.09;
+  const eyeSpacingVar = 0.038 + traitRng() * 0.006;
+  const browThickVar = 0.0032 + traitRng() * 0.002;
+  const noseWidthVar = 0.86 + traitRng() * 0.34;
+  const noseHeightVar = 0.88 + traitRng() * 0.24;
+  const mouthWidthVar = 0.90 + traitRng() * 0.22;
+  const torsoWidthVar = 0.96 + traitRng() * 0.09;
+  const irisPalette = ["#2b1b13", "#1b1512", "#473020", "#252630", "#3a2518"];
+  const shoePalette = ["#161312", "#2b1f18", "#1b212a", "#25221f"];
+  const irisMat = new THREE.MeshStandardMaterial({
+    color: irisPalette[Math.floor(traitRng() * irisPalette.length)],
+    roughness: 0.28,
+    metalness: 0.08,
+  });
+
   const skinHex = SKIN_BASE_HEX[cfg.skinTone || "warm"] || SKIN_BASE_HEX.warm;
   const skinMat = isShadow
     ? mats.shadowPitch
@@ -863,14 +887,14 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
   const torsoMat = isShadow
     ? mats.shadowPitch
     : createStyledMaterial(THREE, mats, modelStyle, {
-        color: cfg.shirtColor || "#1a2e46",
-        map: modelStyle === "stylized" ? createFabricTexture(THREE, cfg.shirtColor || "#1a2e46", 8110 + idx * 17, false) : null,
+        color: cfg.shirtColor || "#2d4a53",
+        map: modelStyle === "stylized" ? createFabricTexture(THREE, cfg.shirtColor || "#2d4a53", 8110 + (Math.abs(charSeed) % 997), false) : null,
         roughness: 0.84,
       });
   const pantsMat = isShadow
     ? mats.shadowPitch
     : createStyledMaterial(THREE, mats, modelStyle, {
-        color: cfg.pantsColor || "#11151b",
+        color: cfg.pantsColor || "#151922",
         roughness: 0.88,
       });
   const hairMat = isShadow
@@ -882,14 +906,14 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
   const shoeMat = isShadow
     ? mats.shadowPitch
     : createStyledMaterial(THREE, mats, modelStyle, {
-        color: "#161312",
+        color: shoePalette[Math.floor(traitRng() * shoePalette.length)],
         roughness: 0.45,
         metalness: 0.12,
       });
 
   const baseHipsY = isChibi ? 0.68 : 0.92;
   const baseTorsoScale = new THREE.Vector3(
-    isAthletic ? 1.14 : isSlim ? 0.88 : isChibi ? 0.96 : 1.0,
+    (isAthletic ? 1.14 : isSlim ? 0.88 : isChibi ? 0.96 : 1.0) * torsoWidthVar,
     isChibi ? 0.82 : 1.0,
     isAthletic ? 1.08 : isSlim ? 0.90 : 1.0,
   );
@@ -1027,7 +1051,7 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
   const head = new THREE.Group();
   const headScaleFactor = isChibi ? 1.44 : modelStyle === "clay" ? 1.07 : 1.0;
   head.position.set(0, isChibi ? 0.24 : 0.185, 0.01);
-  head.scale.setScalar(headScaleFactor);
+  head.scale.set(headScaleFactor * headWidthVar, headScaleFactor * headHeightVar, headScaleFactor);
   neck.add(head);
   const headMesh = new THREE.Mesh(createHeadGeometry(THREE, isElder || isShadow, modelStyle), skinMat);
   if (isOutlined) attachInkOutline(THREE, headMesh, mats.inkOutline, 1.055);
@@ -1035,11 +1059,11 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
 
   const faceRig = { eyes: [], brows: [], mouth: null };
   if (!isShadow) {
-    const noseBridge = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.025, 6, 8), skinMat);
+    const noseBridge = new THREE.Mesh(new THREE.CapsuleGeometry(0.009 * noseWidthVar, 0.025 * noseHeightVar, 6, 8), skinMat);
     noseBridge.rotation.x = -0.24;
     noseBridge.position.set(0, -0.003, 0.108);
     const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.012, 10, 8), skinMat);
-    noseTip.scale.set(1.16, 0.82, 0.94);
+    noseTip.scale.set(1.16 * noseWidthVar, 0.82 * noseHeightVar, 0.94);
     noseTip.position.set(0, -0.021, 0.117);
     const browRidge = new THREE.Mesh(new THREE.CapsuleGeometry(0.010, 0.112, 6, 10), skinMat);
     browRidge.rotation.z = Math.PI / 2;
@@ -1048,7 +1072,7 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
     head.add(noseBridge, noseTip, browRidge);
     for (const sx of [-1, 1]) {
       const wing = new THREE.Mesh(new THREE.SphereGeometry(0.007, 8, 8), skinMat);
-      wing.position.set(sx * 0.0112, -0.024, 0.111);
+      wing.position.set(sx * 0.0112 * noseWidthVar, -0.024, 0.111);
       const ear = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), skinMat);
       ear.scale.set(0.42, 1.16, 0.72);
       ear.position.set(sx * 0.102, 0.002, -0.01);
@@ -1061,7 +1085,7 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
 
   for (const sx of [-1, 1]) {
     const eyeCenter = new THREE.Group();
-    eyeCenter.position.set(sx * 0.041, 0.018, isVoxel ? 0.106 : 0.101);
+    eyeCenter.position.set(sx * eyeSpacingVar, 0.018, isVoxel ? 0.106 : 0.101);
     head.add(eyeCenter);
     const pupilGroup = new THREE.Group();
 
@@ -1081,7 +1105,7 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
       hollow.position.set(0, 0, -0.004);
       const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.017, 12, 10), mats.eyeWhite);
       sclera.scale.set(1.12, 0.80, 0.70);
-      const iris = new THREE.Mesh(new THREE.SphereGeometry(0.0095, 10, 8), mats.irisBrown);
+      const iris = new THREE.Mesh(new THREE.SphereGeometry(0.0095, 10, 8), irisMat);
       iris.scale.set(1, 1, 0.35);
       iris.position.set(0, 0, 0.0124);
       const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.0052, 8, 6), mats.eyeDark);
@@ -1105,8 +1129,8 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
 
     if (!isShadow) {
       const browPivot = new THREE.Group();
-      browPivot.position.set(sx * 0.041, 0.046, 0.112);
-      const eb = new THREE.Mesh(new THREE.CapsuleGeometry(0.004, 0.030, 5, 8), hairMat);
+      browPivot.position.set(sx * eyeSpacingVar, 0.046, 0.112);
+      const eb = new THREE.Mesh(new THREE.CapsuleGeometry(browThickVar, 0.030, 5, 8), hairMat);
       eb.rotation.z = Math.PI / 2;
       browPivot.add(eb);
       head.add(browPivot);
@@ -1117,6 +1141,7 @@ function buildGenericCharacter(THREE, mats, cfg, idx) {
   // Symmetrical pre-rotated curved Torus lips + oral cavity (zero shear!)
   const mouthGroup = new THREE.Group();
   mouthGroup.position.set(0, -0.064, isVoxel ? 0.105 : 0.094);
+  mouthGroup.scale.set(mouthWidthVar, 1, 1);
   const cavity = new THREE.Mesh(new THREE.SphereGeometry(0.020, 10, 8), mats.mouthDark);
   cavity.scale.set(1.0, 0.10, 0.28);
   cavity.position.set(0, -0.001, 0.002);

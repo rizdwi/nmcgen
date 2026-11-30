@@ -73,7 +73,11 @@ export function extractWorkersAiText(payload: unknown): string {
     }
   }
 
-  return text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "")
+    .replace(/^[\s\S]*?<\/think>/i, "")
+    .trim();
 }
 
 export function parseCloudflareRestCredentials(
@@ -128,8 +132,11 @@ function scoreGeminiText(id: string): number {
   if (low.startsWith("gemini-4")) return 900 - (low.includes("preview") ? 10 : 0);
   if (low.startsWith("gemini-3")) return 800 + versionTuple(low) - (low.includes("preview") ? 10 : 0);
   if (low.startsWith("gemma-4")) return 720;
-  if (low.startsWith("gemini-2.5")) return 500 - (low.includes("preview") ? 15 : 0);
-  if (low.startsWith("gemini-2.0")) return 400 - (low.includes("exp") ? 15 : 0);
+  if (low === "gemini-2.5-pro" || low.startsWith("gemini-2.5-pro")) return 560 - (low.includes("preview") ? 10 : 0);
+  if (low === "gemini-2.5-flash") return 535;
+  if (low.startsWith("gemini-2.5-flash-lite")) return 505;
+  if (low.startsWith("gemini-2.5")) return 520 - (low.includes("preview") ? 15 : 0);
+  if (low.startsWith("gemini-2.0")) return 420 - (low.includes("exp") ? 15 : 0);
   if (low.startsWith("gemini-1.5")) return 300;
   return 200 + versionTuple(low);
 }
@@ -205,9 +212,9 @@ export function classifyAndRankModels(
 ): DiscoveredModels {
   if (kind === "GeminiWebExtension") {
     return {
-      textModels: [],
+      textModels: ["gemini-web"],
       imageModels: ["gemini-web"],
-      totalCount: 1,
+      totalCount: 2,
       fetchedAt: Date.now(),
     };
   }
@@ -307,9 +314,25 @@ export function classifyAndRankModels(
 // gemini-4-hydrogen (model penalaran, thinking panjang) paling atas,
 // sehingga mode auto selalu mencoba model paling lambat dulu. Flash-lite
 // dicoba dulu dalam mode auto; bila tidak tersedia, rantai tetap berlanjut.
-export const GEMINI_FAST_TEXT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+export const GEMINI_FAST_TEXT_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
 
 export const CLOUDFLARE_FAST_TEXT_MODELS = ["@cf/google/gemma-3-12b-it"];
+
+// Flagship creative storytelling chains: prioritize high-intelligence & Indonesian-fluent models
+// for original plot-twist engineering and dramatic short-film screenwriting.
+export const CLOUDFLARE_CREATIVE_TEXT_MODELS = [
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  "@cf/aisingapore/gemma-sea-lion-v4-27b-it",
+  "@cf/google/gemma-4-26b-a4b-it",
+  "@cf/google/gemma-3-12b-it",
+];
+
+export const GEMINI_CREATIVE_TEXT_MODELS = [
+  "gemini-2.5-pro",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-2.0-flash",
+];
 
 export function buildCandidateChain(options: {
   autoModel?: boolean;

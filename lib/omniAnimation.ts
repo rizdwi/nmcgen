@@ -230,8 +230,9 @@ function buildIngredientsPrompt(params: {
   ingredients: SelectedIngredientAsset[];
   durationSec: number;
   visualStyle: string;
+  totalSegments?: number;
 }): string {
-  const { segment, frames, ingredients, durationSec, visualStyle } = params;
+  const { segment, frames, ingredients, durationSec, visualStyle, totalSegments = 1 } = params;
   const lines: string[] = [];
 
   if (ingredients.length > 0) {
@@ -251,7 +252,19 @@ function buildIngredientsPrompt(params: {
     );
   }
 
-  lines.push(`Scene: ${segment.title}${segment.locationHint ? ` (${segment.locationHint})` : ""}.`);
+  const total = Math.max(1, totalSegments);
+  const arcRole =
+    total >= 4 && segment.index === total
+      ? "Final Resolution & Absolute Plot Twist — jaw-dropping visual recontextualization that flips the opening scene upside down, unforgettable lingering final shot"
+      : total >= 4 && segment.index === total - 1
+        ? "Peak Dramatic Climax — breathtaking cinematic spectacle, maximum visceral intensity, decisive bold action, raw expressive acting"
+        : total >= 5 && segment.index === total - 2
+          ? "Breathless Crisis & Visual Spectacle — urgent kinetic motion, dramatic lighting contrast, soaring emotional stakes"
+          : segment.index === 1
+            ? "Spectacular Opening Hook & Hidden Clue — arresting cinematic composition, immediate intrigue, subtly highlight the foreshadowing detail"
+            : "Surging Momentum & Rising Action — kinetic camera energy, escalating mystery and cause-and-effect stakes";
+
+  lines.push(`Scene (${arcRole}): ${segment.title}${segment.locationHint ? ` (${segment.locationHint})` : ""}.`);
 
   let hasDialogue = false;
   if (frames.length > 0) {
@@ -435,6 +448,7 @@ export function buildOmniClipPlans(
         ingredients: picked,
         durationSec: safeDuration,
         visualStyle: sb.visualStyle,
+        totalSegments: segments.length,
       });
 
       plans.push({

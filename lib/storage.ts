@@ -3,9 +3,11 @@ import {
   DEFAULT_CLOUDFLARE_ID,
   DEFAULT_EXTENSION_IMAGE_ID,
   DEFAULT_FLOW_EXTENSION_ID,
+  DEFAULT_GEMINI_ID,
   defaultProfiles,
   isTrustedExtensionBridgeEvent,
   resolveActiveImageProfileId,
+  resolveActiveTextProfileId,
 } from "./presets";
 import type { ImageAspect, NmcProject, NmcSettings, ProviderProfile } from "./types";
 
@@ -85,12 +87,15 @@ export const clipVideoDb = {
 };
 
 export function loadSettings(): NmcSettings {
+  const hasLocalGeminiKey = typeof window !== "undefined" && Boolean(getApiKey(DEFAULT_GEMINI_ID));
+  const preferredGeminiTextId = hasLocalGeminiKey ? DEFAULT_GEMINI_ID : DEFAULT_EXTENSION_IMAGE_ID;
   const fallback: NmcSettings = {
     profiles: defaultProfiles(),
-    textProfileId: DEFAULT_CLOUDFLARE_ID,
+    textProfileId: preferredGeminiTextId,
     imageProfileId: DEFAULT_FLOW_EXTENSION_ID,
     lastProjectId: "",
     flowDefaultMigrated: true,
+    geminiTextDefaultMigrated: true,
   };
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
@@ -100,22 +105,44 @@ export function loadSettings(): NmcSettings {
     if (missing.length > 0) {
       merged.profiles = [...missing, ...merged.profiles];
     }
-    // Upgrade legacy default Flow profile label/model to Nano Banana 2 Lite.
-    merged.profiles = merged.profiles.map((p) =>
-      p.id === DEFAULT_FLOW_EXTENSION_ID && (!p.imageModel || p.imageModel === "google-flow")
-        ? { ...p, name: "Google Flow Extension (Nano Banana)", imageModel: "nano-banana-2-lite" }
-        : p,
-    );
-    if (!merged.textProfileId) merged.textProfileId = DEFAULT_CLOUDFLARE_ID;
-    // One-time migration from Gemini Web Extension to Google Flow Extension (Nano Banana) to avoid Gemini Web rate limits.
-    let didMigrateFlowDefault = false;
+    // Upgrade legacy default Flow & Gemini Web Extension labels/models.
+    merged.profiles = merged.profiles.map((p) => {
+      if (p.id === DEFAULT_FLOW_EXTENSION_ID && (!p.imageModel || p.imageModel === "google-flow")) {
+        return { ...p, name: "Google Flow Extension (Nano Banana)", imageModel: "nano-banana-2-lite" };
+      }
+      if (p.id === DEFAULT_EXTENSION_IMAGE_ID && !p.textModel) {
+        return {
+          ...p,
+          name: "Gemini Web Extension (Teks & Gambar · Tanpa API Key)",
+          textModel: "gemini-web",
+          imageModel: p.imageModel || "gemini-web",
+        };
+      }
+      return p;
+    });
+    let didMigrate = false;
+    // One-time migration from legacy Cloudflare text default to Gemini (Gemini API if key exists, else Gemini Web Extension)
+    if (!raw.geminiTextDefaultMigrated) {
+      if (!merged.textProfileId || merged.textProfileId === DEFAULT_CLOUDFLARE_ID) {
+        merged.textProfileId = preferredGeminiTextId;
+      }
+      merged.geminiTextDefaultMigrated = true;
+      didMigrate = true;
+    }
+    if (!merged.textProfileId) merged.textProfileId = preferredGeminiTextId;
+    // One-time migration from Gemini Web Extension to Google Flow Extension (Nano Banana) for images.
     if (!raw.flowDefaultMigrated) {
       if (!merged.imageProfileId || merged.imageProfileId === DEFAULT_EXTENSION_IMAGE_ID) {
         merged.imageProfileId = DEFAULT_FLOW_EXTENSION_ID;
       }
       merged.flowDefaultMigrated = true;
-      didMigrateFlowDefault = true;
+      didMigrate = true;
     }
+    merged.textProfileId = resolveActiveTextProfileId({
+      profiles: merged.profiles,
+      textProfileId: merged.textProfileId,
+      hasBrowserKey: (id) => Boolean(getApiKey(id)),
+    });
     // Migrate legacy Cloudflare/Anthropic or missing image profiles to Google Flow Extension;
     // API profiles that may use server env keys are reconciled after /api/runtime loads.
     merged.imageProfileId = resolveActiveImageProfileId({
@@ -123,7 +150,7 @@ export function loadSettings(): NmcSettings {
       imageProfileId: merged.imageProfileId,
       hasBrowserKey: (id) => Boolean(getApiKey(id)),
     });
-    if (didMigrateFlowDefault) {
+    if (didMigrate) {
       try {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
       } catch {
@@ -202,7 +229,7 @@ export interface AiCallResponse {
 const EXTENSION_BRIDGE_CHANNEL = "NMCGEN_GEMINI_IMAGE_BRIDGE_V1";
 
 function sendExtensionBridgeRequest<T>(
-  action: "PING_BRIDGE" | "GENERATE_IMAGE_JOB" | "GENERATE_VIDEO_JOB",
+  action: "PING_BRIDGE" | "GENERATE_IMAGE_JOB" | "GENERATE_VIDEO_JOB" | "GENERATE_TEXT_JOB",
   payload: unknown,
   timeoutMs: number,
   timeoutError: string,
@@ -449,6 +476,72 @@ export async function callFlowExtensionVideo(payload: {
   }
 }
 
+function isBridgeVersionAtLeast(version: string | undefined, minMajor: number, minMinor: number): boolean {
+  const m = String(version || "").match(/^(\d+)\.(\d+)/);
+  if (!m) return false;
+  const maj = Number(m[1]);
+  const min = Number(m[2]);
+  return maj > minMajor || (maj === minMajor && min >= minMinor);
+}
+
+export async function callGeminiExtensionText(payload: {
+  system?: string;
+  prompt: string;
+  timeoutMs?: number;
+}): Promise<AiCallResponse> {
+  const ping = await probeGeminiExtensionBridge();
+  if (!ping.ok) {
+    return {
+      ok: false,
+      error: `${ping.error} Pasang ekstensi nmcGen Bridge v2.8.0 di Orion/Chrome lalu buka https://gemini.google.com/app (atau isi Gemini API Key di Pengaturan AI).`,
+    };
+  }
+  if (!isBridgeVersionAtLeast(ping.version, 2, 8)) {
+    return {
+      ok: false,
+      error: `Ekstensi Bridge masih versi v${ping.version || "lama"}. Unduh & update ke v2.8.0 di Pengaturan AI agar Gemini Web bisa generate teks/cerita otomatis (atau isi Gemini API Key).`,
+    };
+  }
+  if (!ping.tabConnected) {
+    return {
+      ok: false,
+      error: `${ping.reason || "Tab https://gemini.google.com/app belum terbuka."} Buka dan login di tab Gemini Web, lalu ulangi (atau isi Gemini API Key di Pengaturan AI).`,
+    };
+  }
+
+  try {
+    const res = await sendExtensionBridgeRequest<{
+      ok: boolean;
+      text?: string;
+      usedModel?: string;
+      error?: string;
+      code?: string;
+    }>(
+      "GENERATE_TEXT_JOB",
+      {
+        system: payload.system || "",
+        prompt: payload.prompt || "",
+        timeoutMs: payload.timeoutMs || 150_000,
+      },
+      220_000,
+      "Ekstensi Gemini Web tidak membalas teks dalam 220 detik. Pastikan tab gemini.google.com/app tetap terbuka lalu ulangi.",
+    );
+    if (!res?.ok || !res.text?.trim()) {
+      return {
+        ok: false,
+        error: res?.error || "Ekstensi gagal membaca respons teks dari Gemini Web.",
+      };
+    }
+    return {
+      ok: true,
+      text: res.text.trim(),
+      usedModel: res.usedModel || "gemini-web-extension",
+    };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+}
+
 export async function callAi(
   profile: ProviderProfile,
   op: "test" | "discover" | "text" | "image",
@@ -460,10 +553,19 @@ export async function callAi(
     referenceImages?: string[];
     reuseAttachedRefs?: boolean;
     projectId?: string;
+    temperature?: number;
+    creativeMode?: boolean;
   } = {},
 ): Promise<AiCallResponse> {
   if (profile.kind === "GeminiWebExtension" || profile.kind === "FlowWebExtension") {
     const isFlow = profile.kind === "FlowWebExtension";
+    if (op === "text" && !isFlow) {
+      return callGeminiExtensionText({
+        system: payload.system,
+        prompt: payload.prompt || "",
+        timeoutMs: Math.max(60_000, (profile.timeoutSecs || 180) * 1000),
+      });
+    }
     if (op === "image") {
       return callGeminiExtensionImage({
         target: isFlow ? "flow" : "gemini",
@@ -495,22 +597,25 @@ export async function callAi(
           },
         };
       }
+      const supportsText = isBridgeVersionAtLeast(ping.version, 2, 8);
       return {
         ok: true,
         text: ping.tabConnected
-          ? "Ekstensi Gemini Web Image Bridge aktif dan tab gemini.google.com siap (tanpa API key)."
+          ? supportsText
+            ? `Ekstensi Gemini Web Bridge v${ping.version} aktif — tab gemini.google.com siap untuk TEKS & GAMBAR tanpa API key.`
+            : `Tab gemini.google.com terhubung (v${ping.version || "lama"}), tetapi perlu update ke v2.8.0 agar bisa generate TEKS/cerita otomatis.`
           : `Ekstensi aktif, tetapi tab Gemini belum siap: ${ping.reason || "buka https://gemini.google.com/app"}.`,
         discovered: {
-          textModels: [],
+          textModels: ["gemini-web"],
           imageModels: ["gemini-web"],
-          totalCount: 1,
+          totalCount: 2,
           fetchedAt: Date.now(),
         },
       };
     }
     return {
       ok: false,
-      error: `${isFlow ? "Google Flow Extension (Nano Banana)" : "Gemini Web Extension"} khusus untuk generate gambar/video. Gunakan provider teks (mis. Cloudflare Workers AI) untuk naskah & beat.`,
+      error: "Google Flow Extension (Nano Banana) khusus untuk gambar & video. Untuk teks/cerita, gunakan Gemini Web Extension (tanpa API key) atau Gemini API.",
     };
   }
 
@@ -538,7 +643,21 @@ export async function callAi(
       prompt: payload.prompt,
       aspectRatio: payload.aspectRatio,
       referenceImages: payload.referenceImages,
+      temperature: payload.temperature,
+      creativeMode: payload.creativeMode,
     }),
   });
-  return res.json();
+  const data = (await res.json()) as AiCallResponse;
+  // Seamless dual-Gemini safety net: if Gemini API has no key configured yet and Gemini Web Extension v2.8+ is connected, use Gemini Web automatically!
+  if (!data.ok && op === "text" && profile.kind === "Gemini" && !key) {
+    const ping = await probeGeminiExtensionBridge();
+    if (ping.ok && ping.tabConnected && isBridgeVersionAtLeast(ping.version, 2, 8)) {
+      return callGeminiExtensionText({
+        system: payload.system,
+        prompt: payload.prompt || "",
+        timeoutMs: Math.max(60_000, (profile.timeoutSecs || 180) * 1000),
+      });
+    }
+  }
+  return data;
 }

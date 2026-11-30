@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         nmcGen Gemini & Flow Bridge (Safari Userscript)
 // @namespace    https://nmcgen.rizdwi.workers.dev/
-// @version      2.7.0
-// @description  Menghubungkan nmcGen dengan tab Gemini Web dan Google Flow di Safari (iOS/iPadOS/macOS) tanpa API key dan tanpa Xcode.
+// @version      2.8.0
+// @description  Menghubungkan nmcGen dengan tab Gemini Web (teks/cerita & gambar) dan Google Flow di Safari (iOS/iPadOS/macOS) tanpa API key dan tanpa Xcode.
 // @author       nmcGen
 // @match        https://nmcgen.rizdwi.workers.dev/*
 // @match        http://localhost/*
@@ -32,7 +32,7 @@
   "use strict";
 
   const CHANNEL = "NMCGEN_GEMINI_IMAGE_BRIDGE_V1";
-  const VERSION = "2.7.0-safari-userscript";
+  const VERSION = "2.8.0-safari-userscript";
   const KEY_HB_GEMINI = "nmcgen_hb_gemini_v1";
   const KEY_HB_FLOW = "nmcgen_hb_flow_v1";
   const KEY_JOB_REQ = "nmcgen_job_req_v1";
@@ -275,7 +275,11 @@
           replyToPage(msg.requestId, await checkHeartbeats());
           return;
         }
-        if (msg.action === "GENERATE_IMAGE_JOB" || msg.action === "GENERATE_VIDEO_JOB") {
+        if (
+          msg.action === "GENERATE_TEXT_JOB" ||
+          msg.action === "GENERATE_IMAGE_JOB" ||
+          msg.action === "GENERATE_VIDEO_JOB"
+        ) {
           const response = await dispatchJob(msg.action, msg.requestId, msg.payload || {});
           replyToPage(msg.requestId, response);
           return;
@@ -425,6 +429,131 @@
       return { ok: false, code: "TIMEOUT", error: "Gemini Web tidak menghasilkan gambar dalam batas waktu." };
     }
 
+    function isGeminiGenerating() {
+      const sels = [
+        'button[aria-label*="Stop" i]',
+        'button[aria-label*="Hentikan" i]',
+        'button[aria-label*="Berhenti" i]',
+        "button.stop-button",
+        'button[data-test-id="stop-button"]',
+        "model-response [aria-busy='true']",
+        "model-response mat-progress-bar",
+        "model-response mat-spinner",
+      ];
+      return sels.some((s) => Array.from(document.querySelectorAll(s)).some(isVisible));
+    }
+
+    function getModelResponses() {
+      const sels = [
+        "model-response message-content .markdown",
+        "model-response .markdown",
+        "message-content .markdown",
+        "model-response .response-content",
+        "model-response",
+      ];
+      for (const s of sels) {
+        const list = Array.from(document.querySelectorAll(s)).filter(
+          (el) => isVisible(el) && !el.closest("rich-textarea, .input-area, .input-area-container"),
+        );
+        if (list.length > 0) return list;
+      }
+      return [];
+    }
+
+    function extractCleanText(el) {
+      if (!el) return "";
+      const clone = el.cloneNode(true);
+      for (const s of [
+        "model-thoughts",
+        ".thoughts-container",
+        ".thinking-block",
+        ".response-footer",
+        ".action-buttons",
+        "button",
+        "mat-icon",
+        "svg",
+        '[aria-hidden="true"]',
+      ]) {
+        for (const n of clone.querySelectorAll(s)) n.remove();
+      }
+      const blocks = new Set(["P", "DIV", "LI", "H1", "H2", "H3", "H4", "H5", "H6", "PRE", "BLOCKQUOTE", "TR"]);
+      const walk = (node) => {
+        if (!node) return "";
+        if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || "";
+        if (node.nodeType !== Node.ELEMENT_NODE) return "";
+        if (node.tagName === "BR") return "\n";
+        let out = "";
+        for (const ch of node.childNodes) out += walk(ch);
+        return blocks.has(node.tagName) ? `\n${out}\n` : out;
+      };
+      return walk(clone)
+        .replace(/<think>[\s\S]*?<\/think>/gi, "")
+        .replace(/<think>[\s\S]*$/gi, "")
+        .replace(/\r\n?/g, "\n")
+        .replace(/[ \t]+\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    }
+
+    async function runGeminiTextJob(payload) {
+      const composer = findComposer();
+      if (!composer) {
+        return { ok: false, error: "Kolom input Gemini Web tidak ditemukan. Pastikan sudah login." };
+      }
+      const beforeEls = getModelResponses();
+      const beforeCount = beforeEls.length;
+      const beforeLast = beforeCount > 0 ? extractCleanText(beforeEls[beforeCount - 1]) : "";
+
+      const sys = String(payload.system || "").trim();
+      const prm = String(payload.prompt || "").trim();
+      const fullPrompt = sys
+        ? `[PERAN & ATURAN SISTEM — PATUHI KETAT]\n${sys}\n\n[TUGAS — BALAS LANGSUNG SESUAI FORMAT DIMINTA TANPA KATA PENGANTAR]\n${prm}`
+        : prm;
+
+      composer.focus();
+      try {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(composer);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand("delete", false);
+        document.execCommand("insertText", false, fullPrompt);
+      } catch {
+        composer.textContent = fullPrompt;
+      }
+      composer.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: fullPrompt }));
+      await sleep(350);
+
+      const sendBtn = findSendButton();
+      if (sendBtn) sendBtn.click();
+      else composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+
+      const timeoutMs = Math.max(40_000, Math.min(200_000, Number(payload.timeoutMs) || 150_000));
+      const deadline = Date.now() + timeoutMs;
+      let lastSeen = "";
+      let stable = 0;
+
+      while (Date.now() < deadline) {
+        await sleep(750);
+        const curEls = getModelResponses();
+        const curText = curEls.length > 0 ? extractCleanText(curEls[curEls.length - 1]) : "";
+        const isNew = curText.length >= 4 && (curEls.length > beforeCount || curText !== beforeLast);
+        if (isNew) {
+          if (curText === lastSeen) stable += 1;
+          else {
+            lastSeen = curText;
+            stable = 0;
+          }
+          if ((!isGeminiGenerating() && stable >= 2 && curText.length >= 6) || (stable >= 6 && curText.length >= 16)) {
+            return { ok: true, text: curText.trim(), usedModel: "gemini-web-safari" };
+          }
+        }
+      }
+      if (lastSeen.length >= 20) return { ok: true, text: lastSeen.trim(), usedModel: "gemini-web-safari" };
+      return { ok: false, code: "TIMEOUT", error: "Gemini Web tidak mengembalikan teks baru dalam batas waktu." };
+    }
+
     setInterval(async () => {
       if (busy) return;
       const req = await gmGet(KEY_JOB_REQ, null);
@@ -433,9 +562,10 @@
 
       busy = true;
       lastHandledId = req.requestId;
-      setBadge("Memproses gambar...");
+      const isText = req.action === "GENERATE_TEXT_JOB";
+      setBadge(isText ? "Menulis naskah..." : "Memproses gambar...");
       try {
-        const response = await runGeminiJob(req.payload || {});
+        const response = isText ? await runGeminiTextJob(req.payload || {}) : await runGeminiJob(req.payload || {});
         await gmSet(KEY_JOB_RES, { requestId: req.requestId, response, finishedAt: Date.now() });
         setBadge(response.ok ? "Selesai" : "Gagal");
       } catch (err) {

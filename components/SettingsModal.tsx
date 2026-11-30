@@ -3,7 +3,7 @@ import React, { useEffect, useState } from "react";
 import type { NmcSettings, ProviderProfile, RuntimeStatus } from "@/lib/types";
 import { detectProviderKindFromKey } from "@/lib/modelRouter";
 import {
-  DEFAULT_CLOUDFLARE_ID,
+  DEFAULT_EXTENSION_IMAGE_ID,
   DEFAULT_FLOW_EXTENSION_ID,
   hasServerImageKeyForKind,
   isBrowserExtensionImageKind,
@@ -30,11 +30,14 @@ function profileModelBadge(p: ProviderProfile): string {
   if (!auto && (p.textModel || p.imageModel)) {
     return [p.textModel, p.imageModel].filter(Boolean).join(" / ");
   }
-  if (isBrowserExtensionImageKind(p.kind)) {
-    return "ekstensi Chrome, tanpa API key";
+  if (p.kind === "GeminiWebExtension") {
+    return "teks & gambar, tanpa API key";
+  }
+  if (p.kind === "FlowWebExtension") {
+    return "gambar & video, tanpa API key";
   }
   if (p.kind === "CloudflareAI") {
-    return "teks saja, binding Worker";
+    return "cadangan teks, binding Worker";
   }
   return "otomatis dari API key";
 }
@@ -94,22 +97,30 @@ export default function SettingsModal({
       const textModels = discovered?.textModels ?? [];
       const imageModels = discovered?.imageModels ?? [];
 
-      onUpdateSettings((prev) => ({
-        ...prev,
-        textProfileId: textModels.length > 0 ? target.id : prev.textProfileId,
-        imageProfileId: imageModels.length > 0 ? target.id : prev.imageProfileId,
-        profiles: prev.profiles.map((p) =>
-          p.id === target.id
-            ? {
-                ...p,
-                autoModel: p.autoModel !== false,
-                discoveredTextModels: textModels,
-                discoveredImageModels: imageModels,
-                modelsSyncedAt: discovered?.fetchedAt ?? Date.now(),
-              }
-            : p,
-        ),
-      }));
+      onUpdateSettings((prev) => {
+        const keepFlowImage =
+          prev.imageProfileId === DEFAULT_FLOW_EXTENSION_ID && target.kind !== "FlowWebExtension";
+        return {
+          ...prev,
+          textProfileId: textModels.length > 0 ? target.id : prev.textProfileId,
+          imageProfileId: keepFlowImage
+            ? prev.imageProfileId
+            : imageModels.length > 0
+              ? target.id
+              : prev.imageProfileId,
+          profiles: prev.profiles.map((p) =>
+            p.id === target.id
+              ? {
+                  ...p,
+                  autoModel: p.autoModel !== false,
+                  discoveredTextModels: textModels,
+                  discoveredImageModels: imageModels,
+                  modelsSyncedAt: discovered?.fetchedAt ?? Date.now(),
+                }
+              : p,
+          ),
+        };
+      });
 
       setStatusMsg({
         tone: textModels.length > 0 || imageModels.length > 0 ? "ok" : "warn",
@@ -176,28 +187,31 @@ export default function SettingsModal({
   const isExtensionImg = isBrowserExtensionImageKind(activeProfile.kind);
   const isCloudflare = activeProfile.kind === "CloudflareAI";
   const cfBindingActive = Boolean(runtime?.workersAiBinding);
-  const cfProfile = settings.profiles.find((p) => p.id === DEFAULT_CLOUDFLARE_ID || p.kind === "CloudflareAI");
+  const geminiExtProfile = settings.profiles.find(
+    (p) => p.id === DEFAULT_EXTENSION_IMAGE_ID || p.kind === "GeminiWebExtension",
+  );
   const extImgProfile = settings.profiles.find(
     (p) => p.id === DEFAULT_FLOW_EXTENSION_ID || p.kind === "FlowWebExtension",
   );
   const usingDefaultZeroKey =
-    Boolean(cfProfile) &&
+    Boolean(geminiExtProfile) &&
     Boolean(extImgProfile) &&
-    settings.textProfileId === cfProfile?.id &&
+    settings.textProfileId === geminiExtProfile?.id &&
     settings.imageProfileId === extImgProfile?.id;
 
   const handleActivateDefaultZeroKey = async () => {
-    if (!cfProfile || !extImgProfile) return;
-    setActiveId(extImgProfile.id);
+    if (!geminiExtProfile || !extImgProfile) return;
+    setActiveId(geminiExtProfile.id);
     setKeyDraft("");
     setAutoSwitchedHint("");
     onUpdateSettings((prev) => ({
       ...prev,
-      textProfileId: cfProfile.id,
+      textProfileId: geminiExtProfile.id,
       imageProfileId: extImgProfile.id,
       flowDefaultMigrated: true,
+      geminiTextDefaultMigrated: true,
     }));
-    await runDiscover(extImgProfile);
+    await runDiscover(geminiExtProfile);
   };
 
   return (
@@ -228,14 +242,14 @@ export default function SettingsModal({
 
             <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
               {isFlowExt
-                ? "Gambar aset, storyboard, dan video di Tahap 4 langsung dijalankan lewat ekstensi Chrome menggunakan tab Google Flow (labs.google/fx/tools/flow atau flow.google.com) yang sudah login, tanpa API key Google."
+                ? "Gambar aset, storyboard, dan video di Tahap 4 langsung dijalankan lewat ekstensi nmcGen Bridge v2.8.0 menggunakan tab Google Flow (labs.google/fx/tools/flow atau flow.google.com) tanpa API key."
                 : isExtensionImg
-                  ? "Gambar aset dan storyboard langsung dijalankan lewat ekstensi Chrome Gemini & Flow Bridge menggunakan tab gemini.google.com yang sudah login, tanpa API key Google."
+                  ? "Naskah cerita, ekstrak aset, dan gambar cadangan langsung dijalankan lewat ekstensi nmcGen Bridge v2.8.0 menggunakan tab gemini.google.com/app yang sudah login — 100% model Gemini tanpa API key."
                   : isCloudflare
                     ? cfBindingActive
-                      ? "Cloudflare Workers AI terhubung langsung melalui binding Worker untuk generasi teks (naskah, ekstrak aset, & rencana panel). Generate gambar Cloudflare sudah dinonaktifkan."
-                      : "Cloudflare Workers AI dipakai khusus untuk teks saat berjalan di Cloudflare. Untuk mode lokal Node.js, isi ACCOUNT_ID:API_TOKEN di bawah atau jalankan via npm run dev:vinext."
-                    : "Masukkan API key lalu klik Simpan & Deteksi. Sistem langsung mengenali seluruh model teks dan gambar yang didukung akun Anda, lalu otomatis berpindah ke model lain bila terkena limit."}
+                      ? "Cloudflare Workers AI tersedia sebagai cadangan teks gratis melalui binding Worker jika sedang tidak memakai Gemini."
+                      : "Cloudflare Workers AI dipakai sebagai cadangan teks saat berjalan di Cloudflare."
+                    : "Masukkan API key Gemini (AIza...) lalu klik Simpan & Deteksi agar penulisan cerita berjalan super cepat lewat Gemini API (Gemini 2.5 Pro / Flash) sementara gambar & video tetap di Google Flow."}
             </p>
 
             <div className="fieldRow">
@@ -287,22 +301,29 @@ export default function SettingsModal({
 
             {isFlowExt ? (
               <div className="alertBox" data-tone="ok">
-                Mode utama <strong>Google Flow · Nano Banana</strong> (0 kredit, kuota harian besar) untuk gambar &amp; video. Pastikan ekstensi nmcGen Bridge aktif di Orion/Chrome dan tab <code>https://labs.google/fx/tools/flow</code> terbuka.{" "}
+                Mode utama <strong>Google Flow · Nano Banana</strong> (0 kredit, kuota harian besar) untuk gambar &amp; video. Pastikan ekstensi nmcGen Bridge <strong>v2.8.0</strong> aktif di Orion/Chrome dan tab <code>https://labs.google/fx/tools/flow</code> terbuka.{" "}
                 <a href="/extensions/nmcgen_orion_extension.zip" download style={{ textDecoration: "underline" }}>
-                  Unduh Ekstensi Orion (.zip)
+                  Unduh Ekstensi Orion v2.8.0 (.zip)
                 </a>{" "}
                 ·{" "}
                 <a href="/extensions/nmcgen_browser_extension.zip" download style={{ textDecoration: "underline" }}>
-                  Chrome/Edge (.zip)
+                  Chrome/Edge v2.8.0 (.zip)
                 </a>
               </div>
             ) : isExtensionImg ? (
               <div className="alertBox" data-tone="ok">
-                Mode cadangan Gemini Web Extension. Pastikan ekstensi aktif di Orion/Chrome dan tab <code>https://gemini.google.com/app</code> terbuka. Jika Gemini terkena limit, pindahkan ke <strong>Google Flow Extension (Nano Banana)</strong>.
+                Mode <strong>Gemini Web Extension (Teks &amp; Gambar · Tanpa API Key)</strong>. Pastikan ekstensi nmcGen Bridge <strong>v2.8.0</strong> aktif di Orion/Chrome dan tab <code>https://gemini.google.com/app</code> terbuka.{" "}
+                <a href="/extensions/nmcgen_orion_extension.zip" download style={{ textDecoration: "underline" }}>
+                  Unduh Orion v2.8.0 (.zip)
+                </a>{" "}
+                ·{" "}
+                <a href="/extensions/nmcgen_browser_extension.zip" download style={{ textDecoration: "underline" }}>
+                  Chrome/Edge v2.8.0 (.zip)
+                </a>
               </div>
             ) : isCloudflare && cfBindingActive ? (
               <div className="alertBox" data-tone="ok">
-                Binding Cloudflare Workers AI (khusus teks) aktif di server ini. Tidak perlu API key.
+                Binding Cloudflare Workers AI (cadangan teks) aktif di server ini. Tidak perlu API key.
               </div>
             ) : hasServerImageKeyForKind(activeProfile.kind, runtime?.serverKeys) ? (
               <div className="alertBox" data-tone="ok">
@@ -465,14 +486,14 @@ export default function SettingsModal({
           <div className="sectionBox">
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
               <h3>Provider AI Aktif (Naskah &amp; Gambar)</h3>
-              {cfProfile && extImgProfile && !usingDefaultZeroKey ? (
+              {geminiExtProfile && extImgProfile && !usingDefaultZeroKey ? (
                 <button
                   type="button"
                   className="btn btnPrimary btnSm"
                   disabled={detecting}
                   onClick={handleActivateDefaultZeroKey}
                 >
-                  Pakai Google Flow (Nano Banana) + Cloudflare Teks
+                  Pakai Gemini Web (Teks) + Google Flow (Gambar/Video)
                 </button>
               ) : null}
             </div>
@@ -490,7 +511,7 @@ export default function SettingsModal({
                   }
                 >
                   {settings.profiles
-                    .filter((p) => !isBrowserExtensionImageKind(p.kind))
+                    .filter((p) => p.kind !== "FlowWebExtension")
                     .map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} ({profileModelBadge(p)})

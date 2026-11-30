@@ -428,7 +428,7 @@ const PROP_DESC_EN: Record<CharacterAnchorProp, string> = {
 };
 
 const MODEL_STYLE_DESC_EN: Record<CharacterAnchorModelStyle, string> = {
-  stylized: "stylized smooth 3D animated character",
+  stylized: "",
   lowpoly: "crisp low-poly faceted 3D geometric character with sharp flat-shaded polygons",
   voxel: "blocky cubic 3D voxel character with clean squared geometry",
   toon: "3D anime cel-shaded toon character with bold dark ink outlines",
@@ -452,13 +452,107 @@ const ACCESSORY_DESC_EN: Record<CharacterAnchorAccessory, string> = {
   scarf: "wearing a wrapped neck scarf",
 };
 
+function hashCharacterSeed(input: string): number {
+  let h = 2166136261;
+  const s = input || "character";
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+const DIVERSE_SHIRT_PALETTE = [
+  "#2d4a53",
+  "#6b3238",
+  "#35503d",
+  "#7a532e",
+  "#3d3556",
+  "#8c4a2f",
+  "#3f4c5c",
+  "#545b3a",
+  "#9a6b2f",
+  "#28475e",
+];
+const DIVERSE_PANTS_PALETTE = ["#151922", "#231e19", "#18221e", "#1f1c28", "#2a2520", "#1b2430"];
+const DIVERSE_HAIR_PALETTE = ["#101318", "#1f1612", "#2b1e16", "#16141c", "#3a271b"];
+
+export function createBlankAnchorProfile(seed?: string): CharacterAnchorProfile {
+  const h = hashCharacterSeed(seed || `${Date.now()}_${Math.random()}`);
+  const jackets: CharacterAnchorJacket[] = ["shirt", "hoodie", "denim", "cloak"];
+  const hairs: CharacterAnchorHairStyle[] = ["swept", "short", "long"];
+  const skins: CharacterAnchorSkin[] = ["warm", "tan", "pale"];
+  const builds: CharacterAnchorBodyBuild[] = ["standard", "slim", "athletic"];
+  return {
+    role: "protagonist",
+    gender: h % 2 === 0 ? "male" : "female",
+    ageGroup: h % 3 === 0 ? "young" : "adult",
+    skinTone: skins[h % skins.length],
+    hairStyle: h % 2 === 0 ? hairs[h % 2] : hairs[(h >> 1) % hairs.length],
+    hairColor: DIVERSE_HAIR_PALETTE[h % DIVERSE_HAIR_PALETTE.length],
+    shirtColor: DIVERSE_SHIRT_PALETTE[h % DIVERSE_SHIRT_PALETTE.length],
+    pantsColor: DIVERSE_PANTS_PALETTE[(h >> 2) % DIVERSE_PANTS_PALETTE.length],
+    jacketStyle: jackets[h % 3],
+    scale: Number((0.95 + ((h % 11) * 0.01)).toFixed(2)),
+    modelStyle: "stylized",
+    bodyBuild: builds[(h >> 3) % builds.length],
+    accessory: "none",
+    voiceId: h % 2 === 0 ? "id-ID-ArdiNeural" : "id-ID-GadisNeural",
+    voicePitch: h % 2 === 0 ? "-2Hz" : "+0Hz",
+    voiceRate: "+6%",
+    signatureProp: "none",
+    distinctiveNotes: "",
+  };
+}
+
+export function randomizeAnchorProfile(current?: Partial<CharacterAnchorProfile>): CharacterAnchorProfile {
+  const seed = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const h = hashCharacterSeed(seed);
+  const genders: CharacterAnchorGender[] = ["male", "female"];
+  const ages: CharacterAnchorAge[] = ["young", "adult", "elder"];
+  const skins: CharacterAnchorSkin[] = ["warm", "tan", "pale"];
+  const hairs: CharacterAnchorHairStyle[] = ["swept", "short", "long"];
+  const jackets: CharacterAnchorJacket[] = ["shirt", "hoodie", "denim", "cloak"];
+  const builds: CharacterAnchorBodyBuild[] = ["standard", "slim", "athletic", "chibi"];
+  const accessories: CharacterAnchorAccessory[] = ["none", "glasses", "cap", "beanie", "scarf", "mask"];
+  const props: CharacterAnchorProp[] = ["none", "book", "lantern", "flashlight", "bag", "cup", "phone"];
+
+  const gender = genders[h % genders.length];
+  const ageGroup = ages[(h >> 2) % ages.length];
+  const isElder = ageGroup === "elder";
+  return {
+    role: current?.role && current.role !== "shadow" ? current.role : "protagonist",
+    gender,
+    ageGroup,
+    skinTone: isElder ? "elder" : skins[(h >> 3) % skins.length],
+    hairStyle: isElder ? "elder" : hairs[(h >> 4) % hairs.length],
+    hairColor: isElder ? "#8a9096" : DIVERSE_HAIR_PALETTE[(h >> 5) % DIVERSE_HAIR_PALETTE.length],
+    shirtColor: DIVERSE_SHIRT_PALETTE[(h >> 6) % DIVERSE_SHIRT_PALETTE.length],
+    pantsColor: DIVERSE_PANTS_PALETTE[(h >> 7) % DIVERSE_PANTS_PALETTE.length],
+    jacketStyle: jackets[(h >> 8) % jackets.length],
+    scale: Number((gender === "female" ? 0.93 + ((h % 7) * 0.01) : 0.98 + ((h % 9) * 0.01)).toFixed(2)),
+    modelStyle: current?.modelStyle || "stylized",
+    bodyBuild: builds[(h >> 9) % builds.length],
+    accessory: accessories[(h >> 10) % accessories.length],
+    voiceId: gender === "female" ? "id-ID-GadisNeural" : "id-ID-ArdiNeural",
+    voicePitch: isElder ? "-16Hz" : gender === "female" ? "+0Hz" : "-4Hz",
+    voiceRate: "+6%",
+    signatureProp: props[(h >> 11) % props.length],
+    distinctiveNotes: current?.distinctiveNotes || "",
+    personality: current?.personality || "",
+    speechStyle: current?.speechStyle || "",
+    signatureGestures: current?.signatureGestures || "",
+  };
+}
+
 export function buildAnchorVisualDescription(name: string, profile: CharacterAnchorProfile): string {
   const styleKey = profile.modelStyle ?? "stylized";
   const buildKey = profile.bodyBuild ?? "standard";
   const accKey = profile.accessory ?? "none";
+  const styleDesc = MODEL_STYLE_DESC_EN[styleKey] || "";
   if (profile.role === "shadow" || profile.skinTone === "shadow") {
     return [
-      `${name}: ${MODEL_STYLE_DESC_EN[styleKey]}, tall ominous pitch-black shadowy entity in a draped dark cloak`,
+      `${name}: ${styleDesc ? `${styleDesc}, ` : ""}tall ominous pitch-black shadowy entity in a draped dark cloak`,
       "faint pale-red eyes peering from darkness",
       BODY_BUILD_DESC_EN[buildKey],
       ACCESSORY_DESC_EN[accKey],
@@ -469,17 +563,18 @@ export function buildAnchorVisualDescription(name: string, profile: CharacterAnc
       .join(", ");
   }
   const ageWord = profile.ageGroup === "elder" ? "older elderly" : profile.ageGroup === "young" ? "young adult" : "adult";
-  const genderWord = profile.gender === "female" ? "Indonesian woman" : "Indonesian man";
+  const genderWord = profile.gender === "female" ? "woman" : "man";
+  const notes = (profile.distinctiveNotes || "").trim();
+  const hasLowerGarmentNote = /\b(dress|skirt|rok|gaun|jubah|robe|sarung|kebaya|uniform|seragam|celana|pants|trousers)\b/i.test(notes);
   return [
-    `${name}: ${MODEL_STYLE_DESC_EN[styleKey]}, ${ageWord} ${genderWord}`,
+    `${name}: ${styleDesc ? `${styleDesc}, ` : ""}${ageWord} ${genderWord}`,
     BODY_BUILD_DESC_EN[buildKey],
     SKIN_DESC_EN[profile.skinTone],
     `${HAIR_DESC_EN[profile.hairStyle]} (${profile.hairColor})`,
-    `wearing ${JACKET_DESC_EN[profile.jacketStyle]} (${profile.shirtColor}) and dark trousers (${profile.pantsColor})`,
+    `wearing ${JACKET_DESC_EN[profile.jacketStyle]} (${profile.shirtColor})${hasLowerGarmentNote ? "" : ` and trousers (${profile.pantsColor})`}`,
     ACCESSORY_DESC_EN[accKey],
     profile.signatureProp && profile.signatureProp !== "none" ? PROP_DESC_EN[profile.signatureProp] : "",
-    profile.distinctiveNotes ? profile.distinctiveNotes.trim() : "",
-    "consistent locked anchor character identity across every shot",
+    notes,
   ]
     .filter(Boolean)
     .join(", ");
@@ -487,12 +582,18 @@ export function buildAnchorVisualDescription(name: string, profile: CharacterAnc
 
 /**
  * Deterministic English identity lock injected into storyboard image prompts so the character's
- * face, hairstyle, age, outfit, and accessories NEVER drift across panels.
+ * face, hairstyle, age, outfit, and accessories NEVER drift across panels — while always
+ * honoring the character's unique script visualDesc instead of overwriting it with a hardcoded 3D clone.
  */
 export function buildLockedIdentityDirective(asset: StoryAsset): string {
-  const base = asset.anchorProfile
-    ? buildAnchorVisualDescription(asset.name, asset.anchorProfile)
-    : `${asset.name}: ${asset.visualDesc || asset.name}`;
+  const explicitDesc = (asset.visualDesc || "").trim();
+  const base = explicitDesc
+    ? explicitDesc.toLowerCase().startsWith(asset.name.trim().toLowerCase())
+      ? explicitDesc
+      : `${asset.name}: ${explicitDesc}`
+    : asset.anchorProfile
+      ? buildAnchorVisualDescription(asset.name, asset.anchorProfile)
+      : `${asset.name}: ${asset.name}`;
   const gestures = asset.anchorProfile?.signatureGestures?.trim();
   const personality = asset.anchorProfile?.personality?.trim();
   const actingNote = [personality, gestures].filter(Boolean).join("; ");
@@ -552,21 +653,179 @@ export function savedAnchorToStoryAsset(saved: SavedCharacterAnchor, newId: stri
   };
 }
 
+/**
+ * Dynamically infers a unique 3D anchor profile from the character's actual name, role,
+ * and script visualDesc — NEVER stamping hardcoded clone presets (like Raka denim jacket / Sari maroon hoodie)
+ * onto unrelated story characters.
+ */
 export function inferDefaultAnchorProfile(asset?: Partial<StoryAsset> | null): CharacterAnchorProfile {
   if (asset?.anchorProfile) {
     return { ...asset.anchorProfile };
   }
+  const seedKey = `${asset?.id || ""}:${asset?.name || ""}:${asset?.roleInScript || ""}`.trim();
+  const h = hashCharacterSeed(seedKey || "custom_character");
   const blob = `${asset?.name || ""} ${asset?.roleInScript || ""} ${asset?.visualDesc || ""}`.toLowerCase();
-  if (/(bayangan|sosok|hantu|arwah|siluet|shadow|entity)/.test(blob)) {
-    return { ...CHARACTER_ANCHOR_PRESETS[3].profile };
+
+  const isShadow = /(bayangan|sosok|hantu|arwah|siluet|shadow|entity|iblis|setan)/.test(blob);
+  if (isShadow) {
+    return {
+      role: "shadow",
+      gender: "entity",
+      ageGroup: "adult",
+      skinTone: "shadow",
+      hairStyle: "shadow",
+      hairColor: "#050608",
+      shirtColor: "#050608",
+      pantsColor: "#040507",
+      jacketStyle: "cloak",
+      scale: Number((1.05 + (h % 6) * 0.01).toFixed(2)),
+      modelStyle: "stylized",
+      bodyBuild: h % 2 === 0 ? "slim" : "standard",
+      accessory: "none",
+      voiceId: "id-ID-ArdiNeural",
+      voicePitch: "-22Hz",
+      voiceRate: "+0%",
+      signatureProp: "none",
+      distinctiveNotes: "",
+    };
   }
-  if (/(pak |kakek|tua|uban|tarno|elder|barber|tukang cukur)/.test(blob)) {
-    return { ...CHARACTER_ANCHOR_PRESETS[2].profile };
-  }
-  if (/(wanita|perempuan|gadis|ibu|cewek|mbak|siti|ayu|sari|nadia|putri|female|woman)/.test(blob)) {
-    return { ...CHARACTER_ANCHOR_PRESETS[1].profile };
-  }
-  return { ...CHARACTER_ANCHOR_PRESETS[0].profile };
+
+  const isElder = /(?:\b(?:kakek|nenek|tua|lansia|uban|elder|elderly|barber|tukang cukur|sesepuh|eyang|senior|aged)\b|(?<!year[- ])\bold\b|(?:^|\s)(?:pak|bu)\s)/.test(blob);
+  const isYoung = /(muda|remaja|mahasiswa|pemuda|anak|teen|young|bocah|siswi|siswa|pelajar|pemudi)/.test(blob);
+  const isFemale = /(wanita|perempuan|gadis|ibu|cewek|mbak|nyonya|nona|siti|ayu|sari|nadia|putri|kirana|laras|sekar|wening|runa|mika|female|woman|girl|hijab|gaun|rok)/.test(blob);
+  const isAntagonist = /(antagonis|penjahat|musuh|villain|stalker|pembunuh|seram|teror)/.test(blob);
+
+  const role: CharacterAnchorRole = isAntagonist ? "antagonist" : "protagonist";
+  const gender: CharacterAnchorGender = isFemale ? "female" : "male";
+  const ageGroup: CharacterAnchorAge = isElder ? "elder" : isYoung ? "young" : "adult";
+
+  const skinTone: CharacterAnchorSkin = isElder
+    ? "elder"
+    : /(pucat|pale|putih|fair|terang)/.test(blob)
+      ? "pale"
+      : /(gelap|cokelat|tan|deep brown|eksotis)/.test(blob)
+        ? "tan"
+        : (["warm", "tan", "pale"][h % 3] as CharacterAnchorSkin);
+
+  const hairStyle: CharacterAnchorHairStyle = isElder
+    ? "elder"
+    : /(panjang|terurai|long|ponytail|kuncir|wavy|curly)/.test(blob) || (isFemale && !/(pendek|bob|short|cepak)/.test(blob))
+      ? "long"
+      : /(cepak|pendek|botak|buzz|short|bob)/.test(blob)
+        ? "short"
+        : "swept";
+
+  const hairColor = isElder || /(uban|abu|grey|gray|silver|putih)/.test(blob)
+    ? "#80868a"
+    : /(pirang|blonde|emas|golden)/.test(blob)
+      ? "#b89352"
+      : /(merah|auburn|ginger|red hair)/.test(blob)
+        ? "#6e241b"
+        : /(cokelat|brown|chestnut)/.test(blob)
+          ? "#4a3122"
+          : DIVERSE_HAIR_PALETTE[h % DIVERSE_HAIR_PALETTE.length];
+
+  const jacketStyle: CharacterAnchorJacket = /(jubah|cloak|mantel|cape|robe|trench)/.test(blob)
+    ? "cloak"
+    : /(kemeja|linen|seragam|uniform|shirt|batik|jas|blazer|kancing|barber|tukang cukur|kondektur|sopir)/.test(blob) || isElder
+      ? "shirt"
+      : /(hoodie|sweater|sweatshirt|jaket bertudung|parka)/.test(blob)
+        ? "hoodie"
+        : /(denim|jeans|jaket kulit|leather jacket|jacket|jaket)/.test(blob)
+          ? "denim"
+          : (["shirt", "hoodie", "denim"][(h >> 1) % 3] as CharacterAnchorJacket);
+
+  let shirtColor = DIVERSE_SHIRT_PALETTE[h % DIVERSE_SHIRT_PALETTE.length];
+  if (/(putih|krem|cream|linen|beige|ivory|white)/.test(blob)) shirtColor = "#cbc3b0";
+  else if (/(merah|maroon|crimson|burgundy|scarlet|red)/.test(blob)) shirtColor = "#75262e";
+  else if (/(kuning|mustard|emas|gold|amber|yellow)/.test(blob)) shirtColor = "#c4841d";
+  else if (/(oranye|orange|terakota|rust)/.test(blob)) shirtColor = "#b8552a";
+  else if (/(hijau|olive|emerald|teal|sage|green)/.test(blob)) shirtColor = "#2a4d3e";
+  else if (/(ungu|violet|purple|plum)/.test(blob)) shirtColor = "#4b325c";
+  else if (/(biru|navy|indigo|cobalt|denim|blue)/.test(blob)) shirtColor = "#244366";
+  else if (/(cokelat|khaki|brown|leather|tan)/.test(blob)) shirtColor = "#5e4430";
+  else if (/(abu|grey|gray|slate|silver)/.test(blob)) shirtColor = "#525863";
+  else if (/(hitam|gelap|black|charcoal)/.test(blob)) shirtColor = "#1f232b";
+
+  const pantsColor = /(putih|krem|khaki|beige)/.test(blob)
+    ? "#7c7260"
+    : /(biru|jeans|denim)/.test(blob)
+      ? "#1e2e45"
+      : DIVERSE_PANTS_PALETTE[(h >> 2) % DIVERSE_PANTS_PALETTE.length];
+
+  const modelStyle: CharacterAnchorModelStyle = /(low[- ]?poly|faceted)/.test(blob)
+    ? "lowpoly"
+    : /(voxel|blocky|minecraft)/.test(blob)
+      ? "voxel"
+      : /(toon|cel[- ]?shaded|anime)/.test(blob)
+        ? "toon"
+        : /(clay|stop[- ]?motion)/.test(blob)
+          ? "clay"
+          : /(noir|monochrome)/.test(blob)
+            ? "noir"
+            : "stylized";
+
+  const bodyBuild: CharacterAnchorBodyBuild = /(chibi|mungil|miniature)/.test(blob)
+    ? "chibi"
+    : /(kekar|atletis|tegap|berotot|broad|muscular|athletic)/.test(blob)
+      ? "athletic"
+      : /(kurus|ramping|langsing|slim|slender|gaunt)/.test(blob)
+        ? "slim"
+        : (["standard", "slim", "athletic"][(h >> 3) % 3] as CharacterAnchorBodyBuild);
+
+  const accessory: CharacterAnchorAccessory = /(kacamata|glasses|spectacles)/.test(blob)
+    ? "glasses"
+    : /(kupluk|beanie)/.test(blob)
+      ? "beanie"
+      : /(topi|cap|hat)/.test(blob)
+        ? "cap"
+        : /(masker|mask)/.test(blob)
+          ? "mask"
+          : /(syal|scarf)/.test(blob)
+            ? "scarf"
+            : "none";
+
+  const signatureProp: CharacterAnchorProp = /(gunting|scissors)/.test(blob)
+    ? "scissors"
+    : /(lentera|lantern)/.test(blob)
+      ? "lantern"
+      : /(senter|flashlight)/.test(blob)
+        ? "flashlight"
+        : /(pisau|belati|knife|blade)/.test(blob)
+          ? "knife"
+          : /(buku|catatan|notebook|book)/.test(blob)
+            ? "book"
+            : /(kopi|gelas|cangkir|cup|mug)/.test(blob)
+              ? "cup"
+              : /(tas|ransel|bag|satchel)/.test(blob)
+                ? "bag"
+                : /(ponsel|smartphone|phone|hp\b)/.test(blob)
+                  ? "phone"
+                  : "none";
+
+  const baseScale = gender === "female" ? 0.94 : isElder ? 1.01 : 0.99;
+  const scale = Number((baseScale + ((h % 7) * 0.01)).toFixed(2));
+
+  return {
+    role,
+    gender,
+    ageGroup,
+    skinTone,
+    hairStyle,
+    hairColor,
+    shirtColor,
+    pantsColor,
+    jacketStyle,
+    scale,
+    modelStyle,
+    bodyBuild,
+    accessory,
+    voiceId: gender === "female" ? "id-ID-GadisNeural" : "id-ID-ArdiNeural",
+    voicePitch: isElder ? "-16Hz" : gender === "female" ? "+0Hz" : "-2Hz",
+    voiceRate: isElder ? "+2%" : "+6%",
+    signatureProp,
+    distinctiveNotes: "",
+  };
 }
 
 export function applyAnchorAssetToList(

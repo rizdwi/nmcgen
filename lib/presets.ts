@@ -45,6 +45,50 @@ export function hasServerImageKeyForKind(
   return false;
 }
 
+export function hasServerTextKeyForKind(
+  kind: ProviderProfile["kind"] | undefined,
+  serverKeys?: RuntimeStatus["serverKeys"] | null,
+): boolean {
+  if (!serverKeys) return false;
+  if (kind === "Gemini") return Boolean(serverKeys.gemini);
+  if (kind === "CloudflareAI") return Boolean(serverKeys.cloudflareAi);
+  if (kind === "OpenAI") return Boolean(serverKeys.openai);
+  return false;
+}
+
+export function resolveActiveTextProfileId(params: {
+  profiles: ProviderProfile[];
+  textProfileId: string;
+  hasBrowserKey: (profileId: string) => boolean;
+  serverKeys?: RuntimeStatus["serverKeys"] | null;
+}): string {
+  const hasGeminiKey =
+    params.hasBrowserKey(DEFAULT_GEMINI_ID) || Boolean(params.serverKeys?.gemini);
+  const preferredGeminiDefault = hasGeminiKey ? DEFAULT_GEMINI_ID : DEFAULT_EXTENSION_IMAGE_ID;
+
+  const activeTextProf = params.profiles.find((p) => p.id === params.textProfileId);
+  if (!activeTextProf || activeTextProf.kind === "FlowWebExtension") {
+    return preferredGeminiDefault;
+  }
+  if (activeTextProf.kind === "GeminiWebExtension") {
+    // If the user hasn't explicitly switched away and a Gemini API key is configured, prefer faster Gemini API.
+    return activeTextProf.id;
+  }
+  if (activeTextProf.kind === "CloudflareAI" || activeTextProf.kind === "OpenAICompatible") {
+    return activeTextProf.id;
+  }
+  if (params.hasBrowserKey(activeTextProf.id)) {
+    return activeTextProf.id;
+  }
+  // Preserve server-key candidates until runtime status confirms whether server env keys exist.
+  if (!params.serverKeys) {
+    return activeTextProf.id;
+  }
+  return hasServerTextKeyForKind(activeTextProf.kind, params.serverKeys)
+    ? activeTextProf.id
+    : DEFAULT_EXTENSION_IMAGE_ID;
+}
+
 export function resolveActiveImageProfileId(params: {
   profiles: ProviderProfile[];
   imageProfileId: string;
@@ -169,29 +213,29 @@ export const defaultProfiles = (): ProviderProfile[] => [
   },
   {
     id: DEFAULT_EXTENSION_IMAGE_ID,
-    name: "Gemini Web Extension (Cadangan)",
+    name: "Gemini Web Extension (Teks & Gambar · Tanpa API Key)",
     kind: "GeminiWebExtension",
     baseUrl: "chrome-extension://gemini-image-bridge",
-    textModel: "",
+    textModel: "gemini-web",
     imageModel: "gemini-web",
     timeoutSecs: 180,
     autoModel: false,
-  },
-  {
-    id: DEFAULT_CLOUDFLARE_ID,
-    name: "Cloudflare Workers AI (Teks)",
-    kind: "CloudflareAI",
-    baseUrl: "https://api.cloudflare.com/client/v4",
-    textModel: "",
-    imageModel: "",
-    timeoutSecs: 180,
-    autoModel: true,
   },
   {
     id: DEFAULT_GEMINI_ID,
     name: "Gemini API",
     kind: "Gemini",
     baseUrl: "https://generativelanguage.googleapis.com",
+    textModel: "",
+    imageModel: "",
+    timeoutSecs: 180,
+    autoModel: true,
+  },
+  {
+    id: DEFAULT_CLOUDFLARE_ID,
+    name: "Cloudflare Workers AI (Cadangan Teks)",
+    kind: "CloudflareAI",
+    baseUrl: "https://api.cloudflare.com/client/v4",
     textModel: "",
     imageModel: "",
     timeoutSecs: 180,

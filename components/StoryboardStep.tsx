@@ -74,7 +74,7 @@ interface StoryboardStepProps {
   onOpenSettings: () => void;
 }
 
-const PANEL_COUNT_OPTIONS = [4, 5, 6, 7] as const;
+const PANEL_COUNT_OPTIONS = [1, 2, 3, 4, 5] as const;
 
 const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -245,6 +245,19 @@ export default function StoryboardStep({
     );
     latestSbRef.current = { ...latestSbRef.current, segments: segs };
     onPatchSb({ segments: segs });
+  };
+
+  const handleChangeAllSegmentsTargetPanels = (targetPanels: number) => {
+    const safe = clampTargetPanels(targetPanels);
+    const segs = getStoryboardSegments(latestSbRef.current).map((s) => ({
+      ...s,
+      targetPanels: safe,
+    }));
+    latestSbRef.current = { ...latestSbRef.current, segments: segs };
+    onPatchSb({ segments: segs });
+    setNotice(
+      `Target semua ${segs.length} segmen diubah menjadi ${safe} panel/segmen (total ${segs.length * safe} panel).`,
+    );
   };
 
   const toggleFrameAsset = (frame: StoryFrame, assetId: string) => {
@@ -1096,7 +1109,7 @@ export default function StoryboardStep({
   );
   const approvedFrameCount = orderedFrames.filter((f) => f.approved).length;
   const totalTargetPanels = segments.reduce((sum, s) => sum + clampTargetPanels(s.targetPanels), 0);
-  const activeSegTarget = activeSegment ? clampTargetPanels(activeSegment.targetPanels) : 5;
+  const activeSegTarget = activeSegment ? clampTargetPanels(activeSegment.targetPanels) : 2;
   const activeSegUndrawn = activeSegmentFrames.filter((f) => !getSelectedFrameImage(f)).length;
   const activeSegNeed = Math.max(0, activeSegTarget - activeSegmentFrames.length) + activeSegUndrawn;
   const activeSegCompleted = activeSegmentFrames.length >= activeSegTarget && activeSegUndrawn === 0;
@@ -1191,6 +1204,19 @@ export default function StoryboardStep({
             </button>
           </div>
 
+          {approvedAssets.length > 0 && onGoToAnimateIngredients && remainingStats.drawnPanels === 0 ? (
+            <button
+              type="button"
+              className="btn btnOk btnSm"
+              onClick={onGoToAnimateIngredients}
+              title="Lanjut langsung ke Tahap 4 Mode Flow Ingredients memakai 1–3 gambar aset ACC (0 gambar panel dibutuhkan)"
+            >
+              <SparklesIcon size={13} />
+              <span>Video Ingredients (0 Gambar)</span>
+              <ArrowRightIcon size={13} />
+            </button>
+          ) : null}
+
           {autoRunning ? (
             <button type="button" className="btn btnDanger btnSm" onClick={handleStopAutoSegment}>
               Hentikan Auto
@@ -1211,7 +1237,11 @@ export default function StoryboardStep({
               ) : null}
               <button
                 type="button"
-                className="btn btnPrimary btnSm"
+                className={
+                  remainingStats.drawnPanels === 0 && approvedAssets.length > 0 && onGoToAnimateIngredients
+                    ? "btn btnSm"
+                    : "btn btnPrimary btnSm"
+                }
                 disabled={Boolean(busy)}
                 onClick={() => void handleAutoGenerateAllSegments({ onlySingleSegment: false })}
                 title="Susun & gambar otomatis seluruh sisa panel di semua segmen"
@@ -1281,18 +1311,7 @@ export default function StoryboardStep({
             </button>
           ) : null}
 
-          {approvedAssets.length > 0 && onGoToAnimateIngredients && remainingStats.drawnPanels === 0 ? (
-            <button
-              type="button"
-              className="btn btnOk btnSm"
-              onClick={onGoToAnimateIngredients}
-              title="Lanjut langsung ke Tahap 4 Mode Flow Ingredients memakai 1–3 gambar aset ACC (0 gambar panel dibutuhkan)"
-            >
-              <SparklesIcon size={13} />
-              <span>Video Ingredients (0 Gambar)</span>
-              <ArrowRightIcon size={13} />
-            </button>
-          ) : orderedFrames.length > 0 && onGoToAnimate ? (
+          {orderedFrames.length > 0 && onGoToAnimate && !(approvedAssets.length > 0 && onGoToAnimateIngredients && remainingStats.drawnPanels === 0) ? (
             <button
               type="button"
               className="btn btnOk btnSm"
@@ -1306,6 +1325,50 @@ export default function StoryboardStep({
           ) : null}
         </div>
       </div>
+
+      {/* Mode Hemat Callout: skip panel drawing for Mode Ingredients, or drop existing 5-panel projects to 2 panels in 1 tap */}
+      {remainingStats.drawnPanels === 0 && approvedAssets.length > 0 ? (
+        <section className="anchorSummaryBar" role="region" aria-label="Mode Hemat Gambar Flow Ingredients">
+          <div style={{ minWidth: 220, flex: "1 1 280px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span className="statusBadge mono" data-tone="ok">
+                MODE HEMAT · FLOW INGREDIENTS
+              </span>
+              <strong>Tahap Storyboard ini opsional (0 gambar panel dibutuhkan)</strong>
+            </div>
+            <p className="fieldHint" style={{ margin: "4px 0 0" }}>
+              Langsung ubah <strong>{segments.length} segmen</strong> menjadi video memakai{" "}
+              <strong>{approvedAssets.length} aset ACC</strong> tanpa buang kuota gambar panel. Atau jika ingin tetap
+              membuat gambar panel (Frames to Video), set semua segmen ke <strong>2 panel (Awal → Akhir)</strong>.
+            </p>
+          </div>
+          <div className="actionGroup">
+            {onGoToAnimateIngredients ? (
+              <button
+                type="button"
+                className="btn btnOk btnSm"
+                disabled={Boolean(busy)}
+                onClick={onGoToAnimateIngredients}
+              >
+                <SparklesIcon size={13} />
+                <span>Langsung Video Ingredients (0 Panel)</span>
+                <ArrowRightIcon size={13} />
+              </button>
+            ) : null}
+            {segments.some((s) => clampTargetPanels(s.targetPanels) > 2) ? (
+              <button
+                type="button"
+                className="btn btnSm"
+                disabled={Boolean(busy)}
+                onClick={() => handleChangeAllSegmentsTargetPanels(2)}
+                title="Ubah target semua segmen menjadi 2 panel saja (Frame Awal & Akhir) agar tidak ada gambar panel yang terbuang"
+              >
+                <span>Set Semua ke 2 Panel ({segments.length * 2} Panel)</span>
+              </button>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
 
       {autoRunning && autoProgress ? (
         <div className="autoProgressCard" role="status" aria-live="polite">
@@ -1859,6 +1922,17 @@ export default function StoryboardStep({
                       {cnt}
                     </button>
                   ))}
+                  {segments.length > 1 && segments.some((s) => clampTargetPanels(s.targetPanels) !== activeSegTarget) ? (
+                    <button
+                      type="button"
+                      className="btn btnGhost btnSm"
+                      disabled={Boolean(busy)}
+                      onClick={() => handleChangeAllSegmentsTargetPanels(activeSegTarget)}
+                      title={`Terapkan ${activeSegTarget} panel ke semua ${segments.length} segmen`}
+                    >
+                      Semua {activeSegTarget}
+                    </button>
+                  ) : null}
                 </div>
 
                 {autoRunning ? (
@@ -1904,7 +1978,11 @@ export default function StoryboardStep({
                       <>
                         <button
                           type="button"
-                          className="btn btnPrimary btnSm"
+                          className={
+                            remainingStats.drawnPanels === 0 && approvedAssets.length > 0 && onGoToAnimateIngredients
+                              ? "btn btnSm"
+                              : "btn btnPrimary btnSm"
+                          }
                           disabled={Boolean(busy)}
                           onClick={() => void handleAutoGenerateAllSegments({ onlySingleSegment: false })}
                           title="Susun & gambar otomatis seluruh panel di semua segmen sekaligus tanpa perlu klik ulang"

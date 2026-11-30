@@ -8,7 +8,7 @@ import type {
   StoryboardData,
   StoryboardStep as StepKey,
 } from "@/lib/types";
-import { resolveActiveImageProfileId, uid } from "@/lib/presets";
+import { resolveActiveImageProfileId, resolveActiveTextProfileId, uid } from "@/lib/presets";
 import { callAi, clipVideoDb, downloadBlob, getApiKey, loadSettings, projectDb, saveSettings } from "@/lib/storage";
 import { cloudDb, mergeProjects } from "@/lib/supabaseSync";
 import { updateProjectMeta } from "@/lib/validator";
@@ -74,8 +74,14 @@ export default function NmcStudio() {
               hasBrowserKey: (id) => Boolean(getApiKey(id)),
               serverKeys: nextRuntime.serverKeys,
             });
-            if (resolvedId === prev.imageProfileId) return prev;
-            const next = { ...prev, imageProfileId: resolvedId };
+            const resolvedTextId = resolveActiveTextProfileId({
+              profiles: prev.profiles,
+              textProfileId: prev.textProfileId,
+              hasBrowserKey: (id) => Boolean(getApiKey(id)),
+              serverKeys: nextRuntime.serverKeys,
+            });
+            if (resolvedId === prev.imageProfileId && resolvedTextId === prev.textProfileId) return prev;
+            const next = { ...prev, imageProfileId: resolvedId, textProfileId: resolvedTextId };
             saveSettings(next);
             return next;
           });
@@ -413,7 +419,7 @@ export default function NmcStudio() {
     const syncedSegments =
       curSb.segments && curSb.segments.length > 0
         ? curSb.segments
-        : parseScriptIntoSegments(curSb.scriptText, [], 5);
+        : parseScriptIntoSegments(curSb.scriptText, [], 2);
     const fullScript = curSb.scriptText.trim() || formatSegmentsToScript(syncedSegments);
     if (!fullScript) {
       setStepNotice("Tulis atau generate naskah terlebih dahulu di Tahap 1.");
@@ -494,7 +500,7 @@ export default function NmcStudio() {
     const syncedSegments =
       curSb.segments && curSb.segments.length > 0
         ? curSb.segments
-        : parseScriptIntoSegments(curSb.scriptText || curSb.idea, [], 5);
+        : parseScriptIntoSegments(curSb.scriptText || curSb.idea, [], 2);
     setStepNotice("");
     setAutoAnimateSegmentId(null);
     setAutoStartFlowVideo(false);

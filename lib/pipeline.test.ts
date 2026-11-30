@@ -16,7 +16,9 @@ import {
   buildLockedIdentityDirective,
   buildScriptCharacterGuide,
   CHARACTER_ANCHOR_PRESETS,
+  createBlankAnchorProfile,
   inferDefaultAnchorProfile,
+  randomizeAnchorProfile,
   savedAnchorToStoryAsset,
   togglePrimaryAnchor,
 } from "./characterAnchor.ts";
@@ -52,10 +54,12 @@ import { buildZip } from "./zip.ts";
 import {
   buildCandidateChain,
   classifyAndRankModels,
+  CLOUDFLARE_CREATIVE_TEXT_MODELS,
   CLOUDFLARE_FREE_TEXT_MODELS,
   detectBase64ImageMime,
   detectProviderKindFromKey,
   extractWorkersAiText,
+  GEMINI_CREATIVE_TEXT_MODELS,
   isImagenModel,
   openAiImageSizeForModel,
   parseCloudflareRestCredentials,
@@ -75,17 +79,21 @@ import {
   isBrowserExtensionImageKind,
   isTrustedExtensionBridgeEvent,
   resolveActiveImageProfileId,
+  resolveActiveTextProfileId,
 } from "./presets.ts";
 import { mergeProjects, projectToSupabaseRow, packProjectForCloud, unpackProjectFromCloud } from "./supabaseSync.ts";
 import {
   assetAspectFor,
   auditStoryCoherence,
   buildAssetImagePrompt,
+  buildCompleteScriptEndingPrompt,
   buildExtractAssetsFromScriptPrompt,
+  buildFreshIdeaSparkPrompt,
   buildGenerateScriptPrompt,
   buildNextFramePrompt,
   buildQuickEditPrompt,
   buildReviseScriptPrompt,
+  buildStoryBlueprintPrompt,
   buildStoryboardMarkdown,
   buildStoryboardZip,
   clampTargetPanels,
@@ -96,8 +104,10 @@ import {
   formatSegmentsToScript,
   getSegmentFrames,
   getStoryboardSegments,
+  isScriptIncompleteOrTruncated,
   mergeExtractedWithAnchoredAssets,
   parseExtractedStoryAssets,
+  parseFreshIdeaSparkResponse,
   parseNextFrameResponse,
   parseQuickEditResponse,
   parseScriptIntoSegments,
@@ -627,11 +637,13 @@ const sbZip = buildStoryboardZip(populatedV2);
 assert.equal(sbZip[0], 0x50);
 assert.equal(sbZip[1], 0x4b);
 
-// 14. Per-Segment Script & 4-7 Panel Smooth Anti-Jump Storyboard Engine
-assert.equal(clampTargetPanels(2), 4);
+// 14. Per-Segment Script & 1-7 Panel Flexible Storyboard Engine (default 2: Awal -> Akhir)
+assert.equal(clampTargetPanels(0), 2);
+assert.equal(clampTargetPanels(1), 1);
+assert.equal(clampTargetPanels(2), 2);
 assert.equal(clampTargetPanels(5), 5);
 assert.equal(clampTargetPanels(9), 7);
-assert.equal(clampTargetPanels(undefined), 5);
+assert.equal(clampTargetPanels(undefined), 2);
 
 const multiSegScript = [
   "SEGMEN 1 — Tiba di Pelabuhan | EXT. DERMAGA KOTA - SUBUH",
@@ -652,9 +664,24 @@ const formattedBack = formatSegmentsToScript(parsedSegs);
 assert.ok(formattedBack.includes("SEGMEN 1 — Tiba di Pelabuhan | EXT. DERMAGA KOTA - SUBUH"));
 assert.ok(formattedBack.includes("SEGMEN 2 — Menuju Fajar | EXT. JALAN KAMPUNG - PAGI"));
 
-// Paragraph fallback when user pastes plain prose without SEGMEN headers
+// Paragraph fallback when user pastes plain prose without SEGMEN headers (defaults to 2 panels: Awal -> Akhir)
 const plainParsed = parseScriptIntoSegments("Paragraf satu tentang kedatangan.\n\nParagraf dua tentang perjalanan pulang.");
 assert.equal(plainParsed.length, 2);
+assert.equal(plainParsed[0].targetPanels, 2);
+
+const twoPanelPrompt = buildNextFramePrompt({
+  projectName: "Pelabuhan Subuh",
+  scriptText: formattedBack,
+  visualStyle: VISUAL_STYLE_PRESETS[1].prompt,
+  aspectRatio: "9:16",
+  approvedAssets: accAssets,
+  previousFrames: [],
+  activeSegment: { ...parsedSegs[0], targetPanels: 2 },
+  segmentFrames: [],
+  totalSegments: 2,
+});
+assert.ok(twoPanelPrompt.prompt.includes("PANEL 1 dari 2"));
+assert.ok(twoPanelPrompt.prompt.includes("FRAME AWAL"));
 
 const seg1Target = { ...parsedSegs[0], targetPanels: 5 };
 const seg2Target = { ...parsedSegs[1], targetPanels: 4 };
@@ -2339,5 +2366,287 @@ assert.equal(ingZipBytes[1], 0x4b);
 const ingZipText = new TextDecoder("latin1").decode(ingZipBytes);
 assert.ok(ingZipText.includes("assets/04_raka.jpg"), "Ingredients ZIP must include anchored character asset file");
 assert.ok(ingZipText.includes("flow-ingredients-to-video"), "Ingredients runner script in ZIP must reference flow-ingredients-to-video");
+
+// 30. Short-Film 5-Act Arc, Climax & Complete Ending Guards + Flow Ingredients Arc Cues
+for (const g of STORY_GENRE_LIST) {
+  assert.equal(g.actTitles.length, 5, `Genre ${g.id} must define a full 5-act short-film structure`);
+  assert.ok(/klimaks/i.test(g.actTitles[3]), `Genre ${g.id} Act 4 must explicitly designate the Climax`);
+  assert.ok(
+    /(resolusi|penutup|kesimpulan|takeaway|warisan|twist)/i.test(g.actTitles[4]),
+    `Genre ${g.id} Act 5 must explicitly designate a complete resolution/ending`,
+  );
+}
+
+const horrorShortPrompt = buildGenerateScriptPrompt({
+  projectName: "Bus Malam",
+  idea: "Aris naik bus malam terakhir pulang ke desa, ternyata semua penumpang lain adalah korban kecelakaan 10 tahun lalu.",
+  genre: "horror",
+  visualStyle: VISUAL_STYLE_PRESETS[3].prompt,
+  aspectRatio: "9:16",
+});
+assert.ok(horrorShortPrompt.prompt.includes("TEPAT 5 SEGMEN"), "Short-film generator must request 5 segments");
+assert.ok(horrorShortPrompt.prompt.includes("Klimaks Puncak"), "Generator must lock Climax inside BENANG MERAH");
+assert.ok(horrorShortPrompt.prompt.includes("SEGMEN 5"), "Generator must instruct writing through SEGMEN 5");
+assert.ok(
+  /DILARANG mengakhiri cerita menggantung/i.test(horrorShortPrompt.prompt),
+  "Horror rules must forbid hollow/hanging endings",
+);
+
+const completePrompt = buildCompleteScriptEndingPrompt({
+  projectName: "Bus Malam",
+  idea: "Aris naik bus malam terakhir",
+  genre: "horror",
+  incompleteScript: "SEGMEN 1 — Bus Terakhir\nAris duduk di kursi belakang.",
+});
+assert.ok(completePrompt.prompt.includes("SEGMEN 1") && completePrompt.prompt.includes("SEGMEN 5"));
+assert.ok(completePrompt.prompt.includes("Aris duduk di kursi belakang."));
+
+// Truncation & hollow cliffhanger detection
+const shortSegs = parseScriptIntoSegments(
+  "SEGMEN 1 — Naik Bus\nAris naik bus malam.\n\nSEGMEN 2 — Lampu Redup\nSupir tidak menjawab.",
+  [],
+  2,
+);
+assert.equal(isScriptIncompleteOrTruncated(shortSegs).incomplete, true, "2-segment script must be flagged incomplete");
+
+const cutMidSentenceSegs = parseScriptIntoSegments(
+  [
+    "SEGMEN 1 — Tiket Tua | INT. BUS - MALAM",
+    'Aris menemukan karcis tahun 2016 di kursinya. Aris: "Lho, ini punya siapa?"',
+    "SEGMEN 2 — Penumpang Bisu | INT. BUS - MALAM",
+    'Aris menepuk bahu penumpang di depannya namun kulitnya sedingin es. Aris: "Pak, bangun!"',
+    "SEGMEN 3 — Pintu Terkunci | INT. BUS - MALAM",
+    'Aris menarik tuas pintu darurat sambil berteriak pada sopir, tetapi pintu tak bergeming.',
+    "SEGMEN 4 — Wajah Sopir | INT. BUS - MALAM",
+    "Aris menyenter wajah sopir yang ternyata sobek berdarah lalu ia berlari ke jendela belakang dan",
+  ].join("\n"),
+  [],
+  2,
+);
+assert.equal(isScriptIncompleteOrTruncated(cutMidSentenceSegs).incomplete, true, "Mid-sentence cut-off must be flagged incomplete");
+
+const hollowEndingSegs = parseScriptIntoSegments(
+  [
+    "SEGMEN 1 — Tiket Tua | INT. BUS - MALAM",
+    'Aris menemukan karcis tahun 2016 di kursinya. Aris: "Lho, ini punya siapa?"',
+    "SEGMEN 2 — Penumpang Bisu | INT. BUS - MALAM",
+    'Aris menepuk bahu penumpang di depannya namun kulitnya dingin. Aris: "Pak?"',
+    "SEGMEN 3 — Pintu Terkunci | INT. BUS - MALAM",
+    'Aris menarik tuas pintu darurat tetapi terkunci rapat dari luar.',
+    "SEGMEN 4 — Jeritan Rem | INT. BUS - MALAM",
+    'Sopir memutar spion dan tersenyum pucat ke arah Aris di kursi belakang.',
+    "SEGMEN 5 — Kegelapan | INT. BUS - MALAM",
+    'Lampu padam lalu semuanya menjadi gelap dan bus terus melaju menembus kabut malam.',
+  ].join("\n"),
+  [],
+  2,
+);
+assert.equal(isScriptIncompleteOrTruncated(hollowEndingSegs).incomplete, true, "Hollow cliché ending must be flagged incomplete");
+const hollowAudit = auditStoryCoherence({
+  scriptText: formatSegmentsToScript(hollowEndingSegs),
+  segments: hollowEndingSegs,
+  storySpine: "Aris terjebak di bus hantu malam hari.",
+  frames: [],
+  genre: "horror",
+});
+assert.equal(hollowAudit.ok, false, "auditStoryCoherence must warn on hollow/hanging endings");
+
+const finishedFiveActSegs = parseScriptIntoSegments(
+  [
+    "SEGMEN 1 — Karcis 2016 | INT. BUS MALAM - HUJAN MALAM",
+    'Aris (25, hoodie abu) langsung curiga saat karcis di tangannya bertanggal sepuluh tahun lalu. Aris: "Pak, ini salah cetak?"',
+    "SEGMEN 2 — Pantulan Kosong | INT. BUS MALAM - HUJAN MALAM",
+    'Aris menoleh ke kaca jendela dan menyadari semua penumpang lain tidak punya bayangan. Aris beranjak maju sambil menggenggam senter ponsel.',
+    "SEGMEN 3 — Rem Blong | INT. BUS MALAM - HUJAN MALAM",
+    'Sopir mengunci pintu otomatis sambil tancap gas menuju jurang berkabut. Aris: "Berhenti! Turunkan aku sekarang!"',
+    "SEGMEN 4 — Pecah Kaca | INT. BUS MALAM - HUJAN MALAM",
+    'Aris menghantam kaca darurat dengan palu merah saat bayangan sopir menerjangnya, lalu melompat keluar ke semak basah tepat sebelum bus jatuh ke jurang.',
+    "SEGMEN 5 — Nama di Nisan | EXT. TEPI JALAN - SUBUH",
+    'Aris terengah selamat di aspal, namun matanya membeku melihat koran tua di pos jaga bertuliskan kecelakaan bus 2016 dengan daftar korban: Aris Pratama. Aris: "Berarti aku..." lalu senyumnya memudar saat fajar menyinari nisan dirinya sendiri.',
+  ].join("\n"),
+  [],
+  2,
+);
+assert.equal(isScriptIncompleteOrTruncated(finishedFiveActSegs).incomplete, false, "Complete 5-act story with climax & twist must pass completeness check");
+const finishedAudit = auditStoryCoherence({
+  scriptText: formatSegmentsToScript(finishedFiveActSegs),
+  segments: finishedFiveActSegs,
+  storySpine: "Aris curiga pada bus malam -> terjebak menuju jurang -> memecahkan kaca darurat di klimaks -> twist koran tua membuktikan ia sebenarnya korban 2016.",
+  frames: [],
+  genre: "horror",
+});
+assert.equal(finishedAudit.ok, true, "Complete 5-act horror story must pass auditStoryCoherence");
+
+// Flow Ingredients 5-segment arc cues inject Climax on Seg 4 and Resolution on Seg 5
+const fiveActIngProj: NmcProject = {
+  ...ingProj,
+  storyboard: {
+    ...ingProj.storyboard!,
+    segments: finishedFiveActSegs,
+    scriptText: formatSegmentsToScript(finishedFiveActSegs),
+  },
+};
+const fiveActPlans = buildOmniClipPlans(fiveActIngProj, { mode: "ingredients", durationSec: 8, resolution: "720p" });
+assert.equal(fiveActPlans.length, 5);
+assert.ok(fiveActPlans[0].prompt.includes("Opening Hook"), "Seg 1 Ingredients prompt must include Opening Hook cue");
+assert.ok(fiveActPlans[2].prompt.includes("Breathless Crisis & Visual Spectacle"), "Seg 3 Ingredients prompt must include Crisis spectacle cue");
+assert.ok(fiveActPlans[3].prompt.includes("Peak Dramatic Climax"), "Seg 4 Ingredients prompt must include Peak Dramatic Climax cue");
+assert.ok(fiveActPlans[4].prompt.includes("Final Resolution") && fiveActPlans[4].prompt.includes("Absolute Plot Twist"), "Seg 5 Ingredients prompt must include Final Resolution & Absolute Plot Twist cue");
+
+// Unclosed <think> stripping in extractWorkersAiText
+assert.equal(
+  extractWorkersAiText({ response: "SEGMEN 1 — Aksi\nAris berlari.<think>internal draft leak" }),
+  "SEGMEN 1 — Aksi\nAris berlari.",
+);
+assert.equal(
+  extractWorkersAiText({ response: "<think>cut off while thinking without closing tag" }),
+  "",
+);
+
+// 31. Writers' Room 2-Stage Engine, Fresh Idea+Twist Spark & Flagship Creative Model Routing
+assert.equal(
+  CLOUDFLARE_CREATIVE_TEXT_MODELS[0],
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  "Creative storytelling must prioritize flagship 70B FP8-fast ahead of tiny 12B",
+);
+assert.ok(
+  CLOUDFLARE_CREATIVE_TEXT_MODELS.includes("@cf/aisingapore/gemma-sea-lion-v4-27b-it"),
+  "Creative chain must include Indonesian-fluent SEA-LION 27B",
+);
+assert.equal(GEMINI_CREATIVE_TEXT_MODELS[0], "gemini-2.5-pro");
+
+const bpPrompt = buildStoryBlueprintPrompt({
+  projectName: "Bus Malam",
+  idea: "Penumpang bus malam menemukan nomor kursinya tercetak terbalik.",
+  genre: "horror",
+  existingScript: "SEGMEN 1 — Duduk\nIa hanya duduk menatap jendela gelap.",
+});
+assert.ok(bpPrompt.prompt.includes("KLISE YANG DIBUANG"), "Blueprint architect must explicitly reject predictable clichés");
+assert.ok(bpPrompt.prompt.includes("BENIH PETUNJUK"), "Blueprint architect must plant Chekhov's Guns");
+assert.ok(bpPrompt.prompt.includes("ABSOLUT PLOT TWIST"), "Blueprint architect must engineer an Absolute Plot Twist");
+assert.ok(bpPrompt.prompt.includes("duduk menatap jendela gelap"), "Blueprint architect must receive existing weak draft when doctoring");
+
+const scriptedWithBp = buildGenerateScriptPrompt({
+  projectName: "Bus Malam",
+  idea: "Penumpang bus malam menemukan nomor kursinya tercetak terbalik.",
+  genre: "horror",
+  visualStyle: VISUAL_STYLE_PRESETS[3].prompt,
+  aspectRatio: "9:16",
+  storyBlueprint: "ABSOLUT PLOT TWIST (SEGMEN 5): Bus ini adalah brankas waktu milik sang penumpang sendiri.",
+});
+assert.ok(scriptedWithBp.prompt.includes("CETAK BIRU SPEKTAKEL & ABSOLUT PLOT TWIST"));
+assert.ok(scriptedWithBp.prompt.includes("brankas waktu"));
+
+const sparkPrompt = buildFreshIdeaSparkPrompt({ genre: "umum", seedTopic: "jam tangan tua" });
+assert.ok(sparkPrompt.prompt.includes("jam tangan tua"));
+assert.ok(sparkPrompt.prompt.includes("JUDUL:") && sparkPrompt.prompt.includes("IDE:"));
+const parsedSpark = parseFreshIdeaSparkResponse(
+  '**JUDUL:** "Detik yang Dicuri"\n**IDE:** Damar mencuri jam saku dari lelang gelap demi menyelamatkan adiknya, lalu menyadari setiap detik yang diputar mundur justru menghapus ingatannya sendiri—dan pembeli misterius di lelang itu adalah dirinya dari masa depan.',
+);
+assert.equal(parsedSpark.title, "Detik yang Dicuri");
+assert.ok(parsedSpark.idea.includes("Damar mencuri jam saku"));
+
+// 32. Dual Gemini Text Routing (Gemini Web Extension zero-key + Gemini API with key) & 3D Anchor Anti-Hardcoded Clone Audit
+const gemWebDisc = classifyAndRankModels("GeminiWebExtension", []);
+assert.deepEqual(gemWebDisc.textModels, ["gemini-web"], "GeminiWebExtension must advertise gemini-web text capability");
+assert.deepEqual(gemWebDisc.imageModels, ["gemini-web"]);
+
+const allProfs = defaultProfiles();
+assert.equal(
+  resolveActiveTextProfileId({
+    profiles: allProfs,
+    textProfileId: DEFAULT_GEMINI_ID,
+    hasBrowserKey: () => false,
+    serverKeys: { cloudflareAi: true, gemini: false, geminiImage: false, openai: false },
+  }),
+  DEFAULT_EXTENSION_IMAGE_ID,
+  "Without Gemini API key, Gemini text must resolve cleanly to zero-key Gemini Web Extension",
+);
+assert.equal(
+  resolveActiveTextProfileId({
+    profiles: allProfs,
+    textProfileId: DEFAULT_GEMINI_ID,
+    hasBrowserKey: (id) => id === DEFAULT_GEMINI_ID,
+    serverKeys: { cloudflareAi: true, gemini: false, geminiImage: false, openai: false },
+  }),
+  DEFAULT_GEMINI_ID,
+  "With browser Gemini API key, text must stay on Gemini API",
+);
+assert.equal(
+  resolveActiveTextProfileId({
+    profiles: allProfs,
+    textProfileId: DEFAULT_GEMINI_ID,
+    hasBrowserKey: () => false,
+    serverKeys: { cloudflareAi: true, gemini: true, geminiImage: false, openai: false },
+  }),
+  DEFAULT_GEMINI_ID,
+  "With server GEMINI_API_KEY, text must stay on Gemini API",
+);
+assert.equal(
+  resolveActiveTextProfileId({
+    profiles: allProfs,
+    textProfileId: DEFAULT_CLOUDFLARE_ID,
+    hasBrowserKey: () => false,
+    serverKeys: { cloudflareAi: true, gemini: false, geminiImage: false, openai: false },
+  }),
+  DEFAULT_CLOUDFLARE_ID,
+  "Explicit Cloudflare fallback choice must remain respected",
+);
+
+// 3D Anchor Audit: inferDefaultAnchorProfile must derive unique traits per character, NEVER clone Raka/Sari presets
+const charA = inferDefaultAnchorProfile({
+  id: "c_damar",
+  name: "Damar",
+  roleInScript: "Kondektur bus malam memakai seragam hijau tua dan kacamata tipis",
+  visualDesc: "38-year-old bus conductor in dark green uniform shirt wearing eyeglasses",
+});
+const charB = inferDefaultAnchorProfile({
+  id: "c_genta",
+  name: "Genta",
+  roleInScript: "Remaja kurus berjaket hoodie kuning membawa tas ransel",
+  visualDesc: "Slim 19-year-old boy in yellow hoodie carrying a worn backpack",
+});
+assert.equal(charA.jacketStyle, "shirt", "Uniformed conductor must infer shirt, not hardcoded denim");
+assert.equal(charA.shirtColor, "#2a4d3e", "Green uniform must infer green shirtColor");
+assert.equal(charA.accessory, "glasses", "Eyeglasses must be inferred dynamically");
+assert.equal(charA.distinctiveNotes, "", "Inferred anchor profile must never stamp hardcoded preset distinctiveNotes");
+assert.equal(charB.jacketStyle, "hoodie");
+assert.equal(charB.shirtColor, "#c4841d", "Yellow hoodie must infer yellow/mustard shirtColor");
+assert.equal(charB.bodyBuild, "slim");
+assert.equal(charB.signatureProp, "bag");
+assert.notEqual(charA.shirtColor, charB.shirtColor, "Distinct characters must never get identical clone outfits");
+
+const lockedBusConductor = buildLockedIdentityDirective({
+  id: "c_damar",
+  name: "Damar",
+  category: "character",
+  roleInScript: "Kondektur bus",
+  visualDesc: "38-year-old weathered bus conductor in faded teal uniform with brass whistle",
+  approved: true,
+  candidates: [],
+  isAnchor: true,
+  anchorProfile: charA,
+});
+assert.ok(
+  lockedBusConductor.includes("faded teal uniform with brass whistle"),
+  "buildLockedIdentityDirective must preserve character's real visualDesc instead of overwriting with hardcoded 3D template",
+);
+assert.equal(
+  lockedBusConductor.includes("stylized smooth 3D animated character"),
+  false,
+  "Default stylized anchor must not stamp hardcoded 3D CGI boilerplate onto unique characters",
+);
+
+const blankA = createBlankAnchorProfile("seed_alpha");
+const blankB = createBlankAnchorProfile("seed_beta_99");
+assert.equal(blankA.distinctiveNotes, "");
+assert.equal(blankA.signatureProp, "none");
+const randProf = randomizeAnchorProfile(blankA);
+assert.ok(randProf.shirtColor.startsWith("#") && randProf.scale >= 0.9 && randProf.scale <= 1.15);
+assert.notEqual(
+  JSON.stringify([blankA.gender, blankA.shirtColor, blankA.jacketStyle, blankA.bodyBuild]),
+  JSON.stringify([blankB.gender, blankB.shirtColor, blankB.jacketStyle, blankB.bodyBuild]),
+  "Blank anchor profiles with different seeds must vary instead of cloning Raka",
+);
 
 console.log("nmcGen pipeline tests: all passed");

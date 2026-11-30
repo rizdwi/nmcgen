@@ -25,9 +25,11 @@ import {
   ANCHOR_SKIN_OPTIONS,
   buildAnchorVisualDescription,
   CHARACTER_ANCHOR_PRESETS,
+  createBlankAnchorProfile,
   deleteSavedCharacterAnchor,
   inferDefaultAnchorProfile,
   loadSavedCharacterAnchors,
+  randomizeAnchorProfile,
   saveCharacterAnchorToLibrary,
   type SavedCharacterAnchor,
 } from "@/lib/characterAnchor";
@@ -35,7 +37,6 @@ import {
   createCharacterPreviewStage,
   type CharacterPreviewController,
 } from "@/lib/story3dRuntime";
-import { getSelectedAssetImage } from "@/lib/storyboard";
 import { CheckIcon, CloseIcon, RefreshIcon, SparklesIcon, TrashIcon } from "./Icons";
 
 export interface CharacterAnchorSaveDraft {
@@ -92,9 +93,7 @@ export default function CharacterAnchorModal({
   const [assetId, setAssetId] = useState<string>("");
   const [name, setName] = useState<string>("");
   const [roleInScript, setRoleInScript] = useState<string>("");
-  const [profile, setProfile] = useState<CharacterAnchorProfile>(() => ({
-    ...CHARACTER_ANCHOR_PRESETS[0].profile,
-  }));
+  const [profile, setProfile] = useState<CharacterAnchorProfile>(() => createBlankAnchorProfile("init"));
   const [isPrimaryAnchor, setIsPrimaryAnchor] = useState<boolean>(true);
   const [customVisualDesc, setCustomVisualDesc] = useState<string>("");
   const [capturedPreview, setCapturedPreview] = useState<string>("");
@@ -143,14 +142,15 @@ export default function CharacterAnchorModal({
       setRoleInScript(initialAsset.roleInScript || "");
       setProfile(inferDefaultAnchorProfile(initialAsset));
       setIsPrimaryAnchor(initialAsset.isAnchor !== false);
-      setCustomVisualDesc(initialAsset.anchorProfile ? initialAsset.visualDesc || "" : "");
+      // Always preserve the character's unique script visualDesc instead of wiping it with a hardcoded 3D template
+      setCustomVisualDesc(initialAsset.visualDesc || "");
       setCapturedPreview("");
     } else {
-      const base = CHARACTER_ANCHOR_PRESETS[0];
-      setAssetId(uid());
-      setName(base.defaultName);
-      setRoleInScript(base.defaultRoleText);
-      setProfile({ ...base.profile });
+      const freshId = uid();
+      setAssetId(freshId);
+      setName("");
+      setRoleInScript("");
+      setProfile(createBlankAnchorProfile(freshId));
       setIsPrimaryAnchor(true);
       setCustomVisualDesc("");
       setCapturedPreview("");
@@ -304,44 +304,36 @@ export default function CharacterAnchorModal({
 
   const handleSaveToLibrary = () => {
     const cleanName = name.trim() || "Karakter Anchor";
-    const portrait = capturedPreview || previewCtrlRef.current?.capturePortraitDataUrl() || "";
-    if (portrait && !capturedPreview) setCapturedPreview(portrait);
     const next = saveCharacterAnchorToLibrary({
       id: `lib_${Date.now()}`,
       name: cleanName,
       roleInScript: roleInScript.trim() || `${cleanName} (Karakter Anchor)`,
       profile: { ...profile },
       visualDesc: customVisualDesc.trim() || autoVisualDesc,
-      previewDataUrl: portrait || undefined,
+      previewDataUrl: capturedPreview || undefined,
       updatedAt: Date.now(),
     });
     setLibrary(next);
     setLibraryMsg(`"${cleanName}" tersimpan ke Pustaka Anchor dan bisa dipakai ulang di proyek lain.`);
   };
 
+  const handleRandomizeAppearance = () => {
+    setProfile((prev) => randomizeAnchorProfile(prev));
+    setCustomVisualDesc("");
+    setLibraryMsg("Tampilan 3D diacak secara unik (proporsi, warna, rambut, aksesori, & gaya pakaian).");
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = name.trim() || "Karakter Anchor";
-    const hasExistingImage = Boolean(initialAsset && getSelectedAssetImage(initialAsset));
-    // Auto-capture a clean 3D front portrait when saving an anchor without an image yet so ACC works immediately
-    let finalPreview = capturedPreview;
-    if (!finalPreview && !hasExistingImage && previewCtrlRef.current) {
-      previewCtrlRef.current.renderFrame(0.4, {
-        emotion: "neutral",
-        prop: profile.signatureProp || "none",
-        talking: false,
-        yaw: 0.14,
-      });
-      finalPreview = previewCtrlRef.current.capturePortraitDataUrl();
-    }
-
     onSave({
       id: assetId || uid(),
       name: cleanName,
       roleInScript: roleInScript.trim() || `${cleanName} (Karakter Anchor)`,
       profile: { ...profile },
       isPrimaryAnchor,
-      previewDataUrl: finalPreview || undefined,
+      // Only attach 3D mannequin snapshot if the user explicitly captured it — never overwrite AI character portraits!
+      previewDataUrl: capturedPreview || undefined,
       visualDesc: customVisualDesc.trim() || autoVisualDesc,
     });
   };
@@ -363,7 +355,7 @@ export default function CharacterAnchorModal({
               {initialAsset ? `Edit Karakter Anchor: ${initialAsset.name}` : "Buat Karakter Anchor (3D & Storyboard)"}
             </h2>
             <p className="fieldHint" style={{ margin: "2px 0 0" }}>
-              Kunci wajah, pakaian, tinggi, properti, dan suara tokoh utama agar tetap konsisten di storyboard 2D maupun animasi 3D.
+              Kunci identitas unik, sifat, gaya bicara, pakaian, dan suara tokoh tanpa template kaku agar konsisten di seluruh adegan.
             </p>
           </div>
           <button
@@ -435,6 +427,15 @@ export default function CharacterAnchorModal({
                     </button>
                     <button
                       type="button"
+                      className="btn btnSm"
+                      onClick={handleRandomizeAppearance}
+                      title="Acak kombinasi wajah, proporsi, rambut, baju, warna, dan aksesori 3D agar tidak sama dengan karakter lain"
+                    >
+                      <SparklesIcon size={13} />
+                      <span>Acak Tampilan Unik</span>
+                    </button>
+                    <button
+                      type="button"
                       className={`btn btnSm ${previewTalking ? "btnOk" : ""}`}
                       onClick={() => setPreviewTalking((v) => !v)}
                     >
@@ -457,20 +458,20 @@ export default function CharacterAnchorModal({
 
                   <button
                     type="button"
-                    className="btn btnOk btnSm"
+                    className="btn btnSm"
                     disabled={!stageReady}
                     onClick={handleCapturePortrait}
                     style={{ width: "100%", justifyContent: "center" }}
                   >
                     <SparklesIcon size={13} />
-                    <span>Tangkap Foto Referensi 3D (0 Kredit)</span>
+                    <span>Opsional: Tangkap Foto Pratinjau 3D (0 Kredit)</span>
                   </button>
 
                   {capturedPreview ? (
                     <div className="anchorCaptureStrip">
                       <img src={capturedPreview} alt="Foto referensi 3D tertangkap" className="anchorCaptureThumb" />
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <strong style={{ fontSize: 12, display: "block" }}>Foto Referensi 3D Siap</strong>
+                        <strong style={{ fontSize: 12, display: "block" }}>Foto Pratinjau 3D Siap</strong>
                         <span className="fieldHint">Akan dipasang ke kartu aset saat disimpan.</span>
                       </div>
                       <button
@@ -483,7 +484,7 @@ export default function CharacterAnchorModal({
                     </div>
                   ) : (
                     <p className="fieldHint" style={{ margin: 0 }}>
-                      Geser langsung pada kanvas 3D untuk memutar karakter. Jika aset belum punya gambar, potret 3D depan otomatis ditangkap saat disimpan.
+                      Biarkan kosong agar potret karakter unik di-generate AI di Tahap 2 sesuai deskripsi naskah (tidak otomatis diganti manekin 3D).
                     </p>
                   )}
                 </div>
@@ -491,24 +492,26 @@ export default function CharacterAnchorModal({
 
               {/* RIGHT: Anchor Identity & Customization Form */}
               <div className="anchorFormCol">
-                {/* Quick Archetype Presets */}
-                <div className="anchorSection">
-                  <span className="fieldLabel">1. Pilih Preset Cepat Karakter</span>
-                  <div className="anchorPresetGrid">
-                    {CHARACTER_ANCHOR_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className="anchorPresetBtn"
-                        onClick={() => handleSelectPreset(preset.id)}
-                        title={preset.summary}
-                      >
-                        <strong>{preset.label}</strong>
-                        <span>{preset.defaultName}</span>
-                      </button>
-                    ))}
+                {/* Optional Starter Presets (collapsed by default to avoid repetitive clone characters) */}
+                <details className="subtleDetails">
+                  <summary>Template Dasar Opsional (Buka jika butuh referensi cepat)</summary>
+                  <div className="subtleDetailsBody">
+                    <div className="anchorPresetGrid">
+                      {CHARACTER_ANCHOR_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className="anchorPresetBtn"
+                          onClick={() => handleSelectPreset(preset.id)}
+                          title={preset.summary}
+                        >
+                          <strong>{preset.label}</strong>
+                          <span>{preset.defaultName}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                </details>
 
                 {/* Cross-Project Saved Library */}
                 {library.length > 0 ? (

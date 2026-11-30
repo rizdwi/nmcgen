@@ -380,6 +380,7 @@ export interface NmcSettings {
   imageProfileId: string;
   lastProjectId: string;
   flowDefaultMigrated?: boolean;
+  geminiTextDefaultMigrated?: boolean;
 }
 
 export interface RuntimeStatus {
