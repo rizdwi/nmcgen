@@ -234,6 +234,9 @@ function sendExtensionBridgeRequest<T>(
     | "GENERATE_IMAGE_JOB"
     | "GENERATE_VIDEO_JOB"
     | "GENERATE_TEXT_JOB"
+    | "START_TEXT_JOB"
+    | "POLL_TEXT_JOB"
+    | "FINISH_TEXT_JOB"
     | "START_VIDEO_JOB"
     | "POLL_VIDEO_JOB"
     | "READ_VIDEO_JOB_CHUNK"
@@ -622,12 +625,39 @@ export async function callFlowExtensionVideo(payload: {
   }
 }
 
-function isBridgeVersionAtLeast(version: string | undefined, minMajor: number, minMinor: number): boolean {
-  const m = String(version || "").match(/^(\d+)\.(\d+)/);
+function isBridgeVersionAtLeast(
+  version: string | undefined,
+  minMajor: number,
+  minMinor: number,
+  minPatch = 0,
+): boolean {
+  const m = String(version || "").match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
   if (!m) return false;
   const maj = Number(m[1]);
   const min = Number(m[2]);
-  return maj > minMajor || (maj === minMajor && min >= minMinor);
+  const pat = Number(m[3] || 0);
+  if (maj !== minMajor) return maj > minMajor;
+  if (min !== minMinor) return min > minMinor;
+  return pat >= minPatch;
+}
+
+/**
+ * Flattens system + prompt into a single-line zero-newline prompt for legacy extension bridges (< v2.9.1).
+ * On iOS WebKit / Orion, Quill's contenteditable treats `\n` inside execCommand('insertText') as Enter-to-Submit,
+ * truncating multiline prompts right after line 1. Sending zero `\n` with empty `system` bypasses that bug cleanly.
+ */
+export function flattenPromptForLegacyWebKit(system: string | undefined, prompt: string): string {
+  const flat = (s: string) =>
+    String(s || "")
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((ln) => ln.trim())
+      .filter(Boolean)
+      .join(" | ");
+  const sys = flat(system || "");
+  const prm = flat(prompt || "");
+  if (!sys) return prm;
+  return `PERAN & ATURAN SISTEM: ${sys} || TUGAS (BALAS LANGSUNG DENGAN FORMAT BARIS/JSON YANG DIMINTA TANPA KATA PENGANTAR): ${prm}`;
 }
 
 export async function callGeminiExtensionText(payload: {
@@ -639,13 +669,13 @@ export async function callGeminiExtensionText(payload: {
   if (!ping.ok) {
     return {
       ok: false,
-      error: `${ping.error} Pasang ekstensi nmcGen Bridge v2.8.0 di Orion/Chrome lalu buka https://gemini.google.com/app (atau isi Gemini API Key di Pengaturan AI).`,
+      error: `${ping.error} Pasang ekstensi nmcGen Bridge v2.9.1 di Orion/Chrome lalu buka https://gemini.google.com/app (atau isi Gemini API Key di Pengaturan AI).`,
     };
   }
   if (!isBridgeVersionAtLeast(ping.version, 2, 8)) {
     return {
       ok: false,
-      error: `Ekstensi Bridge masih versi v${ping.version || "lama"}. Unduh & update ke v2.8.0 di Pengaturan AI agar Gemini Web bisa generate teks/cerita otomatis (atau isi Gemini API Key).`,
+      error: `Ekstensi Bridge masih versi v${ping.version || "lama"}. Unduh & update ke v2.9.1 di Pengaturan AI agar Gemini Web bisa generate teks/cerita otomatis (atau isi Gemini API Key).`,
     };
   }
   if (!ping.tabConnected) {
@@ -655,7 +685,87 @@ export async function callGeminiExtensionText(payload: {
     };
   }
 
+  const timeoutMs = Math.max(45_000, Math.min(200_000, Number(payload.timeoutMs) || 150_000));
+
   try {
+    // v2.9.1+: async pull-based START_TEXT_JOB / POLL_TEXT_JOB (immune to iOS Orion background tab suspension + Quill-safe multiline!)
+    if (isBridgeVersionAtLeast(ping.version, 2, 9, 1)) {
+      const started = await sendExtensionBridgeRequest<{
+        ok: boolean;
+        jobId?: string;
+        error?: string;
+      }>(
+        "START_TEXT_JOB",
+        {
+          system: payload.system || "",
+          prompt: payload.prompt || "",
+          timeoutMs,
+        },
+        20_000,
+        "Ekstensi Gemini Web tidak merespons saat memulai job teks.",
+      );
+      if (started?.ok && started.jobId) {
+        const jobId = started.jobId;
+        const deadline = Date.now() + timeoutMs + 40_000;
+        try {
+          while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 1200));
+            let poll:
+              | {
+                  ok: boolean;
+                  status?: "running" | "ready" | "error";
+                  text?: string;
+                  usedModel?: string;
+                  error?: string;
+                }
+              | null = null;
+            try {
+              poll = await sendExtensionBridgeRequest(
+                "POLL_TEXT_JOB",
+                { jobId },
+                12_000,
+                "Timeout memeriksa status Gemini Web.",
+              );
+            } catch {
+              continue;
+            }
+            if (!poll) continue;
+            if (poll.status === "error" || !poll.ok) {
+              return {
+                ok: false,
+                error: poll.error || "Gagal mengambil respons teks dari Gemini Web.",
+              };
+            }
+            if (poll.status === "ready") {
+              const outText = String(poll.text || "").trim();
+              if (!outText) {
+                return { ok: false, error: "Respons teks dari Gemini Web kosong." };
+              }
+              return {
+                ok: true,
+                text: outText,
+                usedModel: poll.usedModel || "gemini-web-extension",
+              };
+            }
+          }
+          return {
+            ok: false,
+            error: "Ekstensi Gemini Web tidak mengembalikan teks dalam batas waktu. Cek tab gemini.google.com/app.",
+          };
+        } finally {
+          void sendExtensionBridgeRequest(
+            "FINISH_TEXT_JOB",
+            { jobId },
+            5_000,
+            "Timeout membersihkan job teks Gemini.",
+          ).catch(() => {});
+        }
+      }
+    }
+
+    // Legacy bridge (< v2.9.1, e.g. v2.9.0 / v2.8.0): flatten into zero-newline single line with empty `system`
+    // so iOS WebKit's execCommand('insertText') NEVER splits/submits on line 1 (`[PERAN & ATURAN SISTEM]`)!
+    const safeSingleLinePrompt = flattenPromptForLegacyWebKit(payload.system, payload.prompt || "");
     const res = await sendExtensionBridgeRequest<{
       ok: boolean;
       text?: string;
@@ -665,9 +775,9 @@ export async function callGeminiExtensionText(payload: {
     }>(
       "GENERATE_TEXT_JOB",
       {
-        system: payload.system || "",
-        prompt: payload.prompt || "",
-        timeoutMs: payload.timeoutMs || 150_000,
+        system: "",
+        prompt: safeSingleLinePrompt,
+        timeoutMs,
       },
       220_000,
       "Ekstensi Gemini Web tidak membalas teks dalam 220 detik. Pastikan tab gemini.google.com/app tetap terbuka lalu ulangi.",

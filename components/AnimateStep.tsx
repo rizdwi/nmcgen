@@ -2649,7 +2649,7 @@ export default function AnimateStep({
                 </div>
                 <p className="fieldHint" style={{ margin: 0 }}>
                   Otomatis beralih ke mode <strong>Video (Veo · Ingredients to Video · 1–3 Aset · x1)</strong>, upload
-                  aset 1x lalu ganti prompt per segmen lewat ekstensi <strong>v2.9.0</strong>, otomatis kembali ke
+                  aset 1x lalu ganti prompt per segmen lewat ekstensi <strong>v2.9.1</strong>, otomatis kembali ke
                   nmcGen untuk memasang MP4 secara bertahap (chunked), lalu melanjutkan klip berikutnya dalam antrean.
                 </p>
               </section>

@@ -9,7 +9,7 @@ import {
   savedAnchorToStoryAsset,
   type SavedCharacterAnchor,
 } from "@/lib/characterAnchor";
-import { callAi } from "@/lib/storage";
+import { callAi, getApiKey } from "@/lib/storage";
 import {
   auditStoryCoherence,
   buildCompleteScriptEndingPrompt,
@@ -227,6 +227,10 @@ export default function ScriptStep({
     }
   };
 
+  const usesWebExtText =
+    textProfile.kind === "GeminiWebExtension" ||
+    (textProfile.kind === "Gemini" && !getApiKey(textProfile.id));
+
   const completeIfTruncated = async (params: {
     rawText: string;
     idea: string;
@@ -237,11 +241,38 @@ export default function ScriptStep({
     cleanScript: string;
     segments: StorySegment[];
     autoCompleted: boolean;
+    notAScript?: boolean;
   }> => {
     const first = extractStorySpineFromScript(params.rawText.trim());
     const firstSegs = parseScriptIntoSegments(first.cleanScript, params.existingSegments, 2);
+    const hasExplicitSegHeading = /^\s*(?:#{1,3}\s*)?(?:\*{0,2})(?:SEGMEN|SEGMENT|ADEGAN|SCENE|BABAK)\s*1\b/im.test(
+      first.cleanScript,
+    );
+    // ANTI-SPAM GUARD: If AI replied conversationally (no SEGMEN heading & < 2 segments), DO NOT fire another chat!
+    if (!hasExplicitSegHeading && firstSegs.length < 2) {
+      return {
+        storySpine: first.storySpine,
+        continuityNotes: first.continuityNotes,
+        cleanScript: first.cleanScript,
+        segments: firstSegs,
+        autoCompleted: false,
+        notAScript: true,
+      };
+    }
+
     const check = isScriptIncompleteOrTruncated(firstSegs);
     if (!check.incomplete) {
+      return {
+        storySpine: first.storySpine,
+        continuityNotes: first.continuityNotes,
+        cleanScript: first.cleanScript,
+        segments: firstSegs,
+        autoCompleted: false,
+      };
+    }
+
+    // On Gemini Web Extension, avoid firing an extra chat unless a genuine multi-segment draft got cut off mid-way
+    if (usesWebExtText && firstSegs.length < 3) {
       return {
         storySpine: first.storySpine,
         continuityNotes: first.continuityNotes,
@@ -305,32 +336,39 @@ export default function ScriptStep({
       setError("Tulis ide cerita terlebih dahulu (atau klik 'Ide Segar + Twist (AI)') sebelum generate naskah.");
       return;
     }
-    setBusy(`Tahap 1/2 · Mengunci lokasi tunggal, benang merah, benda kunci & plot twist (${genreRule.label})...`);
     setError("");
     setNotice("");
     try {
       let blueprint = "";
-      try {
-        const bpBuilt = buildStoryBlueprintPrompt({
-          projectName: projectName.trim() || "Proyek Storyboard",
-          idea,
-          genre: activeGenre,
-          lockedCharacters,
-        });
-        const bpRes = await callAi(textProfile, "text", {
-          ...bpBuilt,
-          creativeMode: true,
-          temperature: 0.88,
-        });
-        if (bpRes.discovered) onSyncDiscoveredModels(textProfile.id, bpRes.discovered);
-        if (bpRes.ok && bpRes.text?.trim()) {
-          blueprint = bpRes.text.trim();
+      // On Gemini Web Extension, run ONE single clean chat (no 2-3 chat spam across browser tabs!)
+      if (!usesWebExtText) {
+        setBusy(`Tahap 1/2 · Mengunci lokasi tunggal, benang merah, benda kunci & plot twist (${genreRule.label})...`);
+        try {
+          const bpBuilt = buildStoryBlueprintPrompt({
+            projectName: projectName.trim() || "Proyek Storyboard",
+            idea,
+            genre: activeGenre,
+            lockedCharacters,
+          });
+          const bpRes = await callAi(textProfile, "text", {
+            ...bpBuilt,
+            creativeMode: true,
+            temperature: 0.88,
+          });
+          if (bpRes.discovered) onSyncDiscoveredModels(textProfile.id, bpRes.discovered);
+          if (bpRes.ok && bpRes.text?.trim()) {
+            blueprint = bpRes.text.trim();
+          }
+        } catch {
+          // Non-fatal: proceed directly to full script generation if blueprint pass fails
         }
-      } catch {
-        // Non-fatal: proceed directly to full script generation if blueprint pass fails
       }
 
-      setBusy(`Tahap 2/2 · Menulis naskah 5 babak beruntun real-time & anti-loncat (${genreRule.label})...`);
+      setBusy(
+        usesWebExtText
+          ? `Menulis naskah 5 babak beruntun & benang merah di Gemini Web (${genreRule.label} · 1 chat)...`
+          : `Tahap 2/2 · Menulis naskah 5 babak beruntun real-time & anti-loncat (${genreRule.label})...`,
+      );
       const built = buildGenerateScriptPrompt({
         projectName: projectName.trim() || "Proyek Storyboard",
         idea,
@@ -347,7 +385,7 @@ export default function ScriptStep({
       });
       if (res.discovered) onSyncDiscoveredModels(textProfile.id, res.discovered);
       if (!res.ok || !res.text?.trim()) {
-        setError(res.error || "AI gagal membuat naskah. Periksa koneksi Cloudflare Workers AI / Pengaturan.");
+        setError(res.error || "AI gagal membuat naskah. Periksa koneksi AI / Pengaturan.");
         return;
       }
       const finalized = await completeIfTruncated({
@@ -355,6 +393,12 @@ export default function ScriptStep({
         idea,
         existingSegments: [],
       });
+      if (finalized.notAScript) {
+        setError(
+          "AI tidak mengembalikan format SEGMEN 1–5 (kemungkinan prompt terpotong di tab Gemini Web). Pastikan ekstensi nmcGen Bridge sudah v2.9.1 atau refresh halaman lalu klik Generate sekali lagi.",
+        );
+        return;
+      }
       setLastBlueprint(blueprint);
       onPatchSb({
         storySpine: finalized.storySpine || sb.storySpine || "",
@@ -385,16 +429,12 @@ export default function ScriptStep({
       return;
     }
     const isFullTwistDoctor = instructionOverride === STRENGTHEN_SPINE_INSTRUCTION;
-    setBusy(
-      isFullTwistDoctor
-        ? "Tahap 1/2 · Merancang ulang benang merah, lokasi tunggal & rantai estafet anti-loncat..."
-        : "Merevisi naskah per segmen sesuai catatan Anda...",
-    );
     setError("");
     setNotice("");
     try {
       let blueprint = "";
-      if (isFullTwistDoctor) {
+      if (isFullTwistDoctor && !usesWebExtText) {
+        setBusy("Tahap 1/2 · Merancang ulang benang merah, lokasi tunggal & rantai estafet anti-loncat...");
         try {
           const bpBuilt = buildStoryBlueprintPrompt({
             projectName: projectName.trim() || "Proyek Storyboard",
@@ -415,8 +455,14 @@ export default function ScriptStep({
         } catch {
           // Proceed to revise pass if blueprint pass fails
         }
-        setBusy("Tahap 2/2 · Merangkai ulang naskah 5 babak beruntun real-time & plot twist visual...");
       }
+      setBusy(
+        isFullTwistDoctor
+          ? usesWebExtText
+            ? "Merangkai ulang naskah 5 babak + benang merah di Gemini Web (1 chat)..."
+            : "Tahap 2/2 · Merangkai ulang naskah 5 babak beruntun real-time & plot twist visual..."
+          : "Merevisi naskah per segmen sesuai catatan Anda...",
+      );
 
       const built = buildReviseScriptPrompt({
         projectName: projectName.trim() || "Proyek Storyboard",
@@ -443,6 +489,12 @@ export default function ScriptStep({
         idea: sb.idea.trim() || projectName.trim(),
         existingSegments: segments,
       });
+      if (finalized.notAScript) {
+        setError(
+          "AI tidak mengembalikan format SEGMEN 1–5. Pastikan tab Gemini Web bersih & ekstensi sudah v2.9.1 lalu ulangi.",
+        );
+        return;
+      }
       if (blueprint) setLastBlueprint(blueprint);
       onPatchSb({
         storySpine: finalized.storySpine || sb.storySpine || "",
