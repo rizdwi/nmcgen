@@ -700,6 +700,13 @@ export default function AnimateStep({
         aspectRatio: plan.aspectRatio,
         durationSec: plan.durationSec,
         timeoutMs: 420_000,
+        onProgress: (progressText) => {
+          setClipState(plan.id, {
+            status: "processing",
+            error: undefined,
+            progressText,
+          });
+        },
       });
 
       if (!res.ok || !res.videoDataUrl) {
@@ -2387,9 +2394,8 @@ export default function AnimateStep({
                 </div>
                 <p className="fieldHint" style={{ margin: 0 }}>
                   Otomatis beralih ke mode <strong>Video (Veo · Ingredients to Video · 1–3 Aset · x1)</strong>, upload
-                  aset 1x lalu ganti prompt per segmen, fokus ke tab{" "}
-                  <code>https://labs.google/fx/tools/flow</code> 1x lewat ekstensi <strong>v2.8.0</strong>, lalu
-                  menarik MP4 hasilnya langsung ke nmcGen.
+                  aset 1x lalu ganti prompt per segmen lewat ekstensi <strong>v2.9.0</strong>, otomatis kembali ke
+                  nmcGen untuk memasang MP4 secara bertahap (chunked), lalu melanjutkan klip berikutnya dalam antrean.
                 </p>
               </section>
 

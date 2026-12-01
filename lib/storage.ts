@@ -229,7 +229,15 @@ export interface AiCallResponse {
 const EXTENSION_BRIDGE_CHANNEL = "NMCGEN_GEMINI_IMAGE_BRIDGE_V1";
 
 function sendExtensionBridgeRequest<T>(
-  action: "PING_BRIDGE" | "GENERATE_IMAGE_JOB" | "GENERATE_VIDEO_JOB" | "GENERATE_TEXT_JOB",
+  action:
+    | "PING_BRIDGE"
+    | "GENERATE_IMAGE_JOB"
+    | "GENERATE_VIDEO_JOB"
+    | "GENERATE_TEXT_JOB"
+    | "START_VIDEO_JOB"
+    | "POLL_VIDEO_JOB"
+    | "READ_VIDEO_JOB_CHUNK"
+    | "FINISH_VIDEO_JOB",
   payload: unknown,
   timeoutMs: number,
   timeoutError: string,
@@ -425,12 +433,13 @@ export async function callFlowExtensionVideo(payload: {
   durationSec?: number;
   outputCount?: number;
   timeoutMs?: number;
+  onProgress?: (text: string) => void;
 }): Promise<FlowExtensionVideoResponse> {
   const ping = await probeGeminiExtensionBridge();
   if (!ping.ok) {
     return {
       ok: false,
-      error: `${ping.error} Pasang ekstensi nmcGen Bridge (v2.7.0) di Orion/Chrome lalu refresh halaman ini.`,
+      error: `${ping.error} Pasang ekstensi nmcGen Bridge (v2.9.0) di Orion/Chrome lalu refresh halaman ini.`,
     };
   }
   if (!ping.flowTabConnected) {
@@ -441,29 +450,166 @@ export async function callFlowExtensionVideo(payload: {
   }
 
   const jobTimeoutMs = Math.max(60_000, Math.min(540_000, payload.timeoutMs || 420_000));
+  const requestPayload = {
+    target: "flow",
+    prompt: payload.prompt,
+    frames: payload.frames || [],
+    videoMode: payload.videoMode || "frames",
+    reuseAttachedRefs: Boolean(payload.reuseAttachedRefs),
+    projectId: payload.projectId || "",
+    aspectRatio: payload.aspectRatio || "9:16",
+    durationSec: payload.durationSec || 8,
+    outputCount: Math.max(1, Math.min(4, payload.outputCount || 1)),
+    timeoutMs: jobTimeoutMs,
+  };
+
+  // v2.9.0+: Resilient async pull-based chunked transfer (survives iOS Orion tab suspension & avoids multi-MB IPC drops)
+  if (isBridgeVersionAtLeast(ping.version, 2, 9)) {
+    let jobId = "";
+    try {
+      const startRes = await sendExtensionBridgeRequest<{ ok: boolean; jobId?: string; error?: string }>(
+        "START_VIDEO_JOB",
+        requestPayload,
+        20_000,
+        "Ekstensi gagal memulai job video Google Flow dalam 20 detik.",
+      );
+      if (!startRes?.ok || !startRes.jobId) {
+        return { ok: false, error: startRes?.error || "Ekstensi gagal memulai job video di Google Flow." };
+      }
+      jobId = startRes.jobId;
+
+      const deadline = Date.now() + jobTimeoutMs + 90_000;
+      let consecutivePollErrors = 0;
+
+      const waitNextTickOrWake = (ms: number) =>
+        new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            if (typeof document !== "undefined") {
+              document.removeEventListener("visibilitychange", onWake);
+            }
+            if (typeof window !== "undefined") {
+              window.removeEventListener("focus", onWake);
+            }
+            resolve();
+          };
+          const onWake = () => {
+            if (typeof document === "undefined" || !document.hidden) finish();
+          };
+          const timer = setTimeout(finish, ms);
+          if (typeof document !== "undefined") {
+            document.addEventListener("visibilitychange", onWake);
+          }
+          if (typeof window !== "undefined") {
+            window.addEventListener("focus", onWake);
+          }
+        });
+
+      while (Date.now() < deadline) {
+        await waitNextTickOrWake(2000);
+        let poll: {
+          ok: boolean;
+          status?: "running" | "ready" | "error";
+          progressText?: string;
+          error?: string;
+          code?: string;
+          chunkCount?: number;
+          mimeType?: string;
+          meta?: Partial<FlowExtensionVideoResponse>;
+        };
+        try {
+          poll = await sendExtensionBridgeRequest(
+            "POLL_VIDEO_JOB",
+            { jobId },
+            15_000,
+            "Timeout cek status video.",
+          );
+          consecutivePollErrors = 0;
+        } catch {
+          consecutivePollErrors += 1;
+          if (consecutivePollErrors >= 8) {
+            return { ok: false, error: "Koneksi ke background ekstensi terputus saat menunggu hasil video." };
+          }
+          continue;
+        }
+
+        if (!poll?.ok) {
+          return { ok: false, code: poll?.code, error: poll?.error || "Job video di ekstensi tidak ditemukan." };
+        }
+        if (poll.progressText) {
+          payload.onProgress?.(poll.progressText);
+        }
+        if (poll.status === "error") {
+          void sendExtensionBridgeRequest("FINISH_VIDEO_JOB", { jobId }, 5000, "").catch(() => {});
+          return { ok: false, code: poll.code, error: poll.error || "Render video di Google Flow gagal." };
+        }
+        if (poll.status === "ready") {
+          const totalChunks = Math.max(0, Number(poll.chunkCount) || 0);
+          if (totalChunks === 0) {
+            void sendExtensionBridgeRequest("FINISH_VIDEO_JOB", { jobId }, 5000, "").catch(() => {});
+            return { ok: false, error: "Ekstensi melaporkan selesai tetapi data MP4 kosong." };
+          }
+          const parts: string[] = [];
+          for (let i = 0; i < totalChunks; i++) {
+            payload.onProgress?.(`Memasang MP4 ke nmcGen (${i + 1}/${totalChunks})...`);
+            const chunkRes = await sendExtensionBridgeRequest<{
+              ok: boolean;
+              chunk?: string;
+              error?: string;
+            }>(
+              "READ_VIDEO_JOB_CHUNK",
+              { jobId, index: i },
+              20_000,
+              `Gagal mengambil potongan MP4 ${i + 1}/${totalChunks}.`,
+            );
+            if (!chunkRes?.ok || typeof chunkRes.chunk !== "string") {
+              void sendExtensionBridgeRequest("FINISH_VIDEO_JOB", { jobId }, 5000, "").catch(() => {});
+              return { ok: false, error: chunkRes?.error || `Potongan video ${i + 1}/${totalChunks} gagal dibaca.` };
+            }
+            parts.push(chunkRes.chunk);
+          }
+          void sendExtensionBridgeRequest("FINISH_VIDEO_JOB", { jobId }, 5000, "").catch(() => {});
+          const videoDataUrl = parts.join("");
+          return {
+            ...(poll.meta || {}),
+            ok: true,
+            videoDataUrl,
+            mimeType: poll.mimeType || "video/mp4",
+            usedModel: poll.meta?.usedModel || "google-flow-extension",
+          };
+        }
+      }
+
+      void sendExtensionBridgeRequest("FINISH_VIDEO_JOB", { jobId }, 5000, "").catch(() => {});
+      return {
+        ok: false,
+        code: "TIMEOUT",
+        error: `Render video Google Flow melewati batas waktu (${Math.round(jobTimeoutMs / 1000)} detik).`,
+      };
+    } catch (err) {
+      if (jobId) {
+        void sendExtensionBridgeRequest("FINISH_VIDEO_JOB", { jobId }, 5000, "").catch(() => {});
+      }
+      return { ok: false, error: (err as Error).message };
+    }
+  }
+
+  // Legacy fallback for extensions < v2.9.0
   try {
     const res = await sendExtensionBridgeRequest<FlowExtensionVideoResponse>(
       "GENERATE_VIDEO_JOB",
-      {
-        target: "flow",
-        prompt: payload.prompt,
-        frames: payload.frames || [],
-        videoMode: payload.videoMode || "frames",
-        reuseAttachedRefs: Boolean(payload.reuseAttachedRefs),
-        projectId: payload.projectId || "",
-        aspectRatio: payload.aspectRatio || "9:16",
-        durationSec: payload.durationSec || 8,
-        outputCount: Math.max(1, Math.min(4, payload.outputCount || 1)),
-        timeoutMs: jobTimeoutMs,
-      },
+      requestPayload,
       jobTimeoutMs + 60_000,
-      `Ekstensi Google Flow tidak membalas dalam ${Math.round((jobTimeoutMs + 60_000) / 1000)} detik.`,
+      `Ekstensi Google Flow v${ping.version || "lama"} tidak membalas. Update ekstensi ke v2.9.0 di Pengaturan AI agar hasil MP4 otomatis terpasang dan antrean berlanjut.`,
     );
     if (!res?.ok || !res.videoDataUrl) {
       return {
         ok: false,
         code: res?.code,
-        error: res?.error || "Ekstensi gagal mengambil berkas video MP4 dari Google Flow.",
+        error: res?.error || "Ekstensi gagal mengambil berkas video MP4 dari Google Flow. Update ke v2.9.0 di Pengaturan AI.",
       };
     }
     return {
