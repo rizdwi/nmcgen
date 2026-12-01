@@ -304,15 +304,20 @@ function sentences(text: string): string[] {
     .filter(Boolean);
 }
 
-/** Strips spoken lines from script prose so the visual beats only describe action. */
+const INLINE_NARRATOR_RE =
+  /(?:^|\s)(?:narasi|narator|narrator|vo|v\.o\.?|voice[- ]?over|suara latar)\s*(?:\([^)]*\))?\s*[:：][^\n.!?]+[.!?…]?/gi;
+const LONG_QUOTED_RE = /[“"]([^”"]{10,240})[”"]/g;
+
+/** Strips spoken dialogue & narrator VO from script prose so visual beats describe pure physical action. */
 function stripSpokenText(text: string): string {
   return clean(
     String(text ?? "")
       .split(/\r?\n/)
       .filter((ln) => !NARRATOR_LABEL_RE.test(ln.trim()))
       .join(" ")
+      .replace(INLINE_NARRATOR_RE, " ")
       .replace(SPEAKER_LINE_RE, " ")
-      .replace(QUOTED_RE, " "),
+      .replace(LONG_QUOTED_RE, " "),
   );
 }
 
@@ -340,7 +345,7 @@ export function buildContinuityCast(assets: StoryAsset[]): ContinuityCastMember[
   return [...pool]
     .sort((a, b) => Number(Boolean(b.isAnchor)) - Number(Boolean(a.isAnchor)))
     .slice(0, 4)
-    .map((a) => ({ name: a.name.trim(), look: clip(a.visualDesc || a.roleInScript || "", 150) }));
+    .map((a) => ({ name: a.name.trim(), look: clip(a.visualDesc || a.roleInScript || "", 260) }));
 }
 
 /** Global "film bible" that is repeated verbatim in EVERY clip so Veo never re-invents the look. */
@@ -350,11 +355,11 @@ export function buildContinuityBible(sb: StoryboardData): string {
     ? cast.map((c) => `${c.name}${c.look ? ` (${c.look})` : ""}`).join("; ")
     : "";
   const parts = [
-    `CONTINUITY LOCK (identical in every clip of this film): ${clip(sb.visualStyle || "cinematic", 160)} look, ${sb.aspectRatio === "9:16" ? "vertical 9:16" : "widescreen 16:9"} framing, same color palette and color grade, same lighting direction and color temperature, same 35mm cinematic lens with natural depth of field, same film texture.`,
+    `CONTINUITY LOCK (identical in every clip of this film): ${clip(sb.visualStyle || "cinematic", 260)} look, ${sb.aspectRatio === "9:16" ? "vertical 9:16" : "widescreen 16:9"} framing, same color palette and color grade, same lighting direction and color temperature, same 35mm cinematic lens with natural depth of field, same film texture.`,
     castText
       ? `Locked cast — exact same face, hairstyle, body, outfit and outfit colors in every shot, never change clothes: ${castText}.`
       : "",
-    clean(sb.continuityNotes) ? `Extra continuity rules: ${clip(sb.continuityNotes ?? "", 240)}.` : "",
+    clean(sb.continuityNotes) ? `Extra continuity rules: ${clip(sb.continuityNotes ?? "", 420)}.` : "",
   ];
   return parts.filter(Boolean).join(" ");
 }
@@ -434,7 +439,7 @@ export function buildFlowIngredientsPrompt(params: {
 
   if (ingredients.length > 0) {
     const refs = ingredients
-      .map((ing, i) => `Ingredient ${i + 1} (${CATEGORY_EN[ing.category] || "Reference"}: ${ing.name}${ing.desc ? ` — ${clip(ing.desc, 110)}` : ""})`)
+      .map((ing, i) => `Ingredient ${i + 1} (${CATEGORY_EN[ing.category] || "Reference"}: ${ing.name}${ing.desc ? ` — ${clip(ing.desc, 200)}` : ""})`)
       .join("; ");
     lines.push(
       `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${refs}) as the single source of truth for faces, wardrobe, props and environment in this ${durationSec}-second cinematic clip.`,
@@ -451,7 +456,7 @@ export function buildFlowIngredientsPrompt(params: {
 
   if (prevSegment) {
     const prevBeats = buildVisualBeats(prevSegment, 3);
-    const prevEnd = clip(prevBeats[prevBeats.length - 1] || prevSegment.title, 160);
+    const prevEnd = clip(prevBeats[prevBeats.length - 1] || prevSegment.title, 260);
     lines.push(
       isSameLocation(prevSegment, segment)
         ? `Direct continuation: this clip starts at the exact moment the previous clip ended (${prevEnd}) — same location, same time of day, same character positions, outfits and lighting; continue the motion smoothly without resetting the scene.`
@@ -483,7 +488,7 @@ export function buildFlowIngredientsPrompt(params: {
     beatTexts = beats.map((b, i) => {
       const t0 = Math.floor((i * durationSec) / count);
       const t1 = i === count - 1 ? durationSec : Math.max(t0 + 1, Math.floor(((i + 1) * durationSec) / count));
-      return `[${t0}-${t1}s] ${cameraCues[i] || "smooth continuous camera move"}: ${clip(b, 220)}`;
+      return `[${t0}-${t1}s] ${cameraCues[i] || "smooth continuous camera move"}: ${clip(b, 380)}`;
     });
   }
   lines.push(...beatTexts);
