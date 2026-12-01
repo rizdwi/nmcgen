@@ -4,6 +4,7 @@ import {
   buildContinuityBible,
   buildFlowDirectorPromptsPrompt,
   buildVoExtractionPrompt,
+  countDistinctLocations,
   extractVoForAllSegments,
   isSameLocation,
   parseFlowDirectorPromptsResponse,
@@ -2833,5 +2834,148 @@ assert.ok(
     directedPlans[1].relayPrompt!.includes("Continuous handheld push-in"),
   "Relay prompt must baton-pass endPose -> startPose into the next single-take shot",
 );
+
+// 34. End-to-End Story-Thread & Anti-Jump Continuity Guarantees
+const dualHeaderScript = [
+  "BENANG MERAH: Damar menemukan rekaman suara di ruang kontrol stasiun hujan -> alarm mengunci pintu -> suara rekaman membalik pelakunya.",
+  "CONTINUITY: Steady midnight rain outside control-room glass, dark olive jacket, flickering amber console light.",
+  "",
+  "SEGMEN 1 — Sinyal Palsu | INT. RUANG KONTROL STASIUN - HUJAN MALAM",
+  'Damar menatap konsol berkedip sambil memutar kaset lama. Damar: "Kereta ini seharusnya kosong."',
+  "",
+  "SEGMEN 2 — Pintu Terkunci | INT. SUDUT RUANG KONTROL STASIUN (DEKAT PINTU) - TENGAH MALAM",
+  'Pintu baja langsung mengunci otomatis saat kaset berbunyi. Damar: "Siapa di balik kaca itu?"',
+  "",
+  "SEGMEN 3 — Balasan Radio | INT. DALAM RUANG KONTROL STASIUN - HUJAN MALAM",
+  'Layar konsol menyala merah memutar suara langkah kaki mendekat. Damar: "Kunci daruratnya hilang!"',
+  "",
+  "SEGMEN 4 — Benturan Kaca | INT. RUANG KONTROL STASIUN - HUJAN MALAM",
+  'Damar menghantam tuas pemutus listrik hingga percikan biru menyambar ruangan. Damar: "Keluar sekarang!"',
+  "",
+  "SEGMEN 5 — Suara Sendiri | INT. RUANG KONTROL STASIUN - HUJAN MALAM",
+  'Lampu darurat menyala memperlihatkan pantulan Damar sendiri memutar kaset yang sama dengan senyum dingin. Damar: "Semua berjalan sesuai jadwal."',
+].join("\n");
+
+const parsedDual = extractStorySpineFromScript(dualHeaderScript);
+assert.ok(parsedDual.storySpine.includes("Damar menemukan rekaman"));
+assert.ok(parsedDual.continuityNotes.includes("Steady midnight rain outside control-room glass"));
+assert.equal(parsedDual.cleanScript.startsWith("SEGMEN 1"), true);
+
+const dualSegs = parseScriptIntoSegments(dualHeaderScript, [], 2);
+assert.equal(dualSegs.length, 5);
+// Smart sub-area location matching recognizes all 5 clips happen inside the SAME control room!
+assert.equal(isSameLocation(dualSegs[0], dualSegs[1]), true, "Sub-area parenthetical variations must match same location");
+assert.equal(isSameLocation(dualSegs[1], dualSegs[2]), true, "Interior qualifier variations must match same location");
+const dualLocs = countDistinctLocations(dualSegs);
+assert.equal(dualLocs.count, 1, "All 5 control-room variants must consolidate into 1 distinct location");
+assert.equal(dualLocs.relayPairs, 4, "All 4 follow-up clips must qualify for Estafet Seamless relay");
+
+// Excessive location-hopping across 5 clips must trigger coherence warning
+const hoppyScript = [
+  "BENANG MERAH: Tokoh mengejar petunjuk di berbagai tempat sampai ketemu.",
+  "SEGMEN 1 — Awal | EXT. PASAR PAGI - PAGI",
+  'Genta berlari melewati kios sayur sambil memegang amplop. Genta: "Dia kabur!"',
+  "SEGMEN 2 — Jejak | INT. PERPUSTAKAAN KOTA - SIANG",
+  'Genta membuka buku tua di rak belakang. Genta: "Ini alamatnya."',
+  "SEGMEN 3 — Kejaran | EXT. JEMBATAN PELABUHAN - SORE",
+  'Genta melompati pagar pelabuhan mengejar bayangan. Genta: "Berhenti!"',
+  "SEGMEN 4 — Konfrontasi | INT. PABRIK BESI - MALAM",
+  'Genta menyudutkan pelaku di depan tungku panas. Genta: "Serahkan kuncinya!"',
+  "SEGMEN 5 — Akhir | EXT. ATAP APARTEMEN - MALAM",
+  'Pelaku membuka topeng dan menyerahkan kunci kepada Genta dengan tenang. Genta: "Akhirnya selesai."',
+].join("\n");
+const hoppySegs = parseScriptIntoSegments(hoppyScript, [], 2);
+const hoppyAudit = auditStoryCoherence({
+  scriptText: extractStorySpineFromScript(hoppyScript).cleanScript,
+  segments: hoppySegs,
+  storySpine: extractStorySpineFromScript(hoppyScript).storySpine,
+  frames: [],
+});
+assert.equal(hoppyAudit.ok, false, "Jumping across 5 unrelated locations in 5 short clips must fail coherence audit");
+assert.equal(hoppyAudit.locationCount, 5);
+assert.ok(hoppyAudit.warnings.some((w) => w.includes("Terlalu banyak pindah tempat")));
+
+// Writers' Room blueprint & script prompts enforce Flow continuity + baton-pass + CONTINUITY header
+const bpPromptCheck = buildStoryBlueprintPrompt({
+  projectName: "Sinyal Stasiun",
+  idea: "Petugas stasiun terjebak rekaman suaranya sendiri",
+  genre: "horror",
+});
+assert.ok(bpPromptCheck.prompt.includes("LOKASI & WAKTU TUNGGAL") && bpPromptCheck.prompt.includes("RANTAI ESTAFET 5 BABAK"));
+const genPromptCheck = buildGenerateScriptPrompt({
+  projectName: "Sinyal Stasiun",
+  idea: "Petugas stasiun terjebak rekaman suaranya sendiri",
+  genre: "horror",
+  visualStyle: "cinematic neo-noir",
+  aspectRatio: "16:9",
+});
+assert.ok(genPromptCheck.prompt.includes("CONTINUITY:") && genPromptCheck.prompt.includes("HEADER LOKASI PERSIS IDENTIK"));
+
+// VO Director carries storySpine and parses continuityNotes
+const voWithSpinePrompt = buildVoExtractionPrompt({
+  projectName: "Sinyal Stasiun",
+  segments: dualSegs,
+  assets: [],
+  durationSec: 8,
+  storySpine: parsedDual.storySpine,
+  genreLabel: "Horror / Misteri",
+});
+assert.ok(voWithSpinePrompt.prompt.includes("Damar menemukan rekaman"));
+const voWithContParsed = parseVoExtractionResponse(
+  JSON.stringify({
+    narratorVoice: "deep calm Indonesian male voice",
+    continuityNotes: "Rainy midnight control room, amber console glow, Damar wears olive jacket",
+    voices: [{ name: "Damar", voice: "adult Indonesian male voice, tense" }],
+    segments: [{ index: 1, lines: [{ kind: "dialogue", speaker: "Damar", delivery: "pelan", text: "Kereta ini seharusnya kosong." }] }],
+  }),
+  dualSegs,
+);
+assert.ok(voWithContParsed?.continuityNotes?.includes("amber console glow"));
+
+// Auto-Anchor promotion: when no Anchor exists yet, primary protagonist becomes Anchor for Flow Slot 1
+const autoAnchored = mergeExtractedWithAnchoredAssets(
+  [],
+  [
+    {
+      id: "char_damar",
+      name: "Damar",
+      category: "character",
+      roleInScript: "Petugas kontrol utama (Segmen 1-5)",
+      visualDesc: "Indonesian man in his 30s wearing a damp dark olive jacket",
+      approved: false,
+      candidates: [],
+    },
+    {
+      id: "loc_ctrl",
+      name: "Ruang Kontrol Stasiun",
+      category: "location",
+      roleInScript: "Lokasi utama",
+      visualDesc: "Dim vintage railway control room at midnight in heavy rain",
+      approved: false,
+      candidates: [],
+    },
+  ],
+);
+assert.equal(autoAnchored[0].isAnchor, true, "Primary protagonist must be auto-promoted to Anchor when none exists");
+assert.ok(autoAnchored[0].anchorProfile, "Auto-promoted protagonist must receive default anchorProfile");
+
+// Flow Director prompt enforces anti-slideshow mid-motion and parses storyGoal
+assert.ok(dirPrompt.prompt.includes("NO STATIC ASSET POSING / NO SLIDESHOW"));
+const directedWithGoal = parseFlowDirectorPromptsResponse(
+  JSON.stringify({
+    segments: [
+      {
+        index: 1,
+        storyGoal: "Damar menemukan kaset rekaman aneh yang mengunci pintu",
+        startPose: "Damar leans over flickering console pressing play on an old cassette deck",
+        actionPrompt: "Handheld push-in as Damar taps the cassette deck, harsh static bursts out and the heavy steel door slams locked behind him.",
+        endPose: "Damar whips around toward the locked steel door gripping the glowing flashlight",
+        sfx: "cassette click, harsh tape hiss, heavy steel bolt locking, night rain",
+      },
+    ],
+  }),
+  dualSegs,
+);
+assert.equal(directedWithGoal?.[0].flowShot?.storyGoal, "Damar menemukan kaset rekaman aneh yang mengunci pintu");
 
 console.log("nmcGen pipeline tests: all passed");

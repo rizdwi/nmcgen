@@ -25,6 +25,7 @@ import {
   parseFreshIdeaSparkResponse,
   parseScriptIntoSegments,
 } from "@/lib/storyboard";
+import { isSameLocation } from "@/lib/flowContinuity";
 import CharacterAnchorModal, { type CharacterAnchorSaveDraft } from "./CharacterAnchorModal";
 import { ArrowRightIcon, CheckIcon, PlusIcon, SparklesIcon, TrashIcon } from "./Icons";
 
@@ -44,7 +45,7 @@ interface ScriptStepProps {
 }
 
 const STRENGTHEN_SPINE_INSTRUCTION =
-  "Rombak total naskah ini menjadi film pendek 5 babak yang SPEKTAKULER, SEGAR, MENGGELORA, dan BER-ABSOLUT PLOT TWIST: (1) Buang semua klise basi (bukan mimpi, bukan terbangun di rumah sakit, bukan ending gelap/terpotong/menggantung), (2) Tanam 1–2 Benih Petunjuk konkret yang polos di SEGMEN 1–2, (3) Eskalasi konflik makin menggila penuh aksi kinetik & emosi di SEGMEN 2–3, (4) Hadirkan KLIMAKS PUNCAK paling memukau & menggetarkan di SEGMEN 4, dan (5) Ledakkan ABSOLUT PLOT TWIST 180 derajat di SEGMEN 5 yang membalik total arti Benih Petunjuk di Segmen 1 sampai tuntas!";
+  "Rombak total naskah ini menjadi film pendek 5 babak yang RUNUT, MENYATU 1 BENANG MERAH, ANTI-LONCAT, dan BER-ABSOLUT PLOT TWIST VISUAL: (1) Kunci cerita di 1 LOKASI UTAMA (atau maks 2 lokasi bersebelahan) dalam 1 garis waktu real-time dengan teks header lokasi PERSIS IDENTIK untuk segmen satu tempat agar Estafet Frame Akhir aktif penuh, (2) Pertahankan 2–3 tokoh inti + 1 benda benang merah fisik yang tampil terus dari SEGMEN 1 sampai SEGMEN 5, (3) Pastikan kalimat pertama SEGMEN 2–5 melanjutkan LANGSUNG dari posisi tubuh & akibat aksi akhir segmen sebelumnya (tanpa time-skip acak), (4) Padatkan ucapan maksimal 12–15 kata per segmen agar pas di klip Veo 8 detik, dan (5) Hadirkan KLIMAKS fisik di SEGMEN 4 serta ABSOLUT PLOT TWIST 180 derajat yang terlihat jelas di SEGMEN 5 tanpa klise basi!";
 
 export default function ScriptStep({
   projectName,
@@ -182,18 +183,19 @@ export default function ScriptStep({
   };
 
   const handleRawScriptChange = (value: string) => {
-    const { storySpine: parsedSpine, cleanScript } = extractStorySpineFromScript(value);
+    const { storySpine: parsedSpine, continuityNotes: parsedContinuity, cleanScript } = extractStorySpineFromScript(value);
     const parsed = parseScriptIntoSegments(cleanScript, segments, 2);
     onPatchSb({
       scriptText: value,
       ...(parsedSpine ? { storySpine: parsedSpine } : {}),
+      ...(parsedContinuity ? { continuityNotes: parsedContinuity } : {}),
       segments: parsed,
       scriptApproved: false,
     });
   };
 
   const handleSparkFreshIdea = async () => {
-    setBusy(`Meracik ide cerita segar, spektakuler & absolut plot twist (${genreRule.label})...`);
+    setBusy(`Meracik ide cerita segar, runut & ber-plot twist (${genreRule.label})...`);
     setError("");
     setNotice("");
     try {
@@ -216,7 +218,7 @@ export default function ScriptStep({
       if (sparked.title) onRenameProject(sparked.title);
       if (sparked.idea) onPatchSb({ idea: sparked.idea });
       setNotice(
-        `Ide segar + benih plot twist siap${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}! Langsung klik Generate Naskah Spektakuler + Twist (AI).`,
+        `Ide segar + benih plot twist siap${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}! Langsung klik Generate Naskah Runut + Twist (AI).`,
       );
     } catch (err) {
       setError(`Gagal meracik ide segar: ${(err as Error).message}`);
@@ -231,6 +233,7 @@ export default function ScriptStep({
     existingSegments: StorySegment[];
   }): Promise<{
     storySpine: string;
+    continuityNotes: string;
     cleanScript: string;
     segments: StorySegment[];
     autoCompleted: boolean;
@@ -241,6 +244,7 @@ export default function ScriptStep({
     if (!check.incomplete) {
       return {
         storySpine: first.storySpine,
+        continuityNotes: first.continuityNotes,
         cleanScript: first.cleanScript,
         segments: firstSegs,
         autoCompleted: false,
@@ -275,6 +279,7 @@ export default function ScriptStep({
         if (improved && secondSegs.length > 0) {
           return {
             storySpine: second.storySpine || first.storySpine,
+            continuityNotes: second.continuityNotes || first.continuityNotes,
             cleanScript: second.cleanScript,
             segments: secondSegs,
             autoCompleted: true,
@@ -287,6 +292,7 @@ export default function ScriptStep({
 
     return {
       storySpine: first.storySpine,
+      continuityNotes: first.continuityNotes,
       cleanScript: first.cleanScript,
       segments: firstSegs,
       autoCompleted: false,
@@ -299,7 +305,7 @@ export default function ScriptStep({
       setError("Tulis ide cerita terlebih dahulu (atau klik 'Ide Segar + Twist (AI)') sebelum generate naskah.");
       return;
     }
-    setBusy(`Tahap 1/2 · Merancang konsep segar, benih petunjuk & absolut plot twist (${genreRule.label})...`);
+    setBusy(`Tahap 1/2 · Mengunci lokasi tunggal, benang merah, benda kunci & plot twist (${genreRule.label})...`);
     setError("");
     setNotice("");
     try {
@@ -314,7 +320,7 @@ export default function ScriptStep({
         const bpRes = await callAi(textProfile, "text", {
           ...bpBuilt,
           creativeMode: true,
-          temperature: 0.9,
+          temperature: 0.88,
         });
         if (bpRes.discovered) onSyncDiscoveredModels(textProfile.id, bpRes.discovered);
         if (bpRes.ok && bpRes.text?.trim()) {
@@ -324,7 +330,7 @@ export default function ScriptStep({
         // Non-fatal: proceed directly to full script generation if blueprint pass fails
       }
 
-      setBusy(`Tahap 2/2 · Menulis naskah 5 babak spektakuler & menggelora (${genreRule.label})...`);
+      setBusy(`Tahap 2/2 · Menulis naskah 5 babak beruntun real-time & anti-loncat (${genreRule.label})...`);
       const built = buildGenerateScriptPrompt({
         projectName: projectName.trim() || "Proyek Storyboard",
         idea,
@@ -337,7 +343,7 @@ export default function ScriptStep({
       const res = await callAi(textProfile, "text", {
         ...built,
         creativeMode: true,
-        temperature: 0.82,
+        temperature: 0.8,
       });
       if (res.discovered) onSyncDiscoveredModels(textProfile.id, res.discovered);
       if (!res.ok || !res.text?.trim()) {
@@ -352,13 +358,14 @@ export default function ScriptStep({
       setLastBlueprint(blueprint);
       onPatchSb({
         storySpine: finalized.storySpine || sb.storySpine || "",
+        ...(finalized.continuityNotes ? { continuityNotes: finalized.continuityNotes } : {}),
         scriptText: finalized.cleanScript,
         segments: finalized.segments,
         scriptApproved: false,
       });
       if (finalized.segments.length > 0) setEditorMode("segments");
       setNotice(
-        `Naskah spektakuler + absolut plot twist selesai (${finalized.segments.length || 1} segmen${blueprint ? " · Writers' Room 2-Tahap" : ""}${finalized.autoCompleted ? " · Ending otomatis dilengkapi" : ""}${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}).`,
+        `Naskah runut 5 babak + benang merah selesai (${finalized.segments.length || 1} segmen${blueprint ? " · Cetak Biru Continuity" : ""}${finalized.autoCompleted ? " · Ending otomatis dilengkapi" : ""}${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}).`,
       );
     } catch (err) {
       setError(`Gagal generate naskah: ${(err as Error).message}`);
@@ -374,13 +381,13 @@ export default function ScriptStep({
     }
     const instruction = (instructionOverride ?? reviseNote).trim();
     if (!instruction) {
-      setError("Tulis instruksi revisi terlebih dahulu (misal: tambah klimaks lebih gila dan twist 180 derajat di akhir).");
+      setError("Tulis instruksi revisi terlebih dahulu (misal: kunci di 1 lokasi saja dan perkuat twist akhir).");
       return;
     }
     const isFullTwistDoctor = instructionOverride === STRENGTHEN_SPINE_INSTRUCTION;
     setBusy(
       isFullTwistDoctor
-        ? "Tahap 1/2 · Membuang klise & merancang absolut plot twist baru yang lebih dahsyat..."
+        ? "Tahap 1/2 · Merancang ulang benang merah, lokasi tunggal & rantai estafet anti-loncat..."
         : "Merevisi naskah per segmen sesuai catatan Anda...",
     );
     setError("");
@@ -399,7 +406,7 @@ export default function ScriptStep({
           const bpRes = await callAi(textProfile, "text", {
             ...bpBuilt,
             creativeMode: true,
-            temperature: 0.92,
+            temperature: 0.88,
           });
           if (bpRes.discovered) onSyncDiscoveredModels(textProfile.id, bpRes.discovered);
           if (bpRes.ok && bpRes.text?.trim()) {
@@ -408,7 +415,7 @@ export default function ScriptStep({
         } catch {
           // Proceed to revise pass if blueprint pass fails
         }
-        setBusy("Tahap 2/2 · Merombak naskah 5 babak dengan gelora emosi & absolut plot twist...");
+        setBusy("Tahap 2/2 · Merangkai ulang naskah 5 babak beruntun real-time & plot twist visual...");
       }
 
       const built = buildReviseScriptPrompt({
@@ -424,7 +431,7 @@ export default function ScriptStep({
       const res = await callAi(textProfile, "text", {
         ...built,
         creativeMode: true,
-        temperature: isFullTwistDoctor ? 0.85 : 0.78,
+        temperature: isFullTwistDoctor ? 0.8 : 0.75,
       });
       if (res.discovered) onSyncDiscoveredModels(textProfile.id, res.discovered);
       if (!res.ok || !res.text?.trim()) {
@@ -439,6 +446,7 @@ export default function ScriptStep({
       if (blueprint) setLastBlueprint(blueprint);
       onPatchSb({
         storySpine: finalized.storySpine || sb.storySpine || "",
+        ...(finalized.continuityNotes ? { continuityNotes: finalized.continuityNotes } : {}),
         scriptText: finalized.cleanScript,
         segments: finalized.segments,
         scriptApproved: false,
@@ -446,7 +454,7 @@ export default function ScriptStep({
       if (finalized.segments.length > 0) setEditorMode("segments");
       if (!instructionOverride) setReviseNote("");
       setNotice(
-        `Naskah dirombak (${finalized.segments.length || 1} segmen${blueprint ? " · Absolut Plot Twist Baru" : ""}${finalized.autoCompleted ? " · Ending otomatis dilengkapi" : ""}${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}).`,
+        `Naskah berhasil dirangkai ulang (${finalized.segments.length || 1} segmen${blueprint ? " · Benang Merah & Estafet Baru" : ""}${finalized.autoCompleted ? " · Ending otomatis dilengkapi" : ""}${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}).`,
       );
     } catch (err) {
       setError(`Gagal merevisi naskah: ${(err as Error).message}`);
@@ -731,8 +739,8 @@ export default function ScriptStep({
             <SparklesIcon size={15} />
             <span>
               {sb.scriptText.trim()
-                ? "Generate Ulang Naskah Spektakuler + Twist (AI)"
-                : "Generate Naskah Spektakuler + Twist (AI)"}
+                ? "Generate Ulang Naskah Runut + Twist (AI)"
+                : "Generate Naskah Runut + Twist (AI)"}
             </span>
           </button>
         </section>
@@ -772,26 +780,39 @@ export default function ScriptStep({
             </div>
           </div>
 
-          {/* Unified Story Spine (Benang Merah) carried cleanly into every Segment & Storyboard Panel */}
+          {/* Unified Story Spine (Benang Merah) + Flow Location Chain Status */}
           {sb.scriptText.trim() || sb.storySpine?.trim() ? (
             <div className="fieldGroup" style={{ marginBottom: 4 }}>
-              <label className="fieldLabel" htmlFor="sb-story-spine">
-                Benang Merah Cerita (Benih Petunjuk → Konflik Menggelora → Klimaks Spektakuler → Absolut Plot Twist)
-              </label>
+              <div className="metaInline" style={{ justifyContent: "space-between", width: "100%", flexWrap: "wrap", gap: 6 }}>
+                <label className="fieldLabel" htmlFor="sb-story-spine" style={{ margin: 0 }}>
+                  Benang Merah Cerita (Benda Kunci → Eskalasi → Klimaks → Plot Twist)
+                </label>
+                {segments.length >= 2 ? (
+                  <span
+                    className="metaTag mono"
+                    data-tone={coherence.locationCount > 0 && coherence.locationCount <= 2 ? "ok" : "warn"}
+                    title="Semakin sedikit lokasi (ideal 1–2 lokasi), semakin mulus Estafet Frame Akhir antar klip Flow"
+                  >
+                    {coherence.locationCount > 0
+                      ? `${coherence.locationCount} Lokasi · ${coherence.relayPairs}/${segments.length - 1} Sambung Estafet`
+                      : "Lokasi belum diisi"}
+                  </span>
+                ) : null}
+              </div>
               <input
                 id="sb-story-spine"
                 className="input inputSm"
                 value={sb.storySpine || ""}
                 disabled={isBusy}
                 onChange={(e) => onPatchSb({ storySpine: e.target.value })}
-                placeholder="Ringkasan 1 kalimat utuh termasuk Benih Petunjuk, Klimaks & Absolut Plot Twist..."
+                placeholder="Ringkasan 1 kalimat utuh: Tokoh & benda kunci → konflik beruntun → klimaks → plot twist tuntas..."
               />
             </div>
           ) : null}
 
           {lastBlueprint ? (
             <details className="subtleDetails" style={{ marginBottom: 4 }}>
-              <summary>Lihat Cetak Biru Spektakel, Benih Petunjuk &amp; Absolut Plot Twist (Writers&apos; Room)</summary>
+              <summary>Lihat Cetak Biru Benang Merah, Lokasi Tunggal &amp; Plot Twist (Writers&apos; Room)</summary>
               <div className="subtleDetailsBody">
                 <pre style={{ whiteSpace: "pre-wrap", margin: 0, fontSize: 12, lineHeight: 1.5, fontFamily: "inherit" }}>
                   {lastBlueprint}
@@ -800,9 +821,10 @@ export default function ScriptStep({
             </details>
           ) : null}
 
-          {sb.scriptText.trim() && !coherence.ok ? (
+          {sb.scriptText.trim() && (!coherence.ok || coherence.tips.length > 0) ? (
             <div
               className="alertBox"
+              data-tone={!coherence.ok ? "warn" : undefined}
               role="status"
               style={{
                 display: "flex",
@@ -813,18 +835,21 @@ export default function ScriptStep({
               }}
             >
               <div style={{ flex: "1 1 240px" }}>
-                <strong>Cek Alur &amp; Ending:</strong> {coherence.warnings[0]}
-                {coherence.warnings.length > 1 ? ` (+${coherence.warnings.length - 1} catatan lain)` : ""}
+                <strong>{!coherence.ok ? "Cek Benang Merah & Alur:" : "Tips Continuity Flow:"}</strong>{" "}
+                {!coherence.ok ? coherence.warnings[0] : coherence.tips[0]}
+                {!coherence.ok && coherence.warnings.length > 1
+                  ? ` (+${coherence.warnings.length - 1} catatan lain)`
+                  : ""}
               </div>
               <button
                 type="button"
                 className="btn btnSm"
                 disabled={isBusy}
                 onClick={() => void handleReviseScript(STRENGTHEN_SPINE_INSTRUCTION)}
-                title="Rombak total naskah jadi film pendek 5 babak yang segar, spektakuler, menggelora, dan ber-absolut plot twist"
+                title="Rangkai ulang naskah jadi 5 babak beruntun real-time di 1–2 lokasi dengan benang merah kuat & plot twist visual"
               >
                 <SparklesIcon size={13} />
-                <span>Ledakkan Plot Twist &amp; Gelora (AI)</span>
+                <span>Perkuat Benang Merah &amp; Rantai Cerita (AI)</span>
               </button>
             </div>
           ) : null}
@@ -833,8 +858,8 @@ export default function ScriptStep({
             segments.length === 0 ? (
               <div className="segmentEmptyBox">
                 <p>
-                  Belum ada segmen naskah. Klik <strong>Generate Naskah Per-Segmen (AI)</strong> di sebelah kiri, atau
-                  buat segmen manual untuk mulai menulis.
+                  Belum ada segmen naskah. Klik <strong>Generate Naskah Runut + Twist (AI)</strong> di sebelah kiri,
+                  atau buat segmen manual untuk mulai menulis.
                 </p>
                 <div className="actionGroup" style={{ justifyContent: "center" }}>
                   <button
@@ -858,7 +883,9 @@ export default function ScriptStep({
               </div>
             ) : (
               <div className="scriptSegmentList">
-                {segments.map((seg) => {
+                {segments.map((seg, idx) => {
+                  const prevSeg = idx > 0 ? segments[idx - 1] : undefined;
+                  const sameLoc = isSameLocation(prevSeg, seg);
                   const actLabel =
                     seg.index === 1
                       ? genreRule.actTitles[0]
@@ -870,25 +897,47 @@ export default function ScriptStep({
                   return (
                   <article key={seg.id} className="scriptSegmentCard">
                     <div className="scriptSegmentHead">
-                      <div className="metaInline">
+                      <div className="metaInline" style={{ flexWrap: "wrap", gap: 6 }}>
                         <span className="frameIndexPill mono">
                           SEGMEN {String(seg.index).padStart(2, "0")}
                         </span>
                         {actLabel ? <span className="metaTag">{actLabel}</span> : null}
+                        {prevSeg ? (
+                          <span className="metaTag mono" data-tone={sameLoc ? "ok" : "warn"}>
+                            {sameLoc ? "Sambung Estafet" : "Pindah Lokasi"}
+                          </span>
+                        ) : (
+                          <span className="metaTag mono" data-tone="ok">
+                            Pembuka
+                          </span>
+                        )}
                       </div>
 
-                      {segments.length > 1 ? (
-                        <button
-                          type="button"
-                          className="btn btnDanger btnSm btnIcon"
-                          disabled={isBusy}
-                          title={`Hapus Segmen ${seg.index}`}
-                          aria-label={`Hapus Segmen ${seg.index}`}
-                          onClick={() => handleDeleteSegment(seg.id)}
-                        >
-                          <TrashIcon size={13} />
-                        </button>
-                      ) : null}
+                      <div className="actionGroup">
+                        {prevSeg && !sameLoc && prevSeg.locationHint.trim() ? (
+                          <button
+                            type="button"
+                            className="btn btnGhost btnSm"
+                            disabled={isBusy}
+                            onClick={() => handleUpdateSegment(seg.id, { locationHint: prevSeg.locationHint })}
+                            title={`Samakan lokasi dengan Segmen ${prevSeg.index} agar Estafet Frame Akhir aktif`}
+                          >
+                            Samakan Lokasi
+                          </button>
+                        ) : null}
+                        {segments.length > 1 ? (
+                          <button
+                            type="button"
+                            className="btn btnDanger btnSm btnIcon"
+                            disabled={isBusy}
+                            title={`Hapus Segmen ${seg.index}`}
+                            aria-label={`Hapus Segmen ${seg.index}`}
+                            onClick={() => handleDeleteSegment(seg.id)}
+                          >
+                            <TrashIcon size={13} />
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
 
                     <div className="fieldRow">
@@ -906,7 +955,7 @@ export default function ScriptStep({
                         value={seg.locationHint}
                         disabled={isBusy}
                         onChange={(e) => handleUpdateSegment(seg.id, { locationHint: e.target.value })}
-                        placeholder="Lokasi / Waktu (mis. EXT. DERMAGA KAMPUNG - SUBUH)"
+                        placeholder="Lokasi / Waktu (mis. INT. GUDANG TUA - HUJAN MALAM)"
                       />
                     </div>
 
@@ -916,7 +965,7 @@ export default function ScriptStep({
                       value={seg.scriptContent}
                       disabled={isBusy}
                       onChange={(e) => handleUpdateSegment(seg.id, { scriptContent: e.target.value })}
-                      placeholder="Tulis 3–4 kalimat padat penuh aksi fisik, reaksi emosi, dan dialog natural untuk segmen ini..."
+                      placeholder="Tulis 2–3 kalimat padat aksi fisik yang langsung menyambung dari segmen sebelumnya + dialog singkat ≤15 kata..."
                     />
                   </article>
                   );
@@ -946,7 +995,7 @@ export default function ScriptStep({
                 value={sb.scriptText}
                 disabled={isBusy}
                 onChange={(e) => handleRawScriptChange(e.target.value)}
-                placeholder="Klik 'Generate Naskah Per-Segmen (AI)' di sebelah kiri, atau tempel/tulis langsung naskah cerita Anda di sini..."
+                placeholder="Klik 'Generate Naskah Runut + Twist (AI)' di sebelah kiri, atau tempel/tulis langsung naskah cerita Anda di sini..."
               />
             </>
           )}
@@ -965,7 +1014,7 @@ export default function ScriptStep({
                     void handleReviseScript();
                   }
                 }}
-                placeholder="Revisi cepat via AI (mis. bikin klimaks makin gila, ubah twist jadi lebih tak terduga)..."
+                placeholder="Revisi cepat via AI (mis. kunci semua adegan di 1 lokasi, perkuat sambungan & twist akhir)..."
               />
               <button
                 type="button"
@@ -980,10 +1029,10 @@ export default function ScriptStep({
                 className="btn btnSm"
                 disabled={isBusy}
                 onClick={() => void handleReviseScript(STRENGTHEN_SPINE_INSTRUCTION)}
-                title="Rombak total naskah jadi film pendek 5 babak yang spektakuler, segar, menggelora, dan ber-absolut plot twist"
+                title="Rangkai ulang seluruh 5 babak agar 1 benang merah, 1–2 lokasi real-time, anti-loncat, dan ber-absolut plot twist"
               >
                 <SparklesIcon size={13} />
-                <span>Ledakkan Plot Twist &amp; Gelora (AI)</span>
+                <span>Perkuat Benang Merah &amp; Rantai Cerita (AI)</span>
               </button>
             </div>
           ) : null}

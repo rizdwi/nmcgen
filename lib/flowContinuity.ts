@@ -177,6 +177,8 @@ export function buildVoExtractionPrompt(params: {
   segments: StorySegment[];
   assets: StoryAsset[];
   durationSec?: number;
+  storySpine?: string;
+  genreLabel?: string;
 }): { system: string; prompt: string } {
   const budget = voWordBudget(params.durationSec ?? 8);
   const chars = params.assets
@@ -188,22 +190,25 @@ export function buildVoExtractionPrompt(params: {
     .join("\n\n");
   return {
     system:
-      "Kamu adalah Dialogue & Voice-Over Director untuk film pendek AI (Google Flow / Veo). Tugasmu menyusun VO dan dialog per segmen yang singkat, natural, dan muat dalam 1 klip video. Jawab HANYA JSON valid tanpa penjelasan.",
+      "Kamu adalah Dialogue, Narrative Continuity & Voice-Over Director untuk film pendek AI (Google Flow / Veo). Tugasmu memastikan dialog & narasi VO di seluruh segmen membentuk SATU BENANG MERAH CERITA yang runut sebab-akibat, emosional, singkat, dan muat di setiap klip video. Jawab HANYA JSON valid tanpa penjelasan.",
     prompt: [
-      `Proyek: ${params.projectName}`,
+      `Proyek: ${params.projectName}${params.genreLabel ? ` (Tema: ${params.genreLabel})` : ""}`,
+      params.storySpine?.trim() ? `BENANG MERAH CERITA UTUH (WAJIB TERASA DARI KLIP 1 SAMPAI AKHIR):\n${params.storySpine.trim()}` : "",
       chars ? `Karakter:\n${chars}` : "",
       `Naskah per segmen:\n${segText}`,
       "",
-      "ATURAN:",
-      `1. Setiap segmen = 1 klip ${params.durationSec ?? 8} detik. TOTAL kata yang diucapkan per segmen MAKSIMAL ${budget} kata.`,
-      "2. Pertahankan dialog penting dari naskah (boleh dipadatkan), bahasa Indonesia lisan yang natural.",
-      "3. Tambahkan narasi (kind \"narration\") HANYA jika membantu penonton memahami alur/transisi antar segmen.",
-      "4. Nama speaker WAJIB persis sama dengan nama karakter di atas. Jangan menambah tokoh baru.",
-      "5. delivery = cara bicara singkat (mis. \"berbisik panik\", \"tegas\", \"tertawa kecil\").",
-      "6. Tentukan suara unik tiap karakter (usia, gender, warna suara, logat) dan suara narator; suara ini dikunci untuk SEMUA klip.",
+      "ATURAN KETAT RANTAI CERITA & VO:",
+      `1. Setiap segmen = 1 klip ${params.durationSec ?? 8} detik. TOTAL kata yang diucapkan per segmen MAKSIMAL ${budget} kata agar tidak terpotong oleh Veo.`,
+      "2. RANTAI SEBAB-AKIBAT: Kalimat di Segmen 2 harus merespons/melanjutkan Segmen 1, Segmen 3 memperuncing konflik, Segmen 4 menghantam klimaks, dan Segmen 5 meledakkan payoff/twist yang menyahut balik detail Segmen 1!",
+      "3. Pertahankan dialog inti dari naskah (padatkan bila terlalu panjang) dalam bahasa Indonesia lisan yang hidup dan tajam.",
+      "4. Tambahkan 1 baris narasi singkat (kind \"narration\", 5–10 kata) jika membantu menjembatani benang merah agar penonton langsung paham alurnya.",
+      "5. Nama speaker WAJIB persis sama dengan nama karakter di atas. Jangan menambah tokoh baru.",
+      "6. delivery = cara bicara singkat & spesifik (mis. \"berbisik panik\", \"tegas menekan\", \"terengah kaget\").",
+      "7. Kunci suara unik tiap karakter (usia, gender, warna suara) dan suara narator dalam bahasa Inggris singkat untuk SEMUA klip.",
+      "8. Isi juga `continuityNotes` (1 kalimat bahasa Inggris padat, maks 25 kata) mengunci cuaca, pencahayaan, warna ruang, kostum utama & benda benang merah agar semua klip seragam.",
       "",
       "FORMAT JSON:",
-      '{"narratorVoice":"...","voices":[{"name":"Nama","voice":"adult male Indonesian voice, deep, calm"}],"segments":[{"index":1,"lines":[{"kind":"dialogue","speaker":"Nama","delivery":"pelan","text":"..."},{"kind":"narration","text":"..."}]}]}',
+      '{"narratorVoice":"...","continuityNotes":"Steady night rain outside window, dark moody room with warm desk lamp, protagonist keeps exact jacket and key prop","voices":[{"name":"Nama","voice":"adult male Indonesian voice, deep, calm"}],"segments":[{"index":1,"lines":[{"kind":"dialogue","speaker":"Nama","delivery":"pelan","text":"..."},{"kind":"narration","text":"..."}]}]}',
     ]
       .filter(Boolean)
       .join("\n"),
@@ -213,7 +218,7 @@ export function buildVoExtractionPrompt(params: {
 export function parseVoExtractionResponse(
   text: string,
   segments: StorySegment[],
-): { segments: StorySegment[]; voices: VoiceCastEntry[]; narratorVoice?: string } | null {
+): { segments: StorySegment[]; voices: VoiceCastEntry[]; narratorVoice?: string; continuityNotes?: string } | null {
   const rawText = String(text ?? "").replace(/```(?:json)?/gi, "");
   const start = rawText.indexOf("{");
   const end = rawText.lastIndexOf("}");
@@ -227,6 +232,7 @@ export function parseVoExtractionResponse(
   if (!data || typeof data !== "object") return null;
   const obj = data as {
     narratorVoice?: unknown;
+    continuityNotes?: unknown;
     voices?: Array<{ name?: unknown; voice?: unknown }>;
     segments?: Array<{ index?: unknown; lines?: Array<Record<string, unknown>> }>;
   };
@@ -252,7 +258,8 @@ export function parseVoExtractionResponse(
     .map((v) => ({ name: clean(String(v?.name ?? "")), voice: clean(String(v?.voice ?? "")) }))
     .filter((v) => v.name && v.voice);
   const narratorVoice = clean(String(obj.narratorVoice ?? "")) || undefined;
-  return { segments: nextSegments, voices, narratorVoice };
+  const continuityNotes = clean(String(obj.continuityNotes ?? "")) || undefined;
+  return { segments: nextSegments, voices, narratorVoice, continuityNotes };
 }
 
 // ---------------------------------------------------------------------------
@@ -272,21 +279,138 @@ export function detectTimeOfDay(text: string): string | undefined {
   return undefined;
 }
 
+const LOCATION_SUBAREA_NOISE = new Set([
+  "int",
+  "ext",
+  "di",
+  "ke",
+  "dari",
+  "dalam",
+  "luar",
+  "sudut",
+  "dekat",
+  "depan",
+  "belakang",
+  "sisi",
+  "area",
+  "bagian",
+  "tepi",
+  "ujung",
+  "sekitar",
+  "tengah",
+  "pintu",
+  "meja",
+  "jendela",
+  "lantai",
+  "kursi",
+  "samping",
+  "atas",
+  "bawah",
+  "interior",
+  "exterior",
+  "inside",
+  "outside",
+  "corner",
+  "near",
+  "by",
+  "the",
+  "of",
+  "at",
+  "in",
+  "hujan",
+  "gerimis",
+  "kabut",
+  "badai",
+  "cerah",
+  "mendung",
+  "gelap",
+  "rain",
+  "rainy",
+  "fog",
+  "storm",
+  "dark",
+  "subuh",
+  "fajar",
+  "pagi",
+  "siang",
+  "sore",
+  "senja",
+  "petang",
+  "malam",
+  "dawn",
+  "morning",
+  "day",
+  "dusk",
+  "night",
+  "midnight",
+]);
+
 function normalizeLocation(hint: string): string {
   return clean(hint)
     .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
     .replace(/\b(int|ext)\.?\s*/g, "")
-    .replace(/[-–—]\s*(subuh|pagi|siang|sore|senja|malam|tengah malam|dawn|morning|day|dusk|night).*$/i, "")
+    .replace(/[-–—]\s*(hujan|gerimis|kabut|badai|cerah|subuh|fajar|pagi|siang|sore|senja|petang|malam|tengah malam|dawn|morning|day|dusk|night|midnight|rain).*$/i, "")
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
+function locationCoreTokens(hint: string): string[] {
+  const norm = normalizeLocation(hint);
+  if (!norm) return [];
+  const raw = norm.split(" ").filter((w) => w.length >= 2);
+  const filtered = raw.filter((w) => !LOCATION_SUBAREA_NOISE.has(w));
+  return filtered.length > 0 ? filtered : raw;
+}
+
+export function isSameLocationHint(hintA?: string, hintB?: string): boolean {
+  const la = normalizeLocation(hintA ?? "");
+  const lb = normalizeLocation(hintB ?? "");
+  if (!la || !lb) return false;
+  if (la === lb) return true;
+  const ta = locationCoreTokens(hintA ?? "");
+  const tb = locationCoreTokens(hintB ?? "");
+  if (ta.length === 0 || tb.length === 0) return false;
+  const setA = new Set(ta);
+  const setB = new Set(tb);
+  let overlap = 0;
+  for (const tok of setA) if (setB.has(tok)) overlap += 1;
+  const minSize = Math.min(setA.size, setB.size);
+  // Treat as same location if the shorter location's core tokens substantially match
+  // (e.g., "INT. GUDANG TUA - MALAM" vs "INT. SUDUT GUDANG TUA (DEKAT MEJA) - HUJAN MALAM").
+  return overlap === minSize || (minSize >= 2 && overlap / minSize >= 0.65);
+}
+
 export function isSameLocation(a?: StorySegment, b?: StorySegment): boolean {
   if (!a || !b) return false;
-  const la = normalizeLocation(a.locationHint);
-  const lb = normalizeLocation(b.locationHint);
-  return Boolean(la) && la === lb;
+  return isSameLocationHint(a.locationHint, b.locationHint);
+}
+
+/** Counts distinct physical locations across segments using smart location matching. */
+export function countDistinctLocations(segments: StorySegment[]): {
+  count: number;
+  missingCount: number;
+  relayPairs: number;
+  labels: string[];
+} {
+  const groups: string[] = [];
+  let missingCount = 0;
+  let relayPairs = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const hint = clean(segments[i].locationHint);
+    if (i > 0 && isSameLocation(segments[i - 1], segments[i])) {
+      relayPairs += 1;
+    }
+    if (!hint) {
+      missingCount += 1;
+      continue;
+    }
+    if (!groups.some((g) => isSameLocationHint(g, hint))) {
+      groups.push(hint);
+    }
+  }
+  return { count: groups.length, missingCount, relayPairs, labels: groups };
 }
 
 /** Resolves time-of-day per segment, inheriting from the previous segment when unspecified. */
@@ -578,37 +702,44 @@ export function buildFlowDirectorPromptsPrompt(params: {
     .map((a) => `- [${a.category.toUpperCase()}] ${a.name}: ${clip(a.visualDesc || a.roleInScript, 150)}`)
     .join("\n");
   const segList = params.segments
-    .map((s) => {
+    .map((s, idx) => {
       const vo = (s.voLines ?? [])
         .map((l) => (l.kind === "narration" ? `VO: "${l.text}"` : `${l.speaker || "Tokoh"}: "${l.text}"`))
         .join(" | ");
-      return `CLIP ${s.index}/${params.segments.length} — ${s.title}${s.locationHint ? ` | ${s.locationHint}` : ""}\nScript: ${s.scriptContent.trim()}${vo ? `\nSpoken Indonesian: ${vo}` : ""}`;
+      const relayTag =
+        idx === 0
+          ? "OPENING (Ingredients)"
+          : isSameLocation(params.segments[idx - 1], s)
+            ? `SAME LOCATION — DIRECT ESTAFET FROM CLIP ${idx}'S FINAL FRAME`
+            : "LOCATION TRANSITION (Ingredients)";
+      return `CLIP ${s.index}/${params.segments.length} [${relayTag}] — ${s.title}${s.locationHint ? ` | ${s.locationHint}` : ""}\nScript: ${s.scriptContent.trim()}${vo ? `\nSpoken Indonesian: ${vo}` : ""}`;
     })
     .join("\n\n");
 
   return {
     system:
-      "You are an elite Film Director & Veo 3.1 Cinematographer specializing in seamless multi-clip AI short films. Your job is to turn a multi-segment Indonesian story into tightly linked, 100% concrete, filmable ENGLISH single-take shot choreography so Veo executes the exact story plot without jumping or falling back to static asset poses. Reply ONLY with valid JSON.",
+      "You are an elite Film Director & Veo 3.1 Cinematographer specializing in seamless multi-clip AI short films. Your job is to turn a multi-segment Indonesian story into ONE unbroken narrative chain of 100% concrete, filmable ENGLISH single-take shot choreography so Veo executes the exact plot & story thread without jumping, skipping beats, or reverting to static portrait poses. Reply ONLY with valid JSON.",
     prompt: [
       `Film Title: ${params.projectName}`,
-      params.sb.storySpine ? `Master Story Thread (Benang Merah): ${params.sb.storySpine}` : "",
+      params.sb.storySpine ? `Master Story Thread (Benang Merah — EVERY clip must visibly advance this exact arc): ${params.sb.storySpine}` : "",
       `Visual Style: ${params.sb.visualStyle}`,
       params.sb.continuityNotes ? `Continuity Rules: ${params.sb.continuityNotes}` : "",
       assetsList ? `Locked Reference Assets:\n${assetsList}` : "",
       "",
-      `ALL ${params.segments.length} CLIPS (${dur}s each — must read as ONE unbroken continuous film):`,
+      `ALL ${params.segments.length} CLIPS (${dur}s each — must play as ONE seamless continuous short film):`,
       segList,
       "",
-      "CRITICAL VEO 3.1 DIRECTING RULES:",
-      `1. Write startPose, actionPrompt, endPose, and sfx in crisp, concrete, filmable CINEMATIC ENGLISH (zero Indonesian prose inside actionPrompt — spoken Indonesian dialogue is added automatically by the system).`,
-      `2. ONE UNBROKEN SINGLE CAMERA TAKE per ${dur}-second clip. NEVER write cuts, flashbacks, montages, or "cut to" inside one clip. Use one smooth camera movement (e.g., slow dolly push-in, tracking two-shot, steady handheld pan).`,
-      "3. STRICT PHYSICAL BATON-PASS: For every Clip N > 1 in the SAME location, Clip N's `startPose` MUST visually match Clip N-1's `endPose` (same exact character positions, props in hand, lighting, and camera side of the 180-degree line!).",
-      "4. SHOW, DON'T TELL (ZERO ABSTRACT BACKSTORY OR UNREADABLE TINY TEXT): Never write non-visual lore like 'who is the sixth victim's brother' or tiny text/initials Veo cannot draw. Translate EVERY plot beat and twist into unmistakable physical gestures, expressions, props, and lighting cues visible on camera!",
-      "5. KEEP `actionPrompt` TIGHT: 50 to 80 English words ONLY — dense with concrete physical motion, prop interaction, facial emotion, and camera motion so Veo executes every beat cleanly.",
-      "6. Reference characters ONLY by their exact asset names above. Keep exact same outfits & props throughout.",
+      "CRITICAL VEO 3.1 STORY & CONTINUITY DIRECTING RULES:",
+      `1. Write startPose, actionPrompt, endPose, and sfx in crisp, concrete, filmable CINEMATIC ENGLISH (zero Indonesian prose inside actionPrompt — spoken Indonesian dialogue is added automatically). Write \`storyGoal\` in 1 short Indonesian phrase (6–12 words) stating how this clip advances the Benang Merah.`,
+      `2. NO STATIC ASSET POSING / NO SLIDESHOW: NEVER let characters stand still posing at the camera like their reference sheets! Within the first 1 second of every clip, characters MUST already be mid-motion performing a concrete plot action (lunging, opening/sliding/handing a key prop, reacting intensely, running, turning sharply).`,
+      `3. ONE UNBROKEN SINGLE CAMERA TAKE per ${dur}-second clip. NEVER write cuts, flashbacks, montages, or "cut to" inside one clip. Use one smooth, motivated camera movement (slow dolly push-in, tracking two-shot, steady handheld pan).`,
+      "4. STRICT PHYSICAL BATON-PASS & 180-DEGREE BLOCKING: For every clip marked SAME LOCATION, Clip N's `startPose` MUST visually equal Clip N-1's `endPose` (same exact left/right screen positions, same prop in the same hand, same lighting & room layout!).",
+      "5. SHOW, DON'T TELL (ZERO ABSTRACT BACKSTORY OR TINY TEXT): Never write unfilmable lore or microscopic text/initials Veo cannot render. Convert EVERY plot clue and plot twist into unmistakable visual actions, prop interactions, expressions, and lighting shifts!",
+      "6. KEEP `actionPrompt` TIGHT: 50 to 75 English words ONLY — dense with concrete physical motion, prop interaction, facial emotion, and camera motion so Veo hits every story beat cleanly.",
+      "7. Reference characters ONLY by their exact asset names above. Keep exact same outfits & key thread prop throughout.",
       "",
       "STRICT JSON OUTPUT FORMAT:",
-      '{"segments":[{"index":1,"startPose":"10-20 word visual start frame","actionPrompt":"50-80 word single-take concrete physical choreography + camera movement in English","endPose":"10-20 word held final frame handing off to next clip","sfx":"concise ambient & foley sounds"}]}',
+      '{"segments":[{"index":1,"storyGoal":"6-12 kata Indonesia: peran klip ini memajukan benang merah cerita","startPose":"10-18 word visual start frame","actionPrompt":"50-75 word single-take concrete physical choreography + camera movement in English","endPose":"10-18 word held final frame handing off to next clip","sfx":"concise ambient & foley sounds"}]}',
     ]
       .filter(Boolean)
       .join("\n"),
@@ -639,6 +770,7 @@ export function parseFlowDirectorPromptsResponse(
     const actionPrompt = clean(String(item?.actionPrompt ?? ""));
     if (!Number.isFinite(idx) || !actionPrompt) continue;
     byIdx.set(idx, {
+      storyGoal: clean(String(item?.storyGoal ?? "")) || undefined,
       startPose: clean(String(item?.startPose ?? "")),
       actionPrompt,
       endPose: clean(String(item?.endPose ?? "")),

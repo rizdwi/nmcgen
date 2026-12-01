@@ -759,22 +759,23 @@ export default function AnimateStep({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engineTab]);
 
-  const handleCompileFlowDirectorShots = async () => {
+  const handleCompileFlowDirectorShots = async (): Promise<OmniClipPlan[] | null> => {
     if (!textProfile) {
       setGlobalError("Profil AI Teks (Gemini) belum tersedia. Cek Pengaturan AI terlebih dahulu.");
-      return;
+      return null;
     }
-    if (segments.length === 0) return;
+    const curSegs = getStoryboardSegments(latestSbRef.current);
+    if (curSegs.length === 0) return null;
     setDirectingBusy(true);
     setGlobalError("");
     setGlobalNotice(
-      `Sutradara Veo AI sedang merangkai seluruh ${segments.length} klip jadi koreografi 1-take bahasa Inggris yang saling menyambung 1 benang merah...`,
+      `Sutradara Veo AI sedang merangkai seluruh ${curSegs.length} klip jadi koreografi 1-take bahasa Inggris yang saling menyambung 1 benang merah...`,
     );
     try {
       const built = buildFlowDirectorPromptsPrompt({
         projectName: project.name,
         sb: latestSbRef.current,
-        segments,
+        segments: curSegs,
         durationSec: safeDuration,
       });
       const res = await callAi(textProfile, "text", built);
@@ -782,25 +783,49 @@ export default function AnimateStep({
       if (!res.ok || !res.text) {
         throw new Error(res.error || "Gagal menyusun prompt sutradara Veo via AI.");
       }
-      const nextSegments = parseFlowDirectorPromptsResponse(res.text, segments);
+      const nextSegments = parseFlowDirectorPromptsResponse(res.text, curSegs);
       if (!nextSegments) {
         throw new Error("Respons AI tidak berbentuk JSON sutradara yang valid. Coba klik lagi.");
       }
+      const nextSb: StoryboardData = { ...latestSbRef.current, segments: nextSegments };
+      latestSbRef.current = nextSb;
+      const freshPlans = buildOmniClipPlans(
+        { ...project, storyboard: { ...nextSb, frames: orderedFrames } },
+        { mode, durationSec: safeDuration, resolution },
+      );
+      plansRef.current = freshPlans;
       setPromptOverrides({});
       onPatchSb({ segments: nextSegments });
       setGlobalNotice(
-        `Sutradara Veo AI selesai! Seluruh ${nextSegments.length} klip kini memakai prompt kamera 1-take (Inggris) yang ringkas, runut, dan bebas loncatan.`,
+        `Sutradara Veo AI selesai! Seluruh ${nextSegments.length} klip kini memakai rantai koreografi 1-take (Inggris) yang runut 1 benang merah.`,
       );
+      return freshPlans;
     } catch (err) {
       setGlobalError(`Gagal menyusun Prompt Sutradara Veo: ${(err as Error).message}`);
       setGlobalNotice("");
+      return null;
     } finally {
       setDirectingBusy(false);
     }
   };
 
-  const runFlowExtensionClipJob = async (plan: OmniClipPlan): Promise<boolean> => {
+  const runFlowExtensionClipJob = async (
+    planInput: OmniClipPlan,
+    opts?: { skipAutoDirect?: boolean },
+  ): Promise<boolean> => {
     setGlobalError("");
+    let plan = planInput;
+    if (!opts?.skipAutoDirect && !plan.hasFlowShot && textProfile) {
+      setClipState(plan.id, {
+        status: "processing",
+        error: undefined,
+        progressText: "Menyusun Rantai Cerita & Prompt Sutradara Veo (AI) otomatis sebelum render...",
+      });
+      const compiledPlans = await handleCompileFlowDirectorShots();
+      const updated = compiledPlans?.find((p) => p.id === plan.id);
+      if (updated) plan = updated;
+    }
+
     const planIdx = plansRef.current.findIndex((p) => p.id === plan.id);
     const prevPlan = planIdx > 0 ? plansRef.current[planIdx - 1] : null;
 
@@ -895,16 +920,33 @@ export default function AnimateStep({
   };
 
   const handleAnimateAllViaFlowBridge = async () => {
-    if (plans.length === 0) return;
+    if (plansRef.current.length === 0) return;
     const ping = await handleCheckFlowBridge({ silent: false });
     if (!ping?.ok || !ping.flowTabConnected) return;
-
-    const pending = plans.filter((p) => !clipStatesRef.current[p.id]?.blobUrl);
-    const targets = pending.length > 0 ? pending : plans;
 
     flowBridgeCancelRef.current = false;
     setFlowBridgeQueueRunning(true);
     setGlobalError("");
+
+    // Auto-compile chained English single-take Sutradara Veo prompts ONCE for the whole batch if missing!
+    let activePlans = plansRef.current;
+    if (textProfile && activePlans.some((p) => !p.hasFlowShot)) {
+      setGlobalNotice(
+        `Menyusun Rantai Cerita & Prompt Sutradara Veo (AI) untuk seluruh ${activePlans.length} klip sebelum mulai merender...`,
+      );
+      const compiled = await handleCompileFlowDirectorShots();
+      if (compiled && compiled.length > 0) {
+        activePlans = compiled;
+      }
+      if (flowBridgeCancelRef.current) {
+        setFlowBridgeQueueRunning(false);
+        return;
+      }
+    }
+
+    const pending = activePlans.filter((p) => !clipStatesRef.current[p.id]?.blobUrl);
+    const targets = pending.length > 0 ? pending : activePlans;
+
     setGlobalNotice(`Memulai render otomatis ${targets.length} klip berurutan langsung di tab Google Flow...`);
 
     for (const plan of targets) {
@@ -916,7 +958,7 @@ export default function AnimateStep({
     let firstError = "";
     for (const plan of targets) {
       if (flowBridgeCancelRef.current) break;
-      const ok = await runFlowExtensionClipJob(plan);
+      const ok = await runFlowExtensionClipJob(plan, { skipAutoDirect: true });
       if (ok) {
         okCount += 1;
       } else if (!firstError) {
@@ -2383,6 +2425,21 @@ export default function AnimateStep({
                   </div>
                 </div>
 
+                {sb.storySpine?.trim() ? (
+                  <p
+                    className="fieldHint"
+                    style={{
+                      margin: "0 0 8px",
+                      padding: "7px 10px",
+                      borderRadius: 8,
+                      border: "1px solid var(--border)",
+                      background: "var(--surface-2, rgba(255,255,255,0.03))",
+                    }}
+                  >
+                    <strong>Benang Merah:</strong> {sb.storySpine.trim()}
+                  </p>
+                ) : null}
+
                 <div className="fieldRow" style={{ alignItems: "center", gap: 8 }}>
                   <label className="fieldLabel" htmlFor="flow-continuity-notes" style={{ whiteSpace: "nowrap" }}>
                     Aturan Tambahan:
@@ -2735,6 +2792,39 @@ export default function AnimateStep({
                           Belum ada gambar aset ACC. Generate atau unggah 1–3 gambar karakter/lokasi di Tahap 3 (Aset ACC) terlebih dahulu.
                         </p>
                       )}
+
+                      {(() => {
+                        const segObj = segments.find((s) => s.id === plan.segmentId);
+                        const shot = segObj?.flowShot;
+                        if (!shot?.actionPrompt) return null;
+                        return (
+                          <div
+                            className="fieldHint"
+                            style={{
+                              margin: 0,
+                              padding: "6px 9px",
+                              borderRadius: 8,
+                              border: "1px solid var(--border)",
+                              background: "var(--surface-2, rgba(255,255,255,0.03))",
+                              fontSize: 12,
+                              lineHeight: 1.45,
+                            }}
+                          >
+                            {shot.storyGoal ? (
+                              <div>
+                                <strong>Alur:</strong> {shot.storyGoal}
+                              </div>
+                            ) : null}
+                            {shot.startPose || shot.endPose ? (
+                              <div style={{ opacity: 0.85, marginTop: shot.storyGoal ? 2 : 0 }}>
+                                {shot.startPose ? <span><strong>Mulai:</strong> {shot.startPose}</span> : null}
+                                {shot.startPose && shot.endPose ? <span> → </span> : null}
+                                {shot.endPose ? <span><strong>Akhir:</strong> {shot.endPose}</span> : null}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
 
                       {st?.progressText ? (
                         <div className="alertBox" role="status">

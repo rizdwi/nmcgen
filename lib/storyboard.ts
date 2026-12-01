@@ -26,7 +26,13 @@ import {
 import {
   buildLockedIdentityDirective,
   buildScriptCharacterGuide,
+  inferDefaultAnchorProfile,
 } from "./characterAnchor.ts";
+import {
+  countDistinctLocations,
+  extractVoLinesFromSegment,
+  voBudgetStatus,
+} from "./flowContinuity.ts";
 
 export const VALID_SHOT_SIZES: ShotSize[] = ["WS", "MS", "MCU", "CU", "ECU"];
 export const VALID_CAMERA_ANGLES: CameraAngle[] = ["Front", "Side 90", "Rear 3/4", "High", "Low"];
@@ -290,48 +296,65 @@ const SEGMENT_HEADING_RE =
 const STORY_SPINE_LINE_RE =
   /^(?:#{1,3}\s*)?(?:\*\*)?(?:BENANG\s*MERAH|PREMIS(?:\s*UTUH)?|LOGLINE|RINGKASAN\s*CERITA|STORY\s*SPINE)(?:\*\*)?\s*:\s*(.*)$/i;
 
+const CONTINUITY_LINE_RE =
+  /^(?:#{1,3}\s*)?(?:\*\*)?(?:CONTINUITY(?:\s*NOTES|\s*LOCK)?|ATURAN\s*CONTINUITY|KUNCI\s*VISUAL)(?:\*\*)?\s*:\s*(.*)$/i;
+
 /**
- * Extracts an optional `BENANG MERAH: ...` header block placed before `SEGMEN 1`
- * so the unified story spine is stored cleanly without polluting Segment 1.
+ * Extracts optional `BENANG MERAH: ...` and `CONTINUITY: ...` header lines placed before `SEGMEN 1`
+ * so the unified story spine and visual continuity lock are stored cleanly without polluting Segment 1.
  */
 export function extractStorySpineFromScript(rawScript: string): {
   storySpine: string;
+  continuityNotes: string;
   cleanScript: string;
 } {
   const raw = rawScript.replace(/\r\n?/g, "\n").trim();
-  if (!raw) return { storySpine: "", cleanScript: "" };
+  if (!raw) return { storySpine: "", continuityNotes: "", cleanScript: "" };
 
   const lines = raw.split("\n");
   const firstHeadingIdx = lines.findIndex((ln) => SEGMENT_HEADING_RE.test(ln.trim()));
-  const searchEnd = firstHeadingIdx === -1 ? Math.min(lines.length, 8) : firstHeadingIdx;
+  const searchEnd = firstHeadingIdx === -1 ? Math.min(lines.length, 10) : firstHeadingIdx;
 
   const spineLines: string[] = [];
-  let capturing = false;
+  const continuityLines: string[] = [];
+  let mode: "none" | "spine" | "continuity" = "none";
   let capturedEndIdx = -1;
 
   for (let i = 0; i < searchEnd; i++) {
     const trimmed = lines[i].trim();
-    const m = trimmed.match(STORY_SPINE_LINE_RE);
-    if (m) {
-      capturing = true;
-      const tail = (m[1] || "").replace(/^\*+|\*+$/g, "").trim();
+    const mSpine = trimmed.match(STORY_SPINE_LINE_RE);
+    if (mSpine) {
+      mode = "spine";
+      const tail = (mSpine[1] || "").replace(/^\*+|\*+$/g, "").trim();
       if (tail) spineLines.push(tail);
       capturedEndIdx = i;
       continue;
     }
-    if (capturing) {
+    const mCont = trimmed.match(CONTINUITY_LINE_RE);
+    if (mCont) {
+      mode = "continuity";
+      const tail = (mCont[1] || "").replace(/^\*+|\*+$/g, "").trim();
+      if (tail) continuityLines.push(tail);
+      capturedEndIdx = i;
+      continue;
+    }
+    if (mode !== "none") {
       if (!trimmed) {
+        mode = "none";
         capturedEndIdx = i;
-        break;
+        continue;
       }
-      spineLines.push(trimmed.replace(/^\*+|\*+$/g, "").trim());
+      const cleanLine = trimmed.replace(/^\*+|\*+$/g, "").trim();
+      if (mode === "spine") spineLines.push(cleanLine);
+      else continuityLines.push(cleanLine);
       capturedEndIdx = i;
     }
   }
 
   const storySpine = spineLines.join(" ").replace(/\s+/g, " ").trim();
-  if (!storySpine) {
-    return { storySpine: "", cleanScript: raw };
+  const continuityNotes = continuityLines.join(" ").replace(/\s+/g, " ").trim();
+  if (!storySpine && !continuityNotes) {
+    return { storySpine: "", continuityNotes: "", cleanScript: raw };
   }
 
   const remaining =
@@ -339,12 +362,15 @@ export function extractStorySpineFromScript(rawScript: string): {
       ? lines.slice(firstHeadingIdx).join("\n").trim()
       : lines.slice(capturedEndIdx + 1).join("\n").trim();
 
-  return { storySpine, cleanScript: remaining || raw };
+  return { storySpine, continuityNotes, cleanScript: remaining || raw };
 }
 
 export interface StoryCoherenceAudit {
   ok: boolean;
   warnings: string[];
+  locationCount: number;
+  relayPairs: number;
+  tips: string[];
 }
 
 const HOLLOW_ENDING_RE =
@@ -400,24 +426,26 @@ export function isScriptIncompleteOrTruncated(
 }
 
 /**
- * Deterministic check to catch fragmented, aimless, truncated, or off-genre scripts before generating assets/panels.
+ * Deterministic check to catch fragmented, aimless, location-hopping, truncated, or off-genre scripts before VO/Flow.
  */
 export function auditStoryCoherence(
   sb: Pick<StoryboardData, "scriptText" | "segments" | "storySpine" | "frames"> &
     Partial<Pick<StoryboardData, "genre" | "assets">>,
 ): StoryCoherenceAudit {
   const warnings: string[] = [];
+  const tips: string[] = [];
   const text = (sb.scriptText || "").trim();
-  if (!text) return { ok: true, warnings: [] };
+  if (!text) return { ok: true, warnings: [], locationCount: 0, relayPairs: 0, tips: [] };
 
   const rule = getGenreRulebook(sb.genre);
   const segs = sb.segments && sb.segments.length > 0 ? sb.segments : parseScriptIntoSegments(text, [], 2);
   const { storySpine: inlineSpine } = extractStorySpineFromScript(text);
   const hasSpine = Boolean((sb.storySpine || inlineSpine).trim());
+  const locStats = countDistinctLocations(segs);
 
   if (!hasSpine) {
     warnings.push(
-      "Benang Merah cerita belum terkunci. Isi ringkasan 1 kalimat atau klik Ledakkan Plot Twist & Gelora (AI).",
+      "Benang Merah cerita belum terkunci. Isi ringkasan 1 kalimat atau klik Perkuat Benang Merah & Rantai Cerita (AI).",
     );
   }
   if (segs.length < 4) {
@@ -430,8 +458,23 @@ export function auditStoryCoherence(
   if (segs.length > 0) {
     const endingAudit = inspectLastSegmentEnding(segs);
     if (endingAudit.incomplete) {
-      warnings.push(`${endingAudit.reason} Klik "Ledakkan Plot Twist & Gelora (AI)" agar cerita tuntas.`);
+      warnings.push(`${endingAudit.reason} Klik "Perkuat Benang Merah & Rantai Cerita (AI)" agar cerita tuntas.`);
     }
+  }
+
+  // Flow continuity check: missing locations or extreme location-hopping destroys benang merah & Estafet!
+  if (segs.length >= 3 && locStats.missingCount >= 2) {
+    warnings.push(
+      `${locStats.missingCount} segmen belum memiliki label Lokasi/Waktu — isi Lokasi agar Estafet Frame Akhir antar klip bisa menyambung otomatis.`,
+    );
+  } else if (segs.length >= 5 && locStats.count >= 4) {
+    warnings.push(
+      `Terlalu banyak pindah tempat (${locStats.count} lokasi berbeda dalam ${segs.length} klip 8 detik) — video rawan loncat-loncat! Padatkan ke 1–2 lokasi utama agar alur & Estafet mulus.`,
+    );
+  } else if (segs.length >= 4 && locStats.count >= 3) {
+    tips.push(
+      `Ada ${locStats.count} lokasi berbeda. Untuk hasil Google Flow paling menyatu, idealnya fokus di 1–2 lokasi utama agar Estafet Frame Akhir aktif maksimal.`,
+    );
   }
 
   // Detect camera-shot-list scripts ("1. Wide shot... 2. Close-up...") which lack narrative substance
@@ -467,18 +510,56 @@ export function auditStoryCoherence(
     }
   }
 
-  // Verify locked Anchor characters appear in the script
+  // Verify locked Anchor characters appear in the script AND don't vanish mid-story
   const lockedAnchors = (sb.assets ?? []).filter((a) => a.category === "character" && a.isAnchor);
   for (const anc of lockedAnchors) {
     const firstWord = anc.name.trim().split(/\s+/)[0] || "";
-    if (firstWord.length >= 2 && !new RegExp(`\\b${firstWord.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)) {
-      warnings.push(
-        `Karakter Anchor terkunci "${anc.name}" belum disebut di naskah. Pastikan namanya muncul agar tetap dipakai dari awal sampai akhir.`,
-      );
+    if (firstWord.length >= 2) {
+      const nameRe = new RegExp(`\\b${firstWord.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+      if (!nameRe.test(text)) {
+        warnings.push(
+          `Karakter Anchor terkunci "${anc.name}" belum disebut di naskah. Pastikan namanya muncul agar tetap dipakai dari awal sampai akhir.`,
+        );
+      } else if (segs.length >= 4) {
+        let consecutiveMissing = 0;
+        let maxGap = 0;
+        for (const s of segs) {
+          const hay = `${s.title} ${s.scriptContent} ${(s.voLines ?? []).map((l) => `${l.speaker ?? ""} ${l.text}`).join(" ")}`;
+          if (nameRe.test(hay)) consecutiveMissing = 0;
+          else {
+            consecutiveMissing += 1;
+            if (consecutiveMissing > maxGap) maxGap = consecutiveMissing;
+          }
+        }
+        if (maxGap >= 3) {
+          tips.push(
+            `Tokoh utama "${anc.name}" sempat absen ${maxGap} segmen berturut-turut — pertahankan kehadirannya agar benang merah cerita tetap terasa kuat.`,
+          );
+        }
+      }
     }
   }
 
-  return { ok: warnings.length === 0, warnings };
+  // Advisory check for overlong spoken lines per 8s Flow clip
+  const longVoSegs = segs
+    .filter((s) => {
+      const lines = s.voLines && s.voLines.length > 0 ? s.voLines : extractVoLinesFromSegment(s, sb.assets ?? []);
+      return voBudgetStatus(lines, 8).words > 18;
+    })
+    .map((s) => s.index);
+  if (longVoSegs.length > 0) {
+    tips.push(
+      `Dialog/VO di Segmen ${longVoSegs.join(", ")} cukup panjang (>18 kata) untuk klip 8 detik — padatkan di Tahap 2 (VO) agar tidak terpotong di Veo.`,
+    );
+  }
+
+  return {
+    ok: warnings.length === 0,
+    warnings,
+    locationCount: locStats.count,
+    relayPairs: locStats.relayPairs,
+    tips,
+  };
 }
 
 export function parseScriptIntoSegments(
@@ -655,14 +736,22 @@ export function reindexStoryboardFrames(frames: StoryFrame[], segments: StorySeg
 }
 
 // ============================================================================
-// STEP 1: WRITERS' ROOM (Fresh Idea Spark -> Twist Blueprint -> 5-Act Spectacular Script)
+// STEP 1: WRITERS' ROOM (Fresh Idea Spark -> Continuity & Twist Blueprint -> 5-Act Chained Script)
 // ============================================================================
 
 const ANTI_CLICHE_SPECTACLE_RULES = [
   "ANTI-KLISE WAJIB: DILARANG memakai twist basi pasaran AI ('ternyata semua cuma mimpi', 'terbangun di rumah sakit', 'ternyata tokoh utamanya sudah mati / nama di nisan', 'lampu padam lalu gelap', atau 'bersambung') KECUALI diminta eksplisit oleh pengguna.",
   "NAMA SEGAR: Jika tidak ada Karakter Anchor atau nama pilihan pengguna, hindari nama klise AI (Aris, Bima, Raka, Nadia, Sari) — gunakan nama Indonesia yang segar & berkarakter (mis. Damar, Kirana, Genta, Laras, Mahesa, Sekar, Tala, Cakra, Wening, Jaka, Runa, Naufal).",
-  "CHEKHOV'S GUN (WAJIB): Tanam 1-2 detail konkret yang tampak polos di SEGMEN 1-2 (benda, angka, kebiasaan, pantulan, atau kalimat sepele) yang di SEGMEN 5 meledak maknanya menjadi ABSOLUT PLOT TWIST 180 derajat!",
-  "SPEKTAKEL & GELORA: Setiap segmen wajib terasa seperti film pendek kelas festival/viral — visual memukau penuh gerak kinetik, kontras cahaya/skala dramatis, taruhan tinggi yang bikin deg-degan, dan dialog tajam penuh subteks.",
+  "CHEKHOV'S GUN / BENDA BENANG MERAH (WAJIB): Tanam 1 benda fisik/detail konkret yang tampak polos di SEGMEN 1, terus dipakai/berpindah di SEGMEN 2–4, lalu di SEGMEN 5 meledak maknanya menjadi ABSOLUT PLOT TWIST 180 derajat!",
+  "SPEKTAKEL & GELORA: Setiap segmen wajib terasa seperti film pendek kelas festival — visual memukau penuh aksi fisik kinetik, kontras cahaya dramatis, taruhan tinggi, dan dialog tajam penuh subteks.",
+];
+
+const FLOW_CONTINUOUS_STORY_RULES = [
+  "KESATUAN LOKASI & WAKTU (WAJIB UNTUK VIDEO FLOW): Seluruh 5 segmen (~40 detik = 5 klip × 8 dtk) WAJIB berlangsung di 1 LOKASI UTAMA (atau maksimal 2 lokasi bersebelahan) dalam 1 garis waktu beruntun (real-time) dengan cuaca & pencahayaan konsisten. DILARANG loncat ke 4–5 tempat/hari berbeda!",
+  "HEADER LOKASI PERSIS IDENTIK: Untuk segmen yang masih berada di ruangan/tempat sama, WAJIB tulis teks `EXT./INT. LOKASI - WAKTU` PERSIS SAMA huruf-per-huruf (jangan ubah-ubah ejaan/sub-area di header) agar mode Estafet Frame Akhir antar klip menyambung mulus tanpa loncatan!",
+  "ESTAFET SEBAB-AKIBAT (AKHIR N -> AWAL N+1): Kalimat pertama SEGMEN 2, 3, 4, dan 5 WAJIB melanjutkan langsung secara fisik dari posisi tubuh, benda di tangan, dan reaksi terakhir segmen sebelumnya — DILARANG time-skip acak atau memulai adegan berdiri sendiri!",
+  "TOKOH INTI TETAP (2–3 TOKOH MAKS): Pertahankan 2–3 tokoh inti yang sama dari SEGMEN 1 sampai SEGMEN 5; jangan memunculkan tokoh figuran acak yang tiba-tiba hilang.",
+  "100% FILMABLE & DIALOG PAS 8 DETIK: Maksimal 12–15 kata ucapan total (dialog/narasi) per segmen agar tidak terpotong di klip Veo 8 detik. DILARANG menulis latar belakang abstrak yang tak terlihat kamera atau teks mikro/inisial kecil yang tak terbaca video — terjemahkan semua konflik & twist ke gerak fisik, ekspresi, benda, cahaya, dan dialog singkat!",
 ];
 
 /**
@@ -677,19 +766,19 @@ export function buildFreshIdeaSparkPrompt(params: {
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const seed = (params.seedTopic ?? "").trim();
   return {
-    system: `${rule.scriptSystemRole} Kamu adalah Showrunner film pendek pemenang festival yang ahli meracik premis SUPER FRESH, belum pernah terpikirkan, visualnya spektakuler, emosinya menggelora, dan menyimpan ABSOLUT PLOT TWIST tak tertebak.`,
+    system: `${rule.scriptSystemRole} Kamu adalah Showrunner film pendek pemenang festival yang ahli meracik premis SUPER FRESH, terfokus di 1–2 lokasi real-time yang intens, punya 1 benda benang merah kuat, visual memukau, dan ABSOLUT PLOT TWIST tak tertebak.`,
     prompt: [
-      `Ciptakan 1 konsep film pendek (35-45 detik) yang SEGAR, SPEKTAKULER, dan BER-PLOT TWIST ABSOLUT untuk tema: ${rule.label}.`,
-      seed ? `Gunakan/kembangkan secara liar dari kata kunci pengguna ini: "${seed}"` : "",
+      `Ciptakan 1 konsep film pendek (40 detik · 5 klip × 8 dtk) yang SEGAR, RUNUT, SPEKTAKULER, dan BER-PLOT TWIST ABSOLUT untuk tema: ${rule.label}.`,
+      seed ? `Gunakan/kembangkan secara tajam dari kata kunci pengguna ini: "${seed}"` : "",
       castBlock ? `Wajib libatkan Karakter Tetap (Anchor) berikut:\n${castBlock}` : "",
       "",
       "Syarat WAJIB:",
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r, i) => `${i + 1}. ${r}`),
-      `5. Pastikan premisnya langsung punya pancingan visual memukau di detik ke-1, konflik makin menggelora, dan menyimpan rahasia pembalik 180 derajat yang cerdas.`,
+      `5. FOKUS 1 LOKASI UTAMA (atau maks 2 lokasi berdekatan), 2–3 tokoh inti, dan 1 benda benang merah konkret yang tampil dari detik ke-1 sampai twist detik ke-40 agar cerita 100% menyambung tanpa loncat-loncat.`,
       "",
       "Balas HANYA dalam format persis 2 bagian ini tanpa pengantar:",
       "JUDUL: [Judul keren, kuat, 2-4 kata]",
-      "IDE: [2-3 kalimat padat bahasa Indonesia berisi tokoh unik, situasi spektakuler, taruhan mendesak, dan inti plot twist dahsyat yang membalik semuanya di akhir]",
+      "IDE: [2-3 kalimat padat bahasa Indonesia berisi 2-3 tokoh inti, 1 lokasi utama & waktu/cuaca tunggal, 1 benda benang merah, konflik beruntun real-time, dan inti plot twist dahsyat di akhir]",
     ]
       .filter(Boolean)
       .join("\n"),
@@ -716,9 +805,8 @@ export function parseFreshIdeaSparkResponse(raw: string): { title: string; idea:
 }
 
 /**
- * Pass 1 (Writers' Room Architect): Rejects obvious clichés and engineers a fresh,
- * high-concept spectacle blueprint with planted Chekhov's Guns and an Absolute Plot Twist
- * BEFORE writing Segment 1.
+ * Pass 1 (Writers' Room Continuity & Twist Architect): Locks spatial/temporal unity (1-2 locations max),
+ * core cast, recurring thread prop, exact 5-step causal chain, and an Absolute Plot Twist BEFORE writing Segment 1.
  */
 export function buildStoryBlueprintPrompt(params: {
   projectName: string;
@@ -730,25 +818,27 @@ export function buildStoryBlueprintPrompt(params: {
   const rule = getGenreRulebook(params.genre);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   return {
-    system: `${rule.scriptSystemRole} Kamu berperan sebagai SHOWRUNNER & PLOT TWIST ARCHITECT (gaya Black Mirror, Love Death + Robots, Christopher Nolan, Joko Anwar). Tugasmu BUKAN menulis naskah dulu, melainkan merancang CETAK BIRU cerita yang paling segar, spektakuler, menggelora, dan ber-ABSOLUT PLOT TWIST sebelum penulis skenario bekerja.`,
+    system: `${rule.scriptSystemRole} Kamu berperan sebagai SHOWRUNNER, CONTINUITY ARCHITECT & PLOT TWIST DIRECTOR (gaya Black Mirror, Christopher Nolan, Joko Anwar). Tugasmu BUKAN menulis naskah dulu, melainkan mengunci LOKASI TUNGGAL/TERBATAS, TOKOH INTI, BENDA BENANG MERAH, RANTAI SEBAB-AKIBAT 5 BABAK REAL-TIME, dan ABSOLUT PLOT TWIST VISUAL sebelum penulis skenario bekerja.`,
     prompt: [
-      `Rancang Cetak Biru Spektakel & Absolut Plot Twist untuk film pendek "${params.projectName}" (Tema: ${rule.label}).`,
+      `Rancang Cetak Biru Benang Merah & Absolut Plot Twist untuk film pendek 40 detik "${params.projectName}" (Tema: ${rule.label}).`,
       `Ide / premis pengguna:\n${params.idea.trim()}`,
       params.existingScript?.trim()
-        ? `\nDraf lama yang masih terasa datar/aneh (ROMBAK TOTAL agar jauh lebih spektakuler, segar, dan mengejutkan!):\n${params.existingScript.trim().slice(0, 1400)}`
+        ? `\nDraf lama yang masih terasa loncat/kurang menyatu (ROMBAK TOTAL jadi 1 rantai sebab-akibat ketat di 1–2 lokasi saja!):\n${params.existingScript.trim().slice(0, 1400)}`
         : "",
       castBlock ? `\nKARAKTER TETAP (ANCHOR) YANG WAJIB DIPAKAI:\n${castBlock}` : "",
       "",
-      "Prinsip Wajib Showrunner:",
+      "Prinsip Wajib Continuity & Showrunner:",
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r, i) => `${i + 1}. ${r}`),
-      `5. Sesuaikan penuh dengan struktur tema ${rule.label}: ${rule.actTitles.join(" -> ")}.`,
+      ...FLOW_CONTINUOUS_STORY_RULES.slice(0, 3).map((r, i) => `${i + 5}. ${r}`),
+      `8. Sesuaikan penuh dengan struktur tema ${rule.label}: ${rule.actTitles.join(" -> ")}.`,
       "",
-      "Balas RINGKAS & TAJAM (maksimal 180 kata) dengan persis 5 label ini:",
-      "KLISE YANG DIBUANG: [Sebutkan 2 arah cerita/twist paling basi yang langsung kita buang ke tong sampah]",
-      "KONSEP SEGAR & SPEKTAKULER: [Sudut pandang orisinal yang memukau mata & bikin penonton langsung terpaku]",
-      "BENIH PETUNJUK (SEGMEN 1-2): [1-2 detail visual/dialog konkret yang tampak polos di awal namun jadi bom waktu twist]",
-      "GELORA & KLIMAKS MEMUKAU (SEGMEN 3-4): [Eskalasi taruhan tinggi + momen klimaks paling menggetarkan & sinematik]",
-      "ABSOLUT PLOT TWIST (SEGMEN 5): [Pembalikan 180 derajat yang mengubah total arti Benih Petunjuk di Segmen 1 dalam 1 adegan visual akhir & 1 kalimat penutup maut]",
+      "Balas RINGKAS & TAJAM (maksimal 220 kata) dengan persis 6 label ini:",
+      "KLISE YANG DIBUANG: [2 arah cerita/twist basi yang langsung kita buang]",
+      "LOKASI & WAKTU TUNGGAL: [Tepat 1 lokasi utama (atau maks 2 bersebelahan) + 1 waktu/cuaca konsisten, mis. INT. RUANG KONTROL STASIUN - HUJAN MALAM]",
+      "TOKOH INTI & BENIH PETUNJUK (BENDA BENANG MERAH): [2–3 tokoh inti + 1 objek fisik kunci yang tampil terus dari Segmen 1 sampai Segmen 5]",
+      "RANTAI ESTAFET 5 BABAK: [S1: aksi awal & tanam benda -> S2: akibat langsung S1 -> S3: krisis memuncak dari S2 -> S4: klimaks konfrontasi fisik -> S5: pembalikan visual benda S1]",
+      "KLIMAKS PUNCAK (SEGMEN 4): [1 aksi fisik & emosional paling menggetarkan yang 100% terlihat kamera]",
+      "ABSOLUT PLOT TWIST VISUAL (SEGMEN 5): [Pembalikan 180 derajat yang terlihat jelas lewat gerak & benda S1 + 1 kalimat penutup maut (tanpa teks mikro/backstory abstrak)]",
     ]
       .filter(Boolean)
       .join("\n"),
@@ -768,7 +858,7 @@ export function buildGenerateScriptPrompt(params: {
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const blueprint = (params.storyBlueprint ?? "").trim();
   return {
-    system: `${rule.scriptSystemRole} Fokus menulis naskah film pendek 35-45 detik yang SPEKTAKULER, SEGAR, MENGGELORA, punya KLIMAKS PUNCAK memukau, dan ditutup ABSOLUT PLOT TWIST yang 100% tuntas dan bikin penonton merinding/ternganga. DILARANG menulis daftar instruksi kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') di dalam naskah, dan wajib mematuhi seluruh aturan tema ${rule.label}.`,
+    system: `${rule.scriptSystemRole} Fokus menulis naskah film pendek 40 detik (5 klip × 8 dtk) yang 100% RUNUT, punya SATU BENANG MERAH KOKOH dari detik ke-1 sampai detik ke-40, berlangsung beruntun (real-time) di 1–2 lokasi saja agar video Google Flow menyambung mulus tanpa loncat-loncat, dan ditutup ABSOLUT PLOT TWIST visual yang tuntas. DILARANG menulis instruksi kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') di dalam naskah.`,
     prompt: [
       `Tulis naskah film pendek lengkap berbahasa Indonesia untuk proyek berjudul "${params.projectName}".`,
       `Tema / Genre Video: ${rule.label} (${rule.voiceBalanceLabel})`,
@@ -779,29 +869,29 @@ export function buildGenerateScriptPrompt(params: {
         ? `\nKARAKTER TETAP (ANCHOR) YANG WAJIB DIPAKAI DI NASKAH INI (JANGAN GANTI NAMA, SIFAT, ATAU KOSTUMNYA):\n${castBlock}`
         : "",
       blueprint
-        ? `\nCETAK BIRU SPEKTAKEL & ABSOLUT PLOT TWIST (WAJIB DIEKSEKUSI PERSIS — TANAM BENIH PETUNJUK DI SEGMEN 1-2 & LEDAKKAN TWIST DI SEGMEN 5):\n${blueprint}`
+        ? `\nCETAK BIRU SPEKTAKEL & ABSOLUT PLOT TWIST (WAJIB DIEKSEKUSI PERSIS — JANGAN UBAH LOKASI, TOKOH, ATAU RANTAI ESTAFETNYA):\n${blueprint}`
         : "",
       "",
-      `Aturan WAJIB Film Pendek Spektakuler Tema ${rule.label} (5 Babak Utuh + Klimaks Memukau + Absolut Plot Twist):`,
-      `1. Baris PALING ATAS (sebelum SEGMEN 1) WAJIB mengunci cetak biru alur, klimaks, dan plot twist dalam 1 kalimat dengan format persis:`,
-      `   BENANG MERAH: [Tokoh & Benih Petunjuk] -> [Konflik Menggelora] -> [Klimaks Puncak Spektakuler] -> [Absolut Plot Twist Tuntas yang Membalik Segmen 1].`,
-      `2. Bagi naskah menjadi TEPAT 5 SEGMEN berurutan yang saling menyambung sebab-akibat (total film pendek ~40 detik, ~7-9 detik/segmen) dengan format header persis:`,
+      `Aturan WAJIB Film Pendek Runut & Anti-Loncat Tema ${rule.label} (5 Babak Utuh + Estafet Real-Time):`,
+      `1. DUA BARIS PALING ATAS (sebelum SEGMEN 1) WAJIB ditulis persis dalam format ini:`,
+      `   BENANG MERAH: [Tokoh & Benda Kunci] -> [Pemicu S1] -> [Eskalasi S2-S3] -> [Klimaks Puncak S4] -> [Absolut Plot Twist Tuntas S5 yang Membalik S1].`,
+      `   CONTINUITY: [1 kalimat Inggris padat mengunci cuaca, arah cahaya, warna ruang, kostum tokoh utama, dan benda kunci yang sama di seluruh 5 klip].`,
+      `2. Bagi naskah menjadi TEPAT 5 SEGMEN berurutan (total ~40 detik, 8 detik/segmen) dengan format header persis:`,
       `   SEGMEN 1 — Judul Singkat | EXT./INT. LOKASI SPESIFIK - WAKTU/ERA`,
       `   Alur 5 babak wajib: ${rule.actTitles.join(" -> ")}`,
       ...rule.scriptRules.map((r) => `   - ${r}`),
-      `3. Kaidah Pacing Film Pendek Spektakuler (WAJIB):`,
-      `   - Tulis isi setiap segmen dalam 3 sampai 4 kalimat PADAT penuh aksi fisik kinetik, visual memukau, gejolak emosi, dan dialog tajam penuh subteks (JANGAN deskripsi pasif bertele-tele).`,
-      `   - SEGMEN 1 langsung meledak dari detik pertama (in media res) sambil menanam 1 detail kecil konkret (Chekhov's Gun) secara natural.`,
-      `   - SEGMEN 2 sampai 4 wajib berupa eskalasi SEBAB-AKIBAT yang makin cepat dan menggelora hingga mencapai Klimaks Puncak paling memukau di SEGMEN 4.`,
-      `   - SEGMEN 5 WAJIB meledakkan ABSOLUT PLOT TWIST 180 derajat yang membalik makna detail SEGMEN 1 secara logis & tuntas dalam 1 citra visual pamungkas + 1 kalimat penutup berbekas! DILARANG menggantung atau terpotong!`,
+      `3. ATURAN ANTI-LONCAT & ESTAFET REAL-TIME (WAJIB DIPATUHI):`,
+      ...FLOW_CONTINUOUS_STORY_RULES.map((r) => `   - ${r}`),
+      `4. Kaidah Pacing Per Segmen:`,
+      `   - Tulis isi setiap segmen dalam 2 sampai 3 kalimat PADAT berisi aksi fisik langsung yang menyambung dari akhir segmen sebelumnya + 1 dialog/narasi singkat tajam (total ucapan ≤ 15 kata per segmen).`,
+      `   - Pisahkan jelas suara Narator (` + "`Narator: \"...\"`" + `) dan dialog lisan tokoh (` + "`NamaTokoh: \"...\"`" + `).`,
       `   - DILARANG menulis istilah kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus')!`,
-      `4. Pisahkan jelas antara suara Narator (` + "`Narator: \"...\"`" + `) dan dialog lisan tokoh (` + "`NamaTokoh: \"...\"`" + `) agar lip-sync dan narasi otomatis akurat.`,
       `5. Standar Orisinalitas & Anti-Klise:`,
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r) => `   - ${r}`),
       `6. Larangan keras untuk tema ${rule.label}:`,
       ...rule.forbiddenRules.map((f) => `   - ${f}`),
-      `7. Saat tokoh, lokasi, atau benda penting pertama kali muncul, selipkan ciri visual konkretnya secara singkat dan alami di dalam aksi (umur, pakaian & warna, bentuk benda, waktu/era yang konsisten).`,
-      `8. Balas langsung mulai dari baris BENANG MERAH: dilanjutkan SEGMEN 1 sampai SEGMEN 5 lengkap sampai kalimat penutup terakhir tanpa terpotong, tanpa kata pengantar atau penutup.`,
+      `7. Saat tokoh, lokasi, atau benda kunci pertama kali muncul di SEGMEN 1, selipkan ciri visual konkretnya secara singkat (umur, pakaian & warna, bentuk benda, waktu/cuaca) lalu JAGA KONSISTEN hingga SEGMEN 5.`,
+      `8. Balas langsung mulai dari baris BENANG MERAH: dilanjutkan CONTINUITY: lalu SEGMEN 1 sampai SEGMEN 5 lengkap sampai titik terakhir tanpa pengantar.`,
     ]
       .filter(Boolean)
       .join("\n"),
@@ -822,7 +912,7 @@ export function buildReviseScriptPrompt(params: {
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const blueprint = (params.storyBlueprint ?? "").trim();
   return {
-    system: `${rule.scriptSystemRole} Kamu bertugas sebagai Story Doctor & Plot-Twist Specialist yang merombak naskah sesuai instruksi pengguna agar SPEKTAKULER, SEGAR, MENGGELORA, punya Benih Petunjuk di Segmen 1-2, KLIMAKS PUNCAK memukau di Segmen 4, dan ABSOLUT PLOT TWIST tuntas di Segmen 5 sesuai tema ${rule.label} (${rule.actTitles.join(" -> ")}).`,
+    system: `${rule.scriptSystemRole} Kamu bertugas sebagai Story Doctor, Continuity Supervisor & Plot-Twist Specialist yang merombak naskah sesuai instruksi pengguna agar 100% RUNUT, punya SATU BENANG MERAH KOKOH di 1–2 lokasi real-time (tanpa loncat-loncat), dengan estafet sebab-akibat ketat (Akhir N -> Awal N+1), KLIMAKS PUNCAK di Segmen 4, dan ABSOLUT PLOT TWIST visual tuntas di Segmen 5 sesuai tema ${rule.label}.`,
     prompt: [
       `Judul proyek: ${params.projectName}`,
       `Tema / Genre: ${rule.label} (${rule.voiceBalanceLabel})`,
@@ -830,19 +920,19 @@ export function buildReviseScriptPrompt(params: {
       params.storySpine?.trim() ? `Benang merah saat ini: ${params.storySpine.trim()}` : "",
       castBlock ? `Karakter Tetap (Anchor) yang WAJIB dipertahankan:\n${castBlock}` : "",
       blueprint
-        ? `CETAK BIRU SPEKTAKEL & ABSOLUT PLOT TWIST BARU (WAJIB DIEKSEKUSI PERSIS):\n${blueprint}`
+        ? `CETAK BIRU BENANG MERAH & PLOT TWIST BARU (WAJIB DIEKSEKUSI PERSIS):\n${blueprint}`
         : "",
       `Instruksi revisi dari pengguna:\n${params.instruction.trim()}`,
       `Naskah saat ini:\n${params.currentScript.trim()}`,
       "",
       `Aturan revisi wajib tema ${rule.label}:`,
-      `1. Awali baris pertama dengan \`BENANG MERAH: [Tokoh & Benih Petunjuk] -> [Konflik Menggelora] -> [Klimaks Puncak Spektakuler] -> [Absolut Plot Twist Tuntas]\` sesuai alur ${rule.actTitles.join(" -> ")}.`,
-      "2. Gunakan struktur TEPAT 5 SEGMEN (`SEGMEN 1` sampai `SEGMEN 5`) dengan header persis `SEGMEN N — Judul | EXT./INT. LOKASI - WAKTU/ERA` (3–4 kalimat padat penuh aksi kinetik, spektakel visual, & dialog tajam per segmen).",
-      "3. Tanam 1-2 Benih Petunjuk polos di SEGMEN 1-2, hadirkan KLIMAKS PUNCAK paling memukau di SEGMEN 4, lalu ledakkan ABSOLUT PLOT TWIST 180 derajat yang tuntas di SEGMEN 5.",
-      "4. Hapus istilah teknis kamera ('Wide shot', 'Close-up', 'Kamera fokus') dan pisahkan jelas `Narator: \"...\"` vs `NamaTokoh: \"...\"`.",
-      ...ANTI_CLICHE_SPECTACLE_RULES.slice(0, 2).map((r, i) => `${i + 5}. ${r}`),
-      ...rule.forbiddenRules.map((f, i) => `${i + 7}. ${f}`),
-      "Balas langsung mulai dari `BENANG MERAH:` lalu `SEGMEN 1` sampai `SEGMEN 5` lengkap sampai kalimat terakhir tanpa kata pengantar.",
+      `1. Awali dengan DUA baris header persis:\n   BENANG MERAH: [Tokoh & Benda Kunci] -> [Pemicu S1] -> [Eskalasi S2-S3] -> [Klimaks Puncak S4] -> [Absolut Plot Twist Tuntas S5]\n   CONTINUITY: [1 kalimat Inggris padat mengunci cuaca, cahaya, warna ruang, kostum & benda kunci untuk semua 5 klip]`,
+      "2. Gunakan struktur TEPAT 5 SEGMEN (`SEGMEN 1` sampai `SEGMEN 5`) dengan header persis `SEGMEN N — Judul | EXT./INT. LOKASI - WAKTU/ERA` (2–3 kalimat padat aksi fisik + dialog tajam ≤ 15 kata per segmen).",
+      ...FLOW_CONTINUOUS_STORY_RULES.map((r, i) => `${i + 3}. ${r}`),
+      "8. Hapus istilah teknis kamera ('Wide shot', 'Close-up', 'Kamera fokus') dan pisahkan jelas `Narator: \"...\"` vs `NamaTokoh: \"...\"`.",
+      ...ANTI_CLICHE_SPECTACLE_RULES.slice(0, 2).map((r, i) => `${i + 9}. ${r}`),
+      ...rule.forbiddenRules.map((f, i) => `${i + 11}. ${f}`),
+      "Balas langsung mulai dari `BENANG MERAH:` lalu `CONTINUITY:` lalu `SEGMEN 1` sampai `SEGMEN 5` lengkap tanpa kata pengantar.",
     ]
       .filter(Boolean)
       .join("\n\n"),
@@ -860,7 +950,7 @@ export function buildCompleteScriptEndingPrompt(params: {
   const rule = getGenreRulebook(params.genre);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   return {
-    system: `${rule.scriptSystemRole} Kamu adalah Story Doctor darurat yang melengkapi naskah film pendek yang terpotong, kurang segmen, atau menggantung agar menjadi 5 babak spektakuler yang punya KLIMAKS PUNCAK memukau dan ABSOLUT PLOT TWIST 100% TUNTAS.`,
+    system: `${rule.scriptSystemRole} Kamu adalah Story Doctor & Continuity Supervisor yang melengkapi naskah film pendek yang terpotong/menggantung agar menjadi 5 babak beruntun real-time di 1–2 lokasi saja dengan KLIMAKS PUNCAK dan ABSOLUT PLOT TWIST 100% TUNTAS.`,
     prompt: [
       `Naskah film pendek "${params.projectName}" (Tema: ${rule.label}) berikut ini TERPOTONG, BELUM SELESAI, atau ENDING-NYA MENGGANTUNG.`,
       params.idea.trim() ? `Ide awal pengguna:\n${params.idea.trim()}` : "",
@@ -869,11 +959,11 @@ export function buildCompleteScriptEndingPrompt(params: {
       `Draf naskah yang belum tuntas:\n${params.incompleteScript.trim()}`,
       "",
       `Tugasmu SEKARANG:`,
-      `1. Pertahankan tokoh, lokasi, waktu, dan premis terbaik dari draf di atas.`,
-      `2. Tulis ulang & LENGKAPI menjadi naskah film pendek utuh TEPAT 5 SEGMEN (${rule.actTitles.join(" -> ")}):`,
+      `1. Pertahankan tokoh inti, lokasi utama, waktu, dan benda kunci terbaik dari draf di atas (maks 1–2 lokasi saja dengan header lokasi PERSIS IDENTIK untuk segmen yang satu tempat).`,
+      `2. Tulis ulang & LENGKAPI menjadi naskah film pendek utuh TEPAT 5 SEGMEN beruntun real-time (${rule.actTitles.join(" -> ")}):`,
       ...rule.scriptRules.map((r) => `   - ${r}`),
-      `3. Pastikan SEGMEN 4 adalah KLIMAKS PUNCAK paling spektakuler dan SEGMEN 5 adalah ABSOLUT PLOT TWIST TUNTAS yang membalik detail awal dengan kalimat final sempurna (tanpa '...', tanpa 'bersambung', tanpa ending klise/gelap/mimpi).`,
-      `4. Awali dengan baris \`BENANG MERAH: [Tokoh & Benih Petunjuk] -> [Konflik Menggelora] -> [Klimaks Spektakuler] -> [Absolut Plot Twist Tuntas]\`, lalu \`SEGMEN 1\` sampai \`SEGMEN 5\` masing-masing 3–4 kalimat padat penuh aksi & dialog.`,
+      `3. Pastikan akhir Segmen N langsung memicu kalimat pertama Segmen N+1 (estafet sebab-akibat ketat), SEGMEN 4 adalah KLIMAKS PUNCAK, dan SEGMEN 5 adalah ABSOLUT PLOT TWIST TUNTAS (tanpa '...', tanpa 'bersambung', tanpa ending klise/gelap/mimpi).`,
+      `4. Awali dengan baris \`BENANG MERAH:\` dan \`CONTINUITY:\`, lalu \`SEGMEN 1\` sampai \`SEGMEN 5\` masing-masing 2–3 kalimat padat + dialog ≤ 15 kata.`,
       `5. Balas langsung mulai dari \`BENANG MERAH:\` sampai akhir \`SEGMEN 5\` tanpa kata pengantar.`,
     ]
       .filter(Boolean)
@@ -882,7 +972,7 @@ export function buildCompleteScriptEndingPrompt(params: {
 }
 
 // ============================================================================
-// STEP 2: SCRIPT -> ASSETS & CHARACTERS (Strict grounding, preserves Anchors)
+// STEP 3: SCRIPT -> FLOW-LEAN ASSETS & CHARACTERS (2-4 Core Assets, Auto-Anchor)
 // ============================================================================
 
 export function buildExtractAssetsFromScriptPrompt(params: {
@@ -898,21 +988,21 @@ export function buildExtractAssetsFromScriptPrompt(params: {
     .map((a) => `${a.name} (${a.visualDesc.slice(0, 100)})`);
   return {
     system:
-      "Kamu adalah Art Director & Continuity Supervisor. Tugasmu mengekstrak daftar lengkap Karakter, Lokasi, dan Properti penting LANGSUNG dari naskah dengan pencahayaan/waktu/era yang 100% konsisten. DILARANG mengarang tokoh, lokasi, atau benda yang tidak ada di naskah. Balas HANYA JSON array valid tanpa markdown.",
+      "Kamu adalah Art Director & Google Flow Continuity Supervisor. Karena Google Flow Ingredients hanya menerima MAKSIMAL 3 GAMBAR REFERENSI per klip, tugasmu mengekstrak HANYA 2–4 ASET INTI paling krusial langsung dari naskah (1–2 tokoh utama + 1 lokasi utama + opsional 1 benda benang merah atau lokasi ke-2 saja) agar seluruh film tampil 100% konsisten tanpa gonta-ganti aset. Balas HANYA JSON array valid tanpa markdown.",
     prompt: [
-      `Baca keseluruhan naskah "${params.projectName}" (Tema: ${rule.label}) secara teliti, lalu ekstrak SEMUA aset visual yang benar-benar dibutuhkan.`,
+      `Baca keseluruhan naskah "${params.projectName}" (Tema: ${rule.label}) secara teliti, lalu ekstrak ASET INTI untuk Mode Hemat Google Flow Ingredients (maks 3 gambar per klip).`,
       "",
       'Format JSON array wajib: [{"name":"Nama Jelas","category":"character|location|prop","roleInScript":"Penjelasan singkat bahasa Indonesia + muncul di segmen mana","visualDesc":"Concise pure English visual description strictly matching every physical/clothing/architectural/era/time-of-day detail stated in the script"}]',
       "",
-      "Aturan KETAT anti-melenceng & anti-bentrok visual:",
-      "1. HANYA ekstrak karakter, lokasi, dan properti kunci yang FISIKNYA MUNCUL di naskah. DILARANG menambah karakter, lokasi, atau properti yang tidak ada di naskah.",
+      "Aturan KETAT Mode Hemat Flow & Anti-Loncat:",
+      "1. HANYA ekstrak karakter, lokasi, dan properti kunci yang FISIKNYA MUNCUL di naskah. DILARANG menambah karakter, lokasi, atau properti baru maupun figuran sekilas.",
       ...rule.assetRules.map((r, idx) => `${idx + 2}. Aturan tema ${rule.label}: ${r}`),
       lockedNames.length > 0
         ? `3. KARAKTER ANCHOR SUDAH TERKUNCI DI PROYEK (${lockedNames.join("; ")}): tetap cantumkan namanya bila muncul di naskah dengan roleInScript terbaru, tetapi JANGAN ubah pakaian, rambut, atau identitas fisiknya!`
-        : "3. Untuk setiap karakter, pastikan proporsi tubuh normal dan ciri wajah, rambut, serta pakaian sangat spesifik agar tidak berubah-ubah antar panel.",
-      "4. KHUSUS ASET LOKASI (`location`): WAJIB menyertakan waktu hari, era, dan cuaca persis sesuai naskah, tanpa manusia dan tanpa properti bergerak yang sudah dibuat kartu `prop` terpisah.",
-      "5. Field visualDesc WAJIB bahasa Inggris murni (25-55 kata), tanpa nama gaya seni, tanpa sudut kamera, tanpa dialog, tanpa simbol @.",
-      "6. Jumlah aset ideal: semua tokoh yang tampil + lokasi utama + 1-2 properti paling krusial (total biasanya 3 sampai 7 aset).",
+        : "3. Tempatkan TOKOH UTAMA (Protagonis) di urutan PERTAMA array JSON dengan ciri wajah, rambut, dan kostum super spesifik agar otomatis menjadi Karakter Anchor Slot 1 di semua klip.",
+      "4. KHUSUS ASET LOKASI (`location`): JANGAN memecah 1 tempat menjadi beberapa kartu lokasi (mis. jangan buat kartu terpisah untuk 'Meja Gudang' dan 'Gudang Tua' — gabung jadi 1 lokasi utuh!). Wajib sertakan waktu hari, cuaca, dan pencahayaan persis sesuai naskah, tanpa manusia.",
+      "5. Field visualDesc WAJIB bahasa Inggris murni (25-50 kata), tanpa nama gaya seni, tanpa sudut kamera, tanpa dialog, tanpa simbol @.",
+      "6. JUMLAH ASET IDEAL FLOW: 3 sampai 4 aset inti saja (1–2 karakter utama + 1 lokasi utama + opsional 1 lokasi ke-2 atau 1 properti benang merah jika benar-benar krusial). Jangan mengekstrak lebih dari 5 aset!",
       "",
       `Gaya visual proyek (untuk konteks saja): ${params.visualStyle}`,
       "",
@@ -923,7 +1013,8 @@ export function buildExtractAssetsFromScriptPrompt(params: {
 
 /**
  * Merges newly extracted script assets with existing project assets while strictly
- * preserving locked Character Anchors (id, images, anchorProfile, isAnchor, approved).
+ * preserving locked Character Anchors (id, images, anchorProfile, isAnchor, approved)
+ * and automatically promoting the primary protagonist to Anchor if none exists yet.
  */
 export function mergeExtractedWithAnchoredAssets(
   existingAssets: StoryAsset[],
@@ -961,6 +1052,20 @@ export function mergeExtractedWithAnchoredAssets(
       });
     } else {
       result.push(item);
+    }
+  }
+
+  // 3. Auto-lock primary protagonist as Anchor when no Anchor exists yet so Flow Slot 1 never drifts
+  const hasAnchorChar = result.some((a) => a.category === "character" && a.isAnchor);
+  if (!hasAnchorChar) {
+    const firstCharIdx = result.findIndex((a) => a.category === "character");
+    if (firstCharIdx >= 0) {
+      const target = result[firstCharIdx];
+      result[firstCharIdx] = {
+        ...target,
+        isAnchor: true,
+        anchorProfile: target.anchorProfile ?? inferDefaultAnchorProfile(target),
+      };
     }
   }
 

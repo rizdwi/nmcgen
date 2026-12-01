@@ -123,6 +123,7 @@ export interface VoiceCastEntry {
 }
 
 export interface FlowShotSpec {
+  storyGoal?: string; // 1-line Indonesian cause-and-effect narrative beat advancing the story thread
   startPose: string; // Exact visual pose/framing at 0s (matches previous clip's endPose)
   actionPrompt: string; // Concrete cinematic English single-take physical action + camera movement (55-85 words)
   endPose: string; // Held final visual frame at end of clip handing off to the next clip

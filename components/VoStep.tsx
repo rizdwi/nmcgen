@@ -120,13 +120,15 @@ export default function VoStep({
     if (segments.length === 0) return;
     setError("");
     setNotice("");
-    setBusy("Menyusun & memadatkan VO/dialog per-segmen (maks ~15 kata/klip 8 dtk) serta mengunci karakter suara...");
+    setBusy("Menyusun & memadatkan VO/dialog agar 1 benang merah (maks ~15 kata/klip 8 dtk) serta mengunci suara & continuity...");
     try {
       const built = buildVoExtractionPrompt({
         projectName,
         segments,
         assets: sb.assets,
         durationSec: TARGET_FLOW_CLIP_SEC,
+        storySpine: sb.storySpine,
+        genreLabel: genreRule.label,
       });
       const res = await callAi(textProfile, "text", built);
       if (res.discovered) onSyncDiscoveredModels(textProfile.id, res.discovered);
@@ -146,10 +148,13 @@ export default function VoStep({
         segments: parsed.segments,
         voiceCast: mergedCast,
         narratorVoice: parsed.narratorVoice || sb.narratorVoice || DEFAULT_NARRATOR_VOICE,
+        ...(!sb.continuityNotes?.trim() && parsed.continuityNotes
+          ? { continuityNotes: parsed.continuityNotes }
+          : {}),
       });
       const count = parsed.segments.reduce((sum, s) => sum + (s.voLines?.length ?? 0), 0);
       setNotice(
-        `VO & Dialog berhasil dipadatkan (${count} baris di ${parsed.segments.length} segmen, ${mergedCast.length} suara karakter terkunci untuk semua klip Flow).`,
+        `VO & Dialog 1 benang merah selesai (${count} baris di ${parsed.segments.length} segmen, ${mergedCast.length} suara karakter terkunci${parsed.continuityNotes && !sb.continuityNotes?.trim() ? " + aturan continuity otomatis terisi" : ""}).`,
       );
     } catch (err) {
       setError(`Gagal menyusun VO: ${(err as Error).message}`);
