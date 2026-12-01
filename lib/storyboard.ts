@@ -527,6 +527,7 @@ export function parseScriptIntoSegments(
           locationHint: prev?.locationHint || "",
           scriptContent: p,
           targetPanels: clampTargetPanels(prev?.targetPanels ?? defaultPanels),
+          ...(prev?.voLines && prev.scriptContent.trim() === p ? { voLines: prev.voLines } : {}),
         };
       });
     }
@@ -545,13 +546,15 @@ export function parseScriptIntoSegments(
       locationHint = rest;
       title = rest.replace(/^(?:EXT\.|INT\.)\s*/i, "").split(/\s+[-—]\s+/)[0]?.trim() || `Segmen ${idx + 1}`;
     }
+    const scriptContent = b.bodyLines.join("\n").trim();
     return {
       id: prev?.id || uid(),
       index: idx + 1,
       title: title || `Segmen ${idx + 1}`,
       locationHint,
-      scriptContent: b.bodyLines.join("\n").trim(),
+      scriptContent,
       targetPanels: clampTargetPanels(prev?.targetPanels ?? defaultPanels),
+      ...(prev?.voLines && prev.scriptContent.trim() === scriptContent ? { voLines: prev.voLines } : {}),
     };
   });
 }

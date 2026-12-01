@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  buildContinuityBible,
+  buildVoExtractionPrompt,
+  extractVoForAllSegments,
+  isSameLocation,
+  parseVoExtractionResponse,
+  reconcileVoiceCast,
+  voBudgetStatus,
+  voWordBudget,
+} from "./flowContinuity.ts";
+import {
   buildStory3DRenderPackZip,
   classifySpeechLine,
   compileProjectToStory3DSpec,
@@ -2648,5 +2658,125 @@ assert.notEqual(
   JSON.stringify([blankB.gender, blankB.shirtColor, blankB.jacketStyle, blankB.bodyBuild]),
   "Blank anchor profiles with different seeds must vary instead of cloning Raka",
 );
+
+// 33. Flow-Only Continuity Engine: VO Extraction, Voice Cast Lock, Continuity Bible, Scene Bridge & Consistent Ingredients
+const voSegs = extractVoForAllSegments(
+  [
+    {
+      id: "vseg1",
+      index: 1,
+      title: "Peron Berkabut",
+      locationHint: "EXT. STASIUN LAMA - MALAM",
+      scriptContent:
+        'NARASI: Hujan turun sejak pukul sebelas.\nRaka (berbisik): "Nadia, kamu yakin jam ini berhenti?"',
+      targetPanels: 2,
+    },
+    {
+      id: "vseg2",
+      index: 2,
+      title: "Langkah Mendekat",
+      locationHint: "EXT. STASIUN LAMA - MALAM",
+      scriptContent: 'Raka menoleh cepat saat lampu peron berkedip. Nadia: "Jangan lihat ke belakang!"',
+      targetPanels: 2,
+    },
+    {
+      id: "vseg3",
+      index: 3,
+      title: "Ruang Arsip",
+      locationHint: "INT. GUDANG ARSIP - MALAM",
+      scriptContent: 'Raka membuka pintu besi Gudang Arsip dan menemukan foto dirinya sendiri. Raka: "Ini mustahil."',
+      targetPanels: 2,
+    },
+  ],
+  ingProj.storyboard!.assets,
+);
+
+assert.equal(voSegs[0].voLines?.length, 2, "Should extract narrator VO + spoken dialogue");
+assert.equal(voSegs[0].voLines?.[0].kind, "narration");
+assert.equal(voSegs[0].voLines?.[1].kind, "dialogue");
+assert.equal(voSegs[0].voLines?.[1].speaker, "Raka");
+assert.equal(voSegs[0].voLines?.[1].delivery, "berbisik");
+assert.equal(voWordBudget(8), 15);
+assert.equal(voBudgetStatus(voSegs[0].voLines, 8).over, false);
+assert.equal(
+  voBudgetStatus([{ id: "long1", kind: "narration", text: "satu dua tiga empat lima enam tujuh delapan sembilan sepuluh sebelas dua belas tiga belas empat belas lima belas enam belas" }], 8).over,
+  true,
+  "Over-budget VO line must be flagged for 8s Flow clip",
+);
+
+const voAiPrompt = buildVoExtractionPrompt({
+  projectName: "Stasiun Lama",
+  segments: voSegs,
+  assets: ingProj.storyboard!.assets,
+  durationSec: 8,
+});
+assert.ok(voAiPrompt.prompt.includes("MAKSIMAL 15 kata"));
+const parsedVo = parseVoExtractionResponse(
+  '```json\n{"narratorVoice":"deep Indonesian male narrator","voices":[{"name":"Raka","voice":"adult male, tense, hoarse"}],"segments":[{"index":1,"lines":[{"kind":"dialogue","speaker":"Raka","delivery":"panik","text":"Jam ini mati!"}]}]}\n```',
+  voSegs,
+);
+assert.ok(parsedVo && parsedVo.narratorVoice === "deep Indonesian male narrator");
+assert.equal(parsedVo!.segments[0].voLines?.[0].text, "Jam ini mati!");
+assert.equal(parsedVo!.voices[0].voice, "adult male, tense, hoarse");
+
+const lockedCast = reconcileVoiceCast(voSegs, ingProj.storyboard!.assets, parsedVo!.voices);
+assert.ok(lockedCast.some((v) => v.name === "Raka" && v.voice === "adult male, tense, hoarse"));
+assert.ok(lockedCast.some((v) => v.name === "Nadia" && v.voice.includes("female")));
+
+assert.equal(isSameLocation(voSegs[0], voSegs[1]), true);
+assert.equal(isSameLocation(voSegs[1], voSegs[2]), false);
+
+const continuityProj: NmcProject = {
+  ...ingProj,
+  storyboard: {
+    ...ingProj.storyboard!,
+    segments: voSegs,
+    scriptText: formatSegmentsToScript(voSegs),
+    narratorVoice: "calm low Indonesian male narrator",
+    voiceCast: lockedCast,
+    continuityNotes: "Steady midnight drizzle and wet reflections on dark tiles",
+    assets: [
+      ...ingProj.storyboard!.assets,
+      {
+        id: "ing_loc_gudang",
+        name: "Gudang Arsip",
+        category: "location",
+        roleInScript: "Ruang arsip tua",
+        visualDesc: "Dusty archive room filled with rusted metal cabinets",
+        approved: true,
+        candidates: [{ id: "ic_g", dataUrl: "data:image/jpeg;base64,/9j/GUDANG==", createdAt: 5 }],
+        selectedCandidateId: "ic_g",
+      },
+    ],
+    frames: [],
+  },
+};
+
+const bible = buildContinuityBible(continuityProj.storyboard!);
+assert.ok(bible.includes("CONTINUITY LOCK") && bible.includes("Steady midnight drizzle"));
+assert.ok(bible.includes("Raka") && bible.includes("Nadia"));
+
+const contPlans = buildOmniClipPlans(continuityProj, { mode: "ingredients", durationSec: 8, resolution: "720p" });
+assert.equal(contPlans.length, 3);
+// Clip 1 & Clip 2 are same location: must keep IDENTICAL ingredient set & slot order + Direct continuation bridge
+assert.deepEqual(
+  contPlans[0].images.map((im) => im.label),
+  contPlans[1].images.map((im) => im.label),
+  "Consecutive clips in the same location must lock identical Ingredients assets in identical slot order",
+);
+assert.equal(contPlans[1].sameLocationAsPrev, true);
+assert.ok(contPlans[1].prompt.includes("Direct continuation: this clip starts at the exact moment"));
+// Clip 3 switches location to Gudang Arsip: must preserve Anchor in Slot 1, swap in Gudang Arsip, and use location transition bridge
+assert.equal(contPlans[2].sameLocationAsPrev, false);
+assert.equal(contPlans[2].images[0].label, "Karakter: Raka");
+assert.ok(contPlans[2].images.some((im) => im.label === "Lokasi: Gudang Arsip"));
+assert.ok(contPlans[2].prompt.includes("Continuity from previous clip"));
+// Every clip must embed identical Continuity Bible, locked voices, and negative guardrails
+for (const cp of contPlans) {
+  assert.ok(cp.prompt.includes(bible), `Clip ${cp.id} must embed identical Continuity Bible`);
+  assert.ok(cp.prompt.includes("Avoid: unrelated location changes"), `Clip ${cp.id} must include anti-drift guardrails`);
+}
+assert.ok(contPlans[0].prompt.includes("calm low Indonesian male narrator"));
+assert.ok(contPlans[0].prompt.includes("adult male, tense, hoarse"));
 
 console.log("nmcGen pipeline tests: all passed");

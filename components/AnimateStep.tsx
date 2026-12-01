@@ -43,6 +43,7 @@ import {
   type BuiltInScoreController,
 } from "@/lib/animaticAudio";
 import { getSelectedFrameImage, getStoryboardSegments, reindexStoryboardFrames } from "@/lib/storyboard";
+import { buildContinuityBible, buildContinuityCast } from "@/lib/flowContinuity";
 import {
   buildLocalCdpStoryboardSpec,
   buildLocalMotionRenderPackZip,
@@ -97,7 +98,8 @@ interface AnimateStepProps {
   autoStartFlowVideo?: boolean;
   onConsumeAutoAnimate?: () => void;
   onPatchSb: (patch: Partial<StoryboardData>) => void;
-  onBackToStoryboard: () => void;
+  onBackToAssets: () => void;
+  onBackToVo: () => void;
 }
 
 type EngineTab = "handoff" | "animatic";
@@ -136,8 +138,7 @@ const ANIM_ENGINE_STORAGE_KEY = "nmcgen.animEngine";
 const FLOW_CONNECTOR_MODEL_STORAGE_KEY = "nmcgen.flowConnectorModel";
 const FLOW_CLI_INSTALL_CMD = "npm install -g flow-connector-cli";
 const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)$/i;
-const DURATION_OPTIONS_FULL = [4, 5, 6, 8, 10, 12, 15];
-const DURATION_OPTIONS_TRANSITION = [4, 5, 6, 8, 10];
+const DURATION_OPTIONS_INGREDIENTS = [4, 5, 6, 8, 10];
 
 function base64DataUrlToBlob(dataUrl: string): Blob {
   const m = dataUrl.match(/^data:([^;]+);base64,([\s\S]+)$/);
@@ -150,14 +151,14 @@ function base64DataUrlToBlob(dataUrl: string): Blob {
 }
 
 function loadPreferredEngineTab(): EngineTab {
-  if (typeof window === "undefined") return "animatic";
+  if (typeof window === "undefined") return "handoff";
   try {
     const saved = window.localStorage.getItem(ANIM_ENGINE_STORAGE_KEY);
     if (saved === "handoff" || saved === "animatic") return saved;
   } catch {
     // ignore storage errors
   }
-  return "animatic";
+  return "handoff";
 }
 
 function loadPreferredFlowModel(): FlowConnectorVideoModel {
@@ -181,17 +182,16 @@ export default function AnimateStep({
   autoStartFlowVideo,
   onConsumeAutoAnimate,
   onPatchSb,
-  onBackToStoryboard,
+  onBackToAssets,
+  onBackToVo,
 }: AnimateStepProps) {
   const genreRule = getGenreRulebook(sb.genre);
   const [engineTab, setEngineTab] = useState<EngineTab>(() =>
     preferredMode === "ingredients" ? "handoff" : loadPreferredEngineTab(),
   );
   const [flowModel, setFlowModel] = useState<FlowConnectorVideoModel>(() => loadPreferredFlowModel());
-  const [mode, setMode] = useState<OmniAnimationMode>(() => preferredMode ?? "ingredients");
-  const [durationSec, setDurationSec] = useState<number>(() =>
-    clampOmniDuration(preferredMode === "transition" ? 6 : 8, preferredMode ?? "ingredients"),
-  );
+  const mode: OmniAnimationMode = "ingredients";
+  const [durationSec, setDurationSec] = useState<number>(() => clampOmniDuration(8, "ingredients"));
   const [resolution, setResolution] = useState<OmniResolution>("720p");
   const [clipsHydrated, setClipsHydrated] = useState(false);
   const pendingAutoFlowRunRef = useRef<{ segmentId: string | null } | null>(null);
@@ -1044,27 +1044,20 @@ export default function AnimateStep({
     await attachVideoBlobToPlan(plan, file, file.name, "flow-upload");
   };
 
-  // Capture explicit preferredMode handoff (e.g. Step 2 -> Step 4 "Langsung Video Ingredients")
+  // Capture explicit preferredMode handoff (Step 3 -> Step 4 "Video Flow Ingredients")
   useEffect(() => {
     if (!preferredMode) return;
-    setMode(preferredMode);
-    setDurationSec((d) => clampOmniDuration(d, preferredMode));
-    if (preferredMode === "ingredients") {
-      selectEngineTab("handoff");
-    }
+    setDurationSec((d) => clampOmniDuration(d, "ingredients"));
+    selectEngineTab("handoff");
     onConsumePreferredMode?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preferredMode]);
 
-  // Capture 1-tap "Animasikan Segmen X" or "Nano Banana → Auto Video Flow" handoff coming from Step 3 Storyboard
+  // Capture auto-start Flow Video handoff
   useEffect(() => {
     if (!autoAnimateSegmentId && !autoStartFlowVideo) return;
     if (autoStartFlowVideo) {
       selectEngineTab("handoff");
-      if (renderedFrames.length > 0 && !preferredMode) {
-        setMode("transition");
-        setDurationSec((d) => clampOmniDuration(d, "transition"));
-      }
       pendingAutoFlowRunRef.current = { segmentId: autoAnimateSegmentId ?? null };
       if (autoAnimateSegmentId) setPendingSegmentId(autoAnimateSegmentId);
     } else if (autoAnimateSegmentId) {
@@ -1129,7 +1122,6 @@ export default function AnimateStep({
       return;
     }
 
-    if (mode !== "segment") return;
     const targetPlan = plans.find((p) => p.segmentId === pendingSegmentId);
     if (!targetPlan) return;
 
@@ -2016,32 +2008,28 @@ export default function AnimateStep({
 
   const canvasW = localRenderMode === "story3d" ? story3dSpec.width : motionTimeline.width;
   const canvasH = localRenderMode === "story3d" ? story3dSpec.height : motionTimeline.height;
+  const continuityBible = useMemo(() => buildContinuityBible(sb), [sb]);
+  const continuityCast = useMemo(() => buildContinuityCast(sb.assets), [sb.assets]);
 
   return (
     <div className="stepContainer">
       <div className="stepIntroRow">
         <div>
-          <span className="stepKicker mono">TAHAP 4 DARI 4</span>
-          <h2 className="stepTitle">Buat Video</h2>
+          <span className="stepKicker mono">TAHAP 4 DARI 4 · VIDEO FLOW INGREDIENTS</span>
+          <h2 className="stepTitle">Video Google Flow Ingredients</h2>
           <p className="stepSubtitle">
-            {mode === "ingredients" ? (
-              <>
-                Mode <strong>Flow Ingredients</strong> aktif: ubah <strong>{plans.length} segmen</strong> langsung
-                menjadi video memakai <strong>{usedRenderedPanelCount} gambar aset ACC</strong> (0 gambar panel
-                dibutuhkan).
-              </>
-            ) : (
-              <>
-                Pilih cara paling nyaman untuk mengubah <strong>{plans.length} klip</strong> ({renderedFrames.length}{" "}
-                panel bergambar) menjadi video.
-              </>
-            )}
+            Mode Hemat <strong>Flow Ingredients</strong> aktif: ubah <strong>{plans.length} segmen</strong> berurutan
+            menjadi video memakai <strong>{usedRenderedPanelCount} gambar aset ACC</strong> dengan{" "}
+            <strong>Continuity Bible</strong> &amp; jembatan antar-scene terkunci (0 gambar panel storyboard).
           </p>
         </div>
 
         <div className="actionGroup">
-          <button type="button" className="btn btnSm" onClick={onBackToStoryboard}>
-            Kembali ke Storyboard
+          <button type="button" className="btn btnSm" onClick={onBackToVo}>
+            Atur VO &amp; Suara
+          </button>
+          <button type="button" className="btn btnSm" onClick={onBackToAssets}>
+            Kembali ke Aset ACC
           </button>
         </div>
       </div>
@@ -2073,35 +2061,18 @@ export default function AnimateStep({
         onChange={(e) => void handleBatchVideoInputChange(e)}
       />
 
-      {orderedFrames.length === 0 && segments.length === 0 && !sb.idea.trim() ? (
+      {segments.length === 0 && !sb.idea.trim() ? (
         <div className="emptyPanel">
-          <h3>Belum ada naskah atau panel storyboard untuk dibuat video</h3>
-          <p>Buat minimal 1 segmen cerita atau panel di Tahap 1 sampai 3 terlebih dahulu.</p>
-          <button type="button" className="btn btnPrimary btnLg" onClick={onBackToStoryboard}>
-            Buka Tahap 3: Storyboard
+          <h3>Belum ada naskah &amp; aset ACC untuk dibuat video Flow</h3>
+          <p>Tulis naskah di Tahap 1, atur VO di Tahap 2, dan ACC minimal 1 gambar aset di Tahap 3 terlebih dahulu.</p>
+          <button type="button" className="btn btnPrimary btnLg" onClick={onBackToAssets}>
+            Buka Tahap 3: Aset ACC
           </button>
         </div>
       ) : (
         <>
-          {/* Engine Mode Tabs: Local Cinema Motion Renderer first (zero Veo/Flow) */}
-          <div className="animateEngineBar" role="tablist" aria-label="Pilih cara pembuatan video">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={engineTab === "animatic"}
-              className="animateEngineTab"
-              data-active={engineTab === "animatic"}
-              onClick={() => selectEngineTab("animatic")}
-            >
-              <div className="animateEngineTop">
-                <strong>Mesin Render 3D &amp; Lokal (0 Kredit)</strong>
-                <span className="metaTag mono" data-tone="ok">
-                  {localCdpReady ? "3D + Narasi ID Siap" : "Tanpa Veo/Flow"}
-                </span>
-              </div>
-              <span>Render animasi 3D penuh (Three.js + Narasi ID + Lip-Sync Dialog + Foley) atau mode Panel Gambar.</span>
-            </button>
-
+          {/* Engine Mode Tabs: Google Flow Ingredients first */}
+          <div className="animateEngineBar" role="tablist" aria-label="Pilih mesin render video">
             <button
               type="button"
               role="tab"
@@ -2111,7 +2082,7 @@ export default function AnimateStep({
               onClick={() => selectEngineTab("handoff")}
             >
               <div className="animateEngineTop">
-                <strong>Google Flow</strong>
+                <strong>Google Flow Ingredients (Utama)</strong>
                 <span
                   className="metaTag mono"
                   data-tone={flowBridgePing?.flowTabConnected || watchFolderName ? "ok" : undefined}
@@ -2123,125 +2094,123 @@ export default function AnimateStep({
                       : `${readyClips.length}/${plans.length} video`}
                 </span>
               </div>
-              <span>Render video AI otomatis lewat ekstensi Google Flow (tanpa API key) atau pasang MP4 manual.</span>
+              <span>Render otomatis 1–3 aset ACC + Continuity Bible + VO terkunci via ekstensi Google Flow (tanpa panel).</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={engineTab === "animatic"}
+              className="animateEngineTab"
+              data-active={engineTab === "animatic"}
+              onClick={() => selectEngineTab("animatic")}
+            >
+              <div className="animateEngineTop">
+                <strong>Pratinjau 3D Lokal (Opsional · 0 Kredit)</strong>
+                <span className="metaTag mono" data-tone={localCdpReady ? "ok" : undefined}>
+                  {localCdpReady ? "3D + Narasi ID Siap" : "Tanpa Veo/Flow"}
+                </span>
+              </div>
+              <span>Render pratinjau animasi 3D offline (Three.js + Narasi ID) bila tidak memakai Google Flow.</span>
             </button>
           </div>
 
-          {/* Visible Video Clip Mode & Asset/Panel Usage Bar */}
+          {/* Focused Flow Ingredients Config & Continuity Lock Bar */}
           {engineTab !== "animatic" ? (
-            <section className="panelCard animateConfigBar" aria-label="Pola klip dan pengaturan video">
-              <div className="animateConfigGroup">
-                <span className="fieldLabel">Pola Klip:</span>
-                <div className="segToggle" role="group" aria-label="Pola klip video">
-                  <button
-                    type="button"
-                    className="segBtn"
-                    aria-selected={mode === "ingredients"}
-                    disabled={flowBridgeQueueRunning}
-                    title="Paling hemat gambar! Pakai 1–3 gambar aset ACC langsung ke Google Flow Ingredients to Video (0 gambar panel dibutuhkan)"
-                    onClick={() => {
-                      setMode("ingredients");
-                      setDurationSec((d) => clampOmniDuration(d, "ingredients"));
-                    }}
-                  >
-                    Flow Ingredients (Aset Saja · Hemat)
-                  </button>
-                  <button
-                    type="button"
-                    className="segBtn"
-                    aria-selected={mode === "transition"}
-                    disabled={flowBridgeQueueRunning}
-                    title="Merangkai semua panel secara berurutan (P1→P2, P2→P3, dst.) agar tidak ada gambar yang terbuang"
-                    onClick={() => {
-                      setMode("transition");
-                      setDurationSec((d) => clampOmniDuration(d, "transition"));
-                    }}
-                  >
-                    Rantai Semua Panel (P1→P2→…)
-                  </button>
-                  <button
-                    type="button"
-                    className="segBtn"
-                    aria-selected={mode === "panel"}
-                    disabled={flowBridgeQueueRunning}
-                    title="Setiap 1 gambar panel storyboard dijadikan 1 klip video tersendiri"
-                    onClick={() => {
-                      setMode("panel");
-                      setDurationSec((d) => clampOmniDuration(d, "panel"));
-                    }}
-                  >
-                    Tiap Panel 1 Klip ({renderedFrames.length || orderedFrames.length})
-                  </button>
-                  <button
-                    type="button"
-                    className="segBtn"
-                    aria-selected={mode === "segment"}
-                    disabled={flowBridgeQueueRunning}
-                    title="Mode hemat kredit: hanya memakai Panel Awal & Akhir tiap segmen"
-                    onClick={() => {
-                      setMode("segment");
-                      setDurationSec((d) => clampOmniDuration(d, "segment"));
-                    }}
-                  >
-                    Hemat 1 Klip/Segmen ({segments.length})
-                  </button>
+            <>
+              <section className="panelCard animateConfigBar" aria-label="Pengaturan Google Flow Ingredients">
+                <div className="animateConfigGroup">
+                  <span className="statusBadge" data-tone={usedRenderedPanelCount > 0 ? "ok" : "warn"}>
+                    Mode Hemat: Flow Ingredients · {usedRenderedPanelCount} aset ACC · {plans.length} klip (0 panel)
+                  </span>
                 </div>
-                <span
-                  className="statusBadge"
-                  data-tone={
-                    mode === "ingredients"
-                      ? usedRenderedPanelCount > 0
-                        ? "ok"
-                        : "warn"
-                      : renderedFrames.length > 0 && usedRenderedPanelCount >= renderedFrames.length
-                        ? "ok"
-                        : renderedFrames.length > 0
-                          ? "warn"
-                          : undefined
-                  }
-                >
-                  {mode === "ingredients"
-                    ? `Mode Ingredients · ${usedRenderedPanelCount} aset ACC · ${plans.length} klip (0 panel)`
-                    : renderedFrames.length > 0
-                      ? `Memakai ${usedRenderedPanelCount}/${renderedFrames.length} gambar · ${plans.length} klip`
-                      : `${plans.length} klip rencana`}
-                </span>
-              </div>
 
-              <div className="actionGroup">
-                <label className="inlineControl">
-                  <span className="fieldLabel">Durasi/Klip:</span>
-                  <select
-                    className="select inputSm"
-                    value={safeDuration}
-                    disabled={flowBridgeQueueRunning}
-                    onChange={(e) => setDurationSec(Number(e.target.value))}
-                  >
-                    {(mode === "panel" ? DURATION_OPTIONS_FULL : DURATION_OPTIONS_TRANSITION).map((sec) => (
-                      <option key={sec} value={sec}>
-                        {sec} detik
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="actionGroup">
+                  <label className="inlineControl">
+                    <span className="fieldLabel">Durasi/Klip:</span>
+                    <select
+                      className="select inputSm"
+                      value={safeDuration}
+                      disabled={flowBridgeQueueRunning}
+                      onChange={(e) => setDurationSec(Number(e.target.value))}
+                    >
+                      {DURATION_OPTIONS_INGREDIENTS.map((sec) => (
+                        <option key={sec} value={sec}>
+                          {sec} detik
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-                <label className="inlineControl">
-                  <span className="fieldLabel">Resolusi:</span>
-                  <select
-                    className="select inputSm"
-                    value={resolution}
+                  <label className="inlineControl">
+                    <span className="fieldLabel">Resolusi:</span>
+                    <select
+                      className="select inputSm"
+                      value={resolution}
+                      disabled={flowBridgeQueueRunning}
+                      onChange={(e) => setResolution(e.target.value as OmniResolution)}
+                    >
+                      {OMNI_RESOLUTIONS.map((r) => (
+                        <option key={r.value} value={r.value}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </section>
+
+              <section className="panelCard" aria-label="Continuity Bible terkunci untuk semua klip">
+                <div className="panelHead" style={{ marginBottom: 6 }}>
+                  <div className="metaInline">
+                    <strong>Continuity Bible &amp; Pengunci Konsistensi Antar-Scene</strong>
+                    <span className="metaTag mono" data-tone="ok">
+                      Aktif di Semua {plans.length} Klip
+                    </span>
+                  </div>
+                  <div className="metaInline">
+                    <span className="metaTag mono">
+                      {continuityCast.length} Karakter Terkunci
+                    </span>
+                    <span className="metaTag mono">
+                      {(sb.voiceCast ?? []).length} Suara Terkunci
+                    </span>
+                  </div>
+                </div>
+
+                <div className="fieldRow" style={{ alignItems: "center", gap: 8 }}>
+                  <label className="fieldLabel" htmlFor="flow-continuity-notes" style={{ whiteSpace: "nowrap" }}>
+                    Aturan Tambahan:
+                  </label>
+                  <input
+                    id="flow-continuity-notes"
+                    className="input inputSm"
+                    value={sb.continuityNotes ?? ""}
                     disabled={flowBridgeQueueRunning}
-                    onChange={(e) => setResolution(e.target.value as OmniResolution)}
+                    onChange={(e) => onPatchSb({ continuityNotes: e.target.value })}
+                    placeholder="Mis. Hujan gerimis konsisten, lampu neon biru-oranye, kostum & rambut jangan pernah berubah..."
+                  />
+                </div>
+
+                <details style={{ marginTop: 8 }}>
+                  <summary className="fieldHint" style={{ cursor: "pointer", margin: 0 }}>
+                    Lihat teks Continuity Lock global yang disuntikkan identik ke setiap prompt Flow
+                  </summary>
+                  <p
+                    className="fieldHint mono"
+                    style={{
+                      margin: "6px 0 0",
+                      padding: "8px 10px",
+                      borderRadius: 8,
+                      border: "1px solid var(--border)",
+                      whiteSpace: "pre-wrap",
+                    }}
                   >
-                    {OMNI_RESOLUTIONS.map((r) => (
-                      <option key={r.value} value={r.value}>
-                        {r.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            </section>
+                    {continuityBible}
+                  </p>
+                </details>
+              </section>
+            </>
           ) : null}
 
           {/* Shared Combined Movie Player when >= 1 clip video is attached or rendered */}
@@ -2417,20 +2386,10 @@ export default function AnimateStep({
                   </div>
                 </div>
                 <p className="fieldHint" style={{ margin: 0 }}>
-                  {mode === "ingredients" ? (
-                    <>
-                      Otomatis beralih ke mode <strong>Video (Veo · Ingredients to Video · 1–3 Aset · x1)</strong>,
-                      upload aset 1x lalu ganti prompt per segmen, fokus ke tab{" "}
-                      <code>https://labs.google/fx/tools/flow</code> 1x lewat ekstensi <strong>v2.7.0</strong>, lalu
-                      menarik MP4 hasilnya langsung ke nmcGen.
-                    </>
-                  ) : (
-                    <>
-                      Otomatis beralih ke mode <strong>Video (Veo · Frames to Video · x1)</strong>, fokus ke tab{" "}
-                      <code>https://labs.google/fx/tools/flow</code> 1x tanpa bolak-balik tab lewat ekstensi{" "}
-                      <strong>v2.7.0</strong>, lalu menarik MP4 hasilnya langsung ke nmcGen.
-                    </>
-                  )}
+                  Otomatis beralih ke mode <strong>Video (Veo · Ingredients to Video · 1–3 Aset · x1)</strong>, upload
+                  aset 1x lalu ganti prompt per segmen, fokus ke tab{" "}
+                  <code>https://labs.google/fx/tools/flow</code> 1x lewat ekstensi <strong>v2.8.0</strong>, lalu
+                  menarik MP4 hasilnya langsung ke nmcGen.
                 </p>
               </section>
 
@@ -2499,28 +2458,40 @@ export default function AnimateStep({
                         </span>
                       </div>
 
+                      <div className="metaInline" style={{ gap: 6, flexWrap: "wrap" }}>
+                        <span
+                          className="metaTag mono"
+                          data-tone={idx > 0 && plan.sameLocationAsPrev ? "ok" : undefined}
+                        >
+                          {idx === 0
+                            ? "Klip Pembuka"
+                            : plan.sameLocationAsPrev
+                              ? "Sambung Lokasi Sama"
+                              : "Transisi Lokasi Mulus"}
+                        </span>
+                        <span
+                          className="metaTag mono"
+                          data-tone={plan.voOver ? "warn" : (plan.voWords ?? 0) > 0 ? "ok" : undefined}
+                          title="Jumlah kata VO/dialog dibanding batas ideal durasi klip"
+                        >
+                          {(plan.voWords ?? 0) > 0
+                            ? `VO: ${plan.voWords}/${plan.voBudget ?? 15} kata`
+                            : "Audio: Ambien/Hening"}
+                        </span>
+                      </div>
+
                       {plan.images.length > 0 ? (
                         <div className="omniThumbRow">
                           {plan.images.map((im, i) => (
                             <div key={`${plan.id}-im-${i}`} className="omniThumbItem" title={im.label}>
                               <img src={im.dataUrl} alt={im.label} width={78} height={48} />
-                              <span className="mono">
-                                {plan.mode === "ingredients"
-                                  ? `ASET ${i + 1}`
-                                  : plan.images.length === 2
-                                    ? i === 0
-                                      ? "AWAL"
-                                      : "AKHIR"
-                                    : `#${i + 1}`}
-                              </span>
+                              <span className="mono">ASET {i + 1}</span>
                             </div>
                           ))}
                         </div>
                       ) : (
                         <p className="fieldHint" style={{ margin: 0 }}>
-                          {plan.mode === "ingredients"
-                            ? "Belum ada gambar aset ACC. Generate atau unggah 1–3 gambar karakter/lokasi di Tahap 2 terlebih dahulu."
-                            : "Belum ada gambar panel di klip ini. Buat gambar di Tahap 3 terlebih dahulu."}
+                          Belum ada gambar aset ACC. Generate atau unggah 1–3 gambar karakter/lokasi di Tahap 3 (Aset ACC) terlebih dahulu.
                         </p>
                       )}
 

@@ -3,7 +3,9 @@
 export type NodeKind = "script" | "asset" | "segment" | "audio" | "assembly" | "export";
 export type AspectRatio = "9:16" | "16:9";
 export type ImageAspect = "16:9" | "9:16" | "3:4" | "1:1";
-export type StoryboardStep = "script" | "assets" | "storyboard" | "animate";
+// Flow-only pipeline: Naskah -> VO -> Aset ACC -> Video Flow Ingredients.
+// "storyboard" is kept ONLY so legacy saved projects still type-check; it is migrated to "animate" at runtime.
+export type StoryboardStep = "script" | "vo" | "assets" | "storyboard" | "animate";
 export type StoryGenre = "umum" | "science" | "komedi" | "horror" | "history";
 export type StoryEmotion =
   | "neutral"
@@ -105,13 +107,29 @@ export interface StoryAsset {
   anchorProfile?: CharacterAnchorProfile;
 }
 
+export type VoLineKind = "narration" | "dialogue";
+
+export interface SegmentVoLine {
+  id: string;
+  kind: VoLineKind;
+  speaker?: string; // character name for dialogue
+  delivery?: string; // e.g. "berbisik panik", "tegas"
+  text: string; // spoken Indonesian line
+}
+
+export interface VoiceCastEntry {
+  name: string;
+  voice: string; // e.g. "male, 25, slightly hoarse, nervous Jakarta accent"
+}
+
 export interface StorySegment {
   id: string;
   index: number;
   title: string;
   locationHint: string;
   scriptContent: string;
-  targetPanels: number; // 4 to 7 panels per segment to prevent jump cuts
+  targetPanels: number; // legacy storyboard field (kept for old projects)
+  voLines?: SegmentVoLine[];
 }
 
 export interface StoryFrameCandidate {
@@ -160,6 +178,12 @@ export interface StoryboardData {
   frames: StoryFrame[];
   storyFinished?: boolean;
   animationClips?: StoryAnimationClip[];
+  // Step 2 VO: locked voices reused in every Flow Ingredients clip
+  narratorVoice?: string;
+  voiceCast?: VoiceCastEntry[];
+  voApproved?: boolean;
+  // Extra user notes appended to the global Continuity Bible (palette, lighting, props, rules)
+  continuityNotes?: string;
 }
 
 export interface ScriptBeat {

@@ -46,8 +46,8 @@ interface AssetsStepProps {
     discovered: { textModels: string[]; imageModels: string[]; fetchedAt: number },
   ) => void;
   onReExtractAssets: () => Promise<void>;
-  onApproveAllAndGoStoryboard: () => void;
-  onApproveAllAndGoAnimateIngredients?: () => void;
+  onApproveAllAndGoAnimateIngredients: () => void;
+  onBackToVo: () => void;
   onOpenSettings: () => void;
   externalBusy: string;
 }
@@ -60,8 +60,8 @@ export default function AssetsStep({
   onPatchSb,
   onSyncDiscoveredModels,
   onReExtractAssets,
-  onApproveAllAndGoStoryboard,
   onApproveAllAndGoAnimateIngredients,
+  onBackToVo,
   onOpenSettings,
   externalBusy,
 }: AssetsStepProps) {
@@ -84,7 +84,6 @@ export default function AssetsStep({
   const isBusy = Boolean(busyId || batchMsg || externalBusy);
   const counts = countApprovedAssets(sb);
   const allApproved = counts.total > 0 && counts.approved === counts.total;
-  const canProceed = counts.approved > 0;
   const anchorCharacters = useMemo(
     () => sb.assets.filter((a) => a.category === "character" && a.isAnchor),
     [sb.assets],
@@ -408,13 +407,12 @@ export default function AssetsStep({
 
       <div className="stepIntroRow">
         <div>
-          <span className="stepKicker mono">TAHAP 2 DARI 4 · GERBANG ACC</span>
-          <h2 className="stepTitle">Aset &amp; Karakter Sesuai Naskah</h2>
+          <span className="stepKicker mono">TAHAP 3 DARI 4 · ASET ACC (INGREDIENTS)</span>
+          <h2 className="stepTitle">Aset &amp; Karakter Referensi Flow</h2>
           <p className="stepSubtitle">
-            Semua karakter, lokasi, dan properti di bawah disesuaikan langsung dengan naskah{" "}
-            <strong>{projectName}</strong>. Cukup siapkan <strong>1–3 gambar aset utama</strong> (Karakter Anchor,
-            Lokasi, Properti) lalu langsung lanjut ke <strong>Video Ingredients (0 gambar panel)</strong> untuk hemat
-            kuota gambar!
+            Siapkan <strong>1–3 gambar aset utama</strong> (Karakter Anchor, Lokasi, Properti) untuk{" "}
+            <strong>{projectName}</strong>. Aset ACC yang sama akan dikunci konsisten di setiap klip{" "}
+            <strong>Google Flow Ingredients to Video</strong> (hemat kuota gambar, tanpa panel storyboard).
           </p>
         </div>
 
@@ -425,6 +423,9 @@ export default function AssetsStep({
               {counts.approved}/{counts.total} ACC
             </span>
           </span>
+          <button type="button" className="btn btnSm" onClick={onBackToVo} disabled={isBusy}>
+            Kembali ke VO
+          </button>
           <button
             type="button"
             className="btn btnSm"
@@ -479,7 +480,7 @@ export default function AssetsStep({
             className={`btn btnSm ${anchorCharacters.length === 0 ? "btnOk" : ""}`}
             disabled={isBusy}
             onClick={handleOpenCreateAnchor}
-            title="Buat dan kunci karakter anchor 3D beserta sifat, suara, dan foto referensi"
+            title="Buat dan kunci karakter anchor beserta sifat, suara, dan foto referensi"
           >
             <PlusIcon size={14} />
             <span>Buat Karakter Anchor</span>
@@ -487,43 +488,21 @@ export default function AssetsStep({
         </div>
 
         <div className="actionGroup">
-          {counts.withImages > 0 && onApproveAllAndGoAnimateIngredients ? (
-            <button
-              type="button"
-              className="btn btnOk btnSm"
-              disabled={isBusy}
-              onClick={onApproveAllAndGoAnimateIngredients}
-              title="Hemat kuota gambar! ACC aset bergambar lalu langsung buat video Google Flow Ingredients to Video tanpa perlu generate gambar panel storyboard"
-            >
-              <SparklesIcon size={14} />
-              <span>Langsung Video Ingredients (0 Panel)</span>
-              <ArrowRightIcon size={14} />
-            </button>
-          ) : null}
-
-          {counts.withImages > 0 && !allApproved ? (
-            <button
-              type="button"
-              className="btn btnSm"
-              disabled={isBusy}
-              onClick={onApproveAllAndGoStoryboard}
-            >
-              <CheckIcon size={14} />
-              <span>ACC Semua &amp; Mulai Storyboard</span>
-              <ArrowRightIcon size={14} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={`btn btnSm ${allApproved && !onApproveAllAndGoAnimateIngredients ? "btnPrimary" : ""}`}
-              disabled={isBusy || !canProceed}
-              onClick={() => onPatchSb({ assetsApproved: true, step: "storyboard" })}
-              title={canProceed ? "Masuk ke Storyboard Per-Frame" : "Beri ACC minimal 1 aset terlebih dahulu"}
-            >
-              <span>Lanjut ke Storyboard (Opsional)</span>
-              <ArrowRightIcon size={14} />
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn btnOk btnSm"
+            disabled={isBusy || counts.withImages === 0}
+            onClick={onApproveAllAndGoAnimateIngredients}
+            title={
+              counts.withImages > 0
+                ? "ACC semua aset bergambar lalu lanjut ke render Video Google Flow Ingredients"
+                : "Generate atau unggah minimal 1 gambar aset terlebih dahulu"
+            }
+          >
+            <SparklesIcon size={14} />
+            <span>ACC Aset &amp; Lanjut ke Video Flow Ingredients</span>
+            <ArrowRightIcon size={14} />
+          </button>
         </div>
       </div>
 
@@ -537,7 +516,7 @@ export default function AssetsStep({
               <strong>{anchorCharacters.map((a) => a.name).join(", ")}</strong>
             </div>
             <p className="fieldHint" style={{ margin: "3px 0 0" }}>
-              Identitas fisik, kostum, sifat, gestur, dan profil suaranya terkunci di Storyboard 2D maupun Animasi 3D.
+              Wajah, kostum, sifat, dan profil suaranya otomatis dikunci di slot Ingredient #1 di semua klip Google Flow.
             </p>
           </div>
           <div className="actionGroup">

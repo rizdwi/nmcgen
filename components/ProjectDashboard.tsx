@@ -266,12 +266,12 @@ export default function ProjectDashboard({
           <section className="dashboardHero" aria-labelledby="dashboard-heading">
             <div className="dashboardHeroCopy">
               <h1 id="dashboard-heading" className="dashboardHeading">
-                Storyboard Studio
+                Flow Video Studio
               </h1>
               <p className="dashboardSub">
-                Alur lurus 3 langkah: <strong>1. Ide &amp; Naskah</strong> →{" "}
-                <strong>2. Aset &amp; Karakter (ACC)</strong> →{" "}
-                <strong>3. Storyboard Per-Frame dengan Continue</strong>.
+                Alur hemat Google Flow Ingredients: <strong>1. Naskah</strong> →{" "}
+                <strong>2. VO &amp; Suara</strong> → <strong>3. Aset ACC (1–3 gambar)</strong> →{" "}
+                <strong>4. Video Flow Ingredients</strong>.
               </p>
             </div>
 
@@ -342,14 +342,17 @@ export default function ProjectDashboard({
             <div className="projectGrid">
               {filtered.map(({ project, sb, cover, assetCounts }) => {
                 const styleBadge = styleLabelFor(sb.visualStyle);
+                const readyClipCount = (sb.animationClips ?? []).filter((c) => c.status === "ready").length;
                 const stageLabel =
-                  sb.frames.length > 0
-                    ? `${sb.frames.length} Frame`
+                  readyClipCount > 0
+                    ? `${readyClipCount} Klip Flow`
                     : assetCounts.total > 0
                       ? `Aset ${assetCounts.approved}/${assetCounts.total} ACC`
-                      : sb.scriptText.trim()
-                        ? "Naskah Siap"
-                        : "Draft Awal";
+                      : sb.voApproved
+                        ? "VO Siap"
+                        : sb.scriptText.trim()
+                          ? "Naskah Siap"
+                          : "Draft Awal";
 
                 return (
                   <article key={project.id} className="projectCard">
@@ -375,11 +378,14 @@ export default function ProjectDashboard({
                             <span className="stagePip" data-filled={Boolean(sb.scriptText.trim())}>
                               1. Naskah
                             </span>
-                            <span className="stagePip" data-filled={assetCounts.approved > 0}>
-                              2. Aset ACC
+                            <span className="stagePip" data-filled={Boolean(sb.voApproved)}>
+                              2. VO
                             </span>
-                            <span className="stagePip" data-filled={sb.frames.length > 0}>
-                              3. Storyboard
+                            <span className="stagePip" data-filled={assetCounts.approved > 0}>
+                              3. Aset ACC
+                            </span>
+                            <span className="stagePip" data-filled={readyClipCount > 0}>
+                              4. Video Flow
                             </span>
                           </div>
                         </div>
@@ -391,9 +397,9 @@ export default function ProjectDashboard({
                         <h2 className="projectCardTitle">{project.name}</h2>
                         <span
                           className="metaTag"
-                          data-tone={sb.frames.length > 0 ? "ok" : assetCounts.approved > 0 ? "warn" : undefined}
+                          data-tone={readyClipCount > 0 ? "ok" : assetCounts.approved > 0 ? "warn" : undefined}
                         >
-                          {sb.frames.length > 0 ? <CheckIcon size={11} /> : null}
+                          {readyClipCount > 0 ? <CheckIcon size={11} /> : null}
                           <span>{stageLabel}</span>
                         </span>
                       </div>

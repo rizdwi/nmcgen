@@ -5,6 +5,7 @@ import type {
   OmniAnimationMode,
   OmniResolution,
   StoryAsset,
+  StoryboardData,
   StoryFrame,
   StorySegment,
 } from "./types.ts";
@@ -18,6 +19,13 @@ import {
   SHOT_SIZE_META,
 } from "./storyboard.ts";
 import { buildZip, type ZipEntryInput } from "./zip.ts";
+import {
+  buildFlowIngredientsPrompt,
+  extractVoLinesFromSegment,
+  isSameLocation,
+  resolveSegmentTimesOfDay,
+  voBudgetStatus,
+} from "./flowContinuity.ts";
 
 export const ANIMATION_APP_LINKS = {
   gemini: "https://gemini.google.com/app",
@@ -39,14 +47,14 @@ export const FLOW_CONNECTOR_MODELS: Array<{
 }> = [
   {
     value: "veo-3.1-lite",
-    label: "Veo 3.1 Lite (8 dtk · Awal → Akhir)",
-    hint: "Interpolasi First→Last Frame 8 dtk otomatis di Google Flow (~20 kredit)",
+    label: "Veo 3.1 Lite (8 dtk · Flow Ingredients)",
+    hint: "Mode hemat kredit di Google Flow (Ingredients to Video 8 dtk · 1–3 aset ACC)",
     supportsCustomDuration: false,
   },
   {
     value: "veo-3.1-fast",
     label: "Veo 3.1 Fast (8 dtk · Gerak Halus)",
-    hint: "Interpolasi First→Last Frame 8 dtk dengan kualitas gerak lebih halus",
+    hint: "Render Google Flow Ingredients to Video 8 dtk dengan kualitas gerak lebih halus",
     supportsCustomDuration: false,
   },
 ];
@@ -77,6 +85,10 @@ export interface OmniClipPlan {
   images: OmniInputImage[];
   prompt: string;
   summary: string;
+  sameLocationAsPrev?: boolean;
+  voWords?: number;
+  voBudget?: number;
+  voOver?: boolean;
 }
 
 export function clampOmniDuration(seconds: number | undefined, mode: OmniAnimationMode | "extend"): number {
@@ -129,13 +141,20 @@ export interface SelectedIngredientAsset {
 
 /**
  * Selects up to 3 asset reference images for Google Flow "Ingredients to Video" per segment.
- * Prioritizes locked Character Anchor(s), then characters/locations/props mentioned in the segment or linked frames.
+ * Prioritizes locked Character Anchor(s), preserves the previous clip's core ingredients & slot order
+ * when staying in the same scene (so Veo keeps faces/wardrobe/setting identical and the extension can
+ * reuse attached uploads), while letting explicitly mentioned locations/characters swap in cleanly.
  */
 export function selectSegmentIngredientAssets(
   segment: StorySegment,
   segFrames: StoryFrame[],
   sbAssets: StoryAsset[],
   maxCount = 3,
+  continuity?: {
+    prevPicked?: SelectedIngredientAsset[];
+    sameLocationAsPrev?: boolean;
+    lockedCoreIds?: Set<string>;
+  },
 ): SelectedIngredientAsset[] {
   const cap = Math.max(1, Math.min(3, maxCount));
   const withImg: SelectedIngredientAsset[] = sbAssets
@@ -156,10 +175,16 @@ export function selectSegmentIngredientAssets(
     for (const id of f.assetIds ?? []) linkedIds.add(id);
   }
 
+  const prevIds = new Set((continuity?.prevPicked ?? []).map((x) => x.asset.id));
+  const prevSlot = new Map((continuity?.prevPicked ?? []).map((x, i) => [x.asset.id, i]));
+  const lockedCoreIds = continuity?.lockedCoreIds ?? new Set<string>();
+  const sameLocationAsPrev = Boolean(continuity?.sameLocationAsPrev);
+
   const hay = [
     segment.title,
     segment.locationHint,
     segment.scriptContent,
+    ...(segment.voLines ?? []).map((l) => `${l.speaker || ""} ${l.text}`),
     ...segFrames.map((f) => `${f.title} ${f.sceneSummary} ${f.dialogue} ${f.scriptExcerpt}`),
   ]
     .join(" ")
@@ -173,6 +198,12 @@ export function selectSegmentIngredientAssets(
     if (linkedIds.has(asset.id)) score += 60;
     const nameLower = asset.name.trim().toLowerCase();
     if (nameLower.length >= 2 && hay.includes(nameLower)) score += 40;
+    if (prevIds.has(asset.id)) {
+      if (sameLocationAsPrev) score += 35;
+      else if (asset.category !== "location") score += 20;
+      else score += 6;
+    }
+    if (lockedCoreIds.has(asset.id) && asset.category !== "location") score += 12;
     if (asset.category === "character") score += 24;
     else if (asset.category === "location") score += 16;
     else score += 10;
@@ -221,95 +252,56 @@ export function selectSegmentIngredientAssets(
     pushUnique(rem[0]);
   }
 
+  // 4. Preserve slot positions from previous clip for shared assets (anchors stay first) so
+  // Ingredient 1/2/3 never shuffle positions between consecutive clips and Flow can reuse uploads.
+  if (prevSlot.size > 0 && chosen.length > 1) {
+    const anchorCount = chosen.filter((x) => x.asset.isAnchor && x.asset.category === "character").length;
+    const head = chosen.slice(0, anchorCount);
+    const tail = chosen.slice(anchorCount).sort((a, b) => {
+      const sa = prevSlot.has(a.asset.id) ? prevSlot.get(a.asset.id)! : 999;
+      const sbSlot = prevSlot.has(b.asset.id) ? prevSlot.get(b.asset.id)! : 999;
+      return sa - sbSlot;
+    });
+    return [...head, ...tail].slice(0, cap);
+  }
+
   return chosen.slice(0, cap);
 }
 
 function buildIngredientsPrompt(params: {
+  sb: StoryboardData;
   segment: StorySegment;
+  prevSegment?: StorySegment;
+  nextSegment?: StorySegment;
   frames: StoryFrame[];
   ingredients: SelectedIngredientAsset[];
   durationSec: number;
-  visualStyle: string;
   totalSegments?: number;
+  timeOfDay?: string;
 }): string {
-  const { segment, frames, ingredients, durationSec, visualStyle, totalSegments = 1 } = params;
-  const lines: string[] = [];
-
-  if (ingredients.length > 0) {
-    const ingLabels = ingredients
-      .map((item, idx) => {
-        const cat = ASSET_CATEGORY_EN[item.asset.category] || "Reference";
-        const desc = cleanLine(item.asset.visualDesc || item.asset.roleInScript || "").slice(0, 110);
-        return `Ingredient ${idx + 1} (${cat}: ${item.asset.name}${desc ? ` — ${desc}` : ""})`;
-      })
-      .join("; ");
-    lines.push(
-      `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${ingLabels}) to preserve exact character faces, wardrobe, props, and environment in a cohesive ${durationSec}-second cinematic scene in ${visualStyle} style.`,
-    );
-  } else {
-    lines.push(
-      `Create a cohesive ${durationSec}-second cinematic scene in ${visualStyle} style with consistent character appearance, wardrobe, and lighting.`,
-    );
-  }
-
-  const total = Math.max(1, totalSegments);
-  const arcRole =
-    total >= 4 && segment.index === total
-      ? "Final Resolution & Absolute Plot Twist — jaw-dropping visual recontextualization that flips the opening scene upside down, unforgettable lingering final shot"
-      : total >= 4 && segment.index === total - 1
-        ? "Peak Dramatic Climax — breathtaking cinematic spectacle, maximum visceral intensity, decisive bold action, raw expressive acting"
-        : total >= 5 && segment.index === total - 2
-          ? "Breathless Crisis & Visual Spectacle — urgent kinetic motion, dramatic lighting contrast, soaring emotional stakes"
-          : segment.index === 1
-            ? "Spectacular Opening Hook & Hidden Clue — arresting cinematic composition, immediate intrigue, subtly highlight the foreshadowing detail"
-            : "Surging Momentum & Rising Action — kinetic camera energy, escalating mystery and cause-and-effect stakes";
-
-  lines.push(`Scene (${arcRole}): ${segment.title}${segment.locationHint ? ` (${segment.locationHint})` : ""}.`);
-
-  let hasDialogue = false;
-  if (frames.length > 0) {
-    const count = frames.length;
-    for (let i = 0; i < count; i++) {
-      const f = frames[i];
-      const t0 = Math.floor((i * durationSec) / count);
-      const t1 = i === count - 1 ? durationSec : Math.max(t0 + 1, Math.floor(((i + 1) * durationSec) / count));
-      const shot = SHOT_SIZE_META[f.shotSize]?.en || "medium shot";
-      const angle = CAMERA_ANGLE_META[f.cameraAngle]?.en || "eye-level angle";
-      const visual = cleanLine(f.visualPrompt || f.sceneSummary || f.title);
-      const dlg = f.dialogue.trim()
-        ? ` Spoken Indonesian dialogue with natural lip-sync: "${cleanLine(f.dialogue)}".`
-        : "";
-      if (f.dialogue.trim()) hasDialogue = true;
-      lines.push(`[${t0}-${t1}s] ${shot}, ${angle}. ${visual}.${dlg}`);
-    }
-  } else {
-    const rawScript = cleanLine(segment.scriptContent || segment.title);
-    const quotedMatches = Array.from(rawScript.matchAll(/[“"]([^”"]{2,180})[”"]/g)).map((m) => cleanLine(m[1]));
-    if (quotedMatches.length > 0) hasDialogue = true;
-    const chunks = rawScript
-      .split(/(?<=[.!?])\s+|\s*;\s*/)
-      .map((s) => cleanLine(s))
-      .filter(Boolean)
-      .slice(0, 4);
-    const beatCount = Math.max(1, chunks.length);
-    for (let i = 0; i < beatCount; i++) {
-      const t0 = Math.floor((i * durationSec) / beatCount);
-      const t1 = i === beatCount - 1 ? durationSec : Math.max(t0 + 1, Math.floor(((i + 1) * durationSec) / beatCount));
-      const cameraCue = i === 0 ? "establishing cinematic shot" : i === beatCount - 1 ? "expressive close-up reaction" : "smooth tracking medium shot";
-      lines.push(`[${t0}-${t1}s] ${cameraCue}: ${chunks[i] || rawScript}`);
-    }
-    if (quotedMatches.length > 0) {
-      lines.push(`Spoken Indonesian dialogue with natural lip-sync: ${quotedMatches.map((q) => `"${q}"`).join(" ")}.`);
-    }
-  }
-
-  lines.push(
-    hasDialogue
-      ? "Audio: Clear natural Indonesian voice acting matching lip movement, realistic matching ambient soundscape, subtle cinematic score, no on-screen text or subtitles."
-      : "Audio: Natural atmospheric sound effects matching the environment and movement, subtle cinematic background score, no spoken dialogue, no on-screen text.",
-  );
-
-  return lines.join(" ");
+  const { sb, segment, frames, ingredients, durationSec, totalSegments = 1 } = params;
+  return buildFlowIngredientsPrompt({
+    sb,
+    segment,
+    prevSegment: params.prevSegment,
+    nextSegment: params.nextSegment,
+    totalSegments,
+    durationSec,
+    timeOfDay: params.timeOfDay,
+    ingredients: ingredients.map((item) => ({
+      category: item.asset.category,
+      name: item.asset.name,
+      desc: item.asset.visualDesc || item.asset.roleInScript || "",
+    })),
+    legacyBeats:
+      frames.length > 0
+        ? frames.map((f) => ({
+            shot: `${SHOT_SIZE_META[f.shotSize]?.en || "medium shot"}, ${CAMERA_ANGLE_META[f.cameraAngle]?.en || "eye-level angle"}`,
+            visual: cleanLine(f.visualPrompt || f.sceneSummary || f.title),
+            dialogue: f.dialogue,
+          }))
+        : undefined,
+  });
 }
 
 function buildSegmentTimestampPrompt(params: {
@@ -429,9 +421,25 @@ export function buildOmniClipPlans(
 
   if (options.mode === "ingredients") {
     const safeDuration = clampOmniDuration(durationSec, "ingredients");
-    segments.forEach((seg) => {
+    const timesOfDay = resolveSegmentTimesOfDay(segments);
+    let prevPicked: SelectedIngredientAsset[] | undefined;
+    const lockedCoreIds = new Set<string>();
+
+    segments.forEach((seg, idx) => {
+      const prevSeg = idx > 0 ? segments[idx - 1] : undefined;
+      const nextSeg = idx < segments.length - 1 ? segments[idx + 1] : undefined;
+      const sameLocationAsPrev = isSameLocation(prevSeg, seg);
       const segFrames = ordered.filter((f) => f.segmentId === seg.id);
-      const picked = selectSegmentIngredientAssets(seg, segFrames, sb.assets, 3);
+      const picked = selectSegmentIngredientAssets(seg, segFrames, sb.assets, 3, {
+        prevPicked,
+        sameLocationAsPrev,
+        lockedCoreIds,
+      });
+      if (idx === 0) {
+        for (const p of picked) lockedCoreIds.add(p.asset.id);
+      }
+      prevPicked = picked;
+
       const images: OmniInputImage[] = picked.map(({ asset, assetIndex, dataUrl }) => {
         const dec = parseDataUrlBase64(dataUrl);
         const catShort = ASSET_CATEGORY_ID_SHORT[asset.category] || "Aset";
@@ -442,14 +450,27 @@ export function buildOmniClipPlans(
         };
       });
 
+      const effectiveVo =
+        seg.voLines && seg.voLines.length > 0 ? seg.voLines : extractVoLinesFromSegment(seg, sb.assets);
+      const voStats = voBudgetStatus(effectiveVo, safeDuration);
+
       const prompt = buildIngredientsPrompt({
+        sb,
         segment: seg,
+        prevSegment: prevSeg,
+        nextSegment: nextSeg,
         frames: segFrames,
         ingredients: picked,
         durationSec: safeDuration,
-        visualStyle: sb.visualStyle,
         totalSegments: segments.length,
+        timeOfDay: timesOfDay[idx],
       });
+
+      const bridgeLabel = prevSeg
+        ? sameLocationAsPrev
+          ? "sambung lokasi sama"
+          : "transisi lokasi mulus"
+        : "klip pembuka";
 
       plans.push({
         id: `ing-${seg.id}`,
@@ -463,10 +484,14 @@ export function buildOmniClipPlans(
         aspectRatio: sb.aspectRatio,
         images,
         prompt,
+        sameLocationAsPrev,
+        voWords: voStats.words,
+        voBudget: voStats.budget,
+        voOver: voStats.over,
         summary:
           images.length > 0
-            ? `Ingredients (${images.length} aset: ${picked.map((x) => x.asset.name).join(", ")}) · 0 panel gambar`
-            : "Mode Ingredients (belum ada gambar aset ACC)",
+            ? `Ingredients (${images.length} aset: ${picked.map((x) => x.asset.name).join(", ")}) · ${bridgeLabel}`
+            : `Mode Ingredients (belum ada gambar aset ACC) · ${bridgeLabel}`,
       });
     });
     return plans;

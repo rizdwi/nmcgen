@@ -38,13 +38,10 @@ interface ScriptStepProps {
     profileId: string,
     discovered: { textModels: string[]; imageModels: string[]; fetchedAt: number },
   ) => void;
-  onApproveAndExtractAssets: () => Promise<void>;
-  onGoToAssets: () => void;
+  onApproveAndGoVo: () => void;
   onOpenSettings: () => void;
   externalBusy: string;
 }
-
-const PANEL_COUNT_OPTIONS = [1, 2, 3, 4, 5] as const;
 
 const STRENGTHEN_SPINE_INSTRUCTION =
   "Rombak total naskah ini menjadi film pendek 5 babak yang SPEKTAKULER, SEGAR, MENGGELORA, dan BER-ABSOLUT PLOT TWIST: (1) Buang semua klise basi (bukan mimpi, bukan terbangun di rumah sakit, bukan ending gelap/terpotong/menggantung), (2) Tanam 1–2 Benih Petunjuk konkret yang polos di SEGMEN 1–2, (3) Eskalasi konflik makin menggila penuh aksi kinetik & emosi di SEGMEN 2–3, (4) Hadirkan KLIMAKS PUNCAK paling memukau & menggetarkan di SEGMEN 4, dan (5) Ledakkan ABSOLUT PLOT TWIST 180 derajat di SEGMEN 5 yang membalik total arti Benih Petunjuk di Segmen 1 sampai tuntas!";
@@ -56,8 +53,7 @@ export default function ScriptStep({
   onRenameProject,
   onPatchSb,
   onSyncDiscoveredModels,
-  onApproveAndExtractAssets,
-  onGoToAssets,
+  onApproveAndGoVo,
   onOpenSettings,
   externalBusy,
 }: ScriptStepProps) {
@@ -99,7 +95,6 @@ export default function ScriptStep({
   const selectedPresetId = matchVisualStylePreset(sb.visualStyle);
   const selectedPreset = VISUAL_STYLE_PRESETS.find((p) => p.id === selectedPresetId);
   const wordCount = sb.scriptText.trim() ? sb.scriptText.trim().split(/\s+/).length : 0;
-  const totalTargetPanels = segments.reduce((sum, s) => sum + clampTargetPanels(s.targetPanels), 0);
   const coherence = useMemo(
     () =>
       auditStoryCoherence({
@@ -467,9 +462,8 @@ export default function ScriptStep({
           <span className="stepKicker mono">TAHAP 1 DARI 4 · NASKAH PER-SEGMEN</span>
           <h2 className="stepTitle">Ide Cerita &amp; Naskah Per-Segmen</h2>
           <p className="stepSubtitle">
-            Naskah dibagi menjadi beberapa <strong>Segmen</strong>. Bisa langsung dibuat video via{" "}
-            <strong>Mode Flow Ingredients (0 gambar panel)</strong> atau dipecah menjadi <strong>1–5 panel</strong>{" "}
-            (default 2: Awal → Akhir) di Tahap 3.
+            Susun <strong>5 segmen</strong> cerita utuh ber-plot twist. Tiap segmen otomatis menjadi{" "}
+            <strong>1 klip Video Google Flow Ingredients (8 detik)</strong> tanpa perlu gambar panel storyboard.
           </p>
         </div>
         {sb.scriptApproved ? (
@@ -750,7 +744,7 @@ export default function ScriptStep({
               <h3>2. Naskah Per-Segmen</h3>
               {segments.length > 0 ? (
                 <span className="metaTag mono">
-                  {segments.length} segmen · ~{totalTargetPanels} panel
+                  {segments.length} klip Flow · ~{segments.length * 8} dtk
                 </span>
               ) : null}
               <span className="metaTag mono">{wordCount} kata</span>
@@ -883,23 +877,6 @@ export default function ScriptStep({
                         {actLabel ? <span className="metaTag">{actLabel}</span> : null}
                       </div>
 
-                      <div className="panelCountPicker" role="group" aria-label={`Target panel Segmen ${seg.index}`}>
-                        <span className="panelCountLabel">Target Panel:</span>
-                        {PANEL_COUNT_OPTIONS.map((cnt) => (
-                          <button
-                            key={cnt}
-                            type="button"
-                            className="panelCountBtn mono"
-                            data-active={seg.targetPanels === cnt}
-                            disabled={isBusy}
-                            onClick={() => handleUpdateSegment(seg.id, { targetPanels: cnt })}
-                            title={`Pecah Segmen ${seg.index} menjadi ${cnt} panel storyboard berurutan`}
-                          >
-                            {cnt}
-                          </button>
-                        ))}
-                      </div>
-
                       {segments.length > 1 ? (
                         <button
                           type="button"
@@ -1013,49 +990,19 @@ export default function ScriptStep({
 
           <div className="stepFooterBar">
             <p className="fieldHint" style={{ margin: 0 }}>
-              Setiap segmen siap dibuat video langsung via Mode Flow Ingredients (0 gambar panel) atau 1–5 panel storyboard setelah Aset &amp; Karakter di-ACC.
+              Alur Hemat Flow: <strong>Naskah</strong> → <strong>VO &amp; Pengunci Suara</strong> → <strong>Aset ACC (1–3 gambar)</strong> → <strong>Video Flow Ingredients</strong>.
             </p>
             <div className="actionGroup">
-              {sb.assets.length > 0 ? (
-                <>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={isBusy || !sb.scriptText.trim()}
-                    onClick={() => void onApproveAndExtractAssets()}
-                  >
-                    Ekstrak Ulang Aset
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btnPrimary"
-                    disabled={isBusy || !sb.scriptText.trim()}
-                    onClick={() => {
-                      onPatchSb({
-                        segments,
-                        scriptText: sb.scriptText.trim() || formatSegmentsToScript(segments),
-                        scriptApproved: true,
-                        step: "assets",
-                      });
-                      onGoToAssets();
-                    }}
-                  >
-                    <span>Lanjut ke Aset ({sb.assets.length})</span>
-                    <ArrowRightIcon size={15} />
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btnPrimary btnLg"
-                  disabled={isBusy || !sb.scriptText.trim()}
-                  onClick={() => void onApproveAndExtractAssets()}
-                >
-                  <CheckIcon size={15} />
-                  <span>ACC Naskah &amp; Ekstrak Aset</span>
-                  <ArrowRightIcon size={15} />
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn btnPrimary btnLg"
+                disabled={isBusy || !sb.scriptText.trim()}
+                onClick={onApproveAndGoVo}
+              >
+                <CheckIcon size={15} />
+                <span>ACC Naskah &amp; Lanjut ke VO</span>
+                <ArrowRightIcon size={15} />
+              </button>
             </div>
           </div>
         </section>

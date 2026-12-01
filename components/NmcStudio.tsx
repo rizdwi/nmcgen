@@ -23,12 +23,17 @@ import {
   parseExtractedStoryAssets,
   parseScriptIntoSegments,
 } from "@/lib/storyboard";
+import {
+  DEFAULT_NARRATOR_VOICE,
+  extractVoForAllSegments,
+  reconcileVoiceCast,
+} from "@/lib/flowContinuity";
 import AnimateStep from "./AnimateStep";
 import AssetsStep from "./AssetsStep";
 import ProjectDashboard, { type ProjectMetaDraft } from "./ProjectDashboard";
 import ScriptStep from "./ScriptStep";
 import SettingsModal from "./SettingsModal";
-import StoryboardStep from "./StoryboardStep";
+import VoStep from "./VoStep";
 import { CheckIcon, DashboardIcon, SlidersIcon } from "./Icons";
 
 export default function NmcStudio() {
@@ -412,7 +417,45 @@ export default function NmcStudio() {
     settings.profiles.find((p) => p.id === settings.imageProfileId) ?? settings.profiles[0];
   const assetCounts = countApprovedAssets(sb);
 
-  // Strict Step 1 -> Step 2 transition: extracts ONLY assets physically present in the entire script
+  const hasScriptSegments =
+    Boolean(sb.scriptText.trim()) ||
+    Boolean(sb.segments && sb.segments.length > 0) ||
+    Boolean(sb.idea.trim());
+  const canOpenAnimate = assetCounts.withImages > 0 && hasScriptSegments;
+  const activeStep: StepKey =
+    sb.step === "storyboard" ? (canOpenAnimate ? "animate" : "assets") : sb.step;
+  const totalVoLines = (sb.segments ?? []).reduce((sum, s) => sum + (s.voLines?.length ?? 0), 0);
+
+  // Step 1 -> Step 2 (VO & Pengunci Suara): auto-extract initial offline VO lines if empty
+  const handleApproveScriptAndGoVo = () => {
+    const curProj = latestProjectRef.current ?? project;
+    const curSb = ensureStoryboard(curProj);
+    const syncedSegments =
+      curSb.segments && curSb.segments.length > 0
+        ? curSb.segments
+        : parseScriptIntoSegments(curSb.scriptText, [], 2);
+    const fullScript = curSb.scriptText.trim() || formatSegmentsToScript(syncedSegments);
+    if (!fullScript) {
+      setStepNotice("Tulis atau generate naskah terlebih dahulu di Tahap 1.");
+      return;
+    }
+    const hasExistingVo = syncedSegments.some((s) => (s.voLines?.length ?? 0) > 0);
+    const segmentsWithVo = hasExistingVo
+      ? syncedSegments
+      : extractVoForAllSegments(syncedSegments, curSb.assets);
+    const nextCast = reconcileVoiceCast(segmentsWithVo, curSb.assets, curSb.voiceCast ?? []);
+    setStepNotice("");
+    patchStoryboard({
+      scriptText: fullScript,
+      segments: segmentsWithVo,
+      voiceCast: nextCast,
+      narratorVoice: curSb.narratorVoice || DEFAULT_NARRATOR_VOICE,
+      scriptApproved: true,
+      step: "vo",
+    });
+  };
+
+  // Step 2 -> Step 3 (Aset ACC): extracts ONLY assets physically present in the entire script
   const handleExtractAssetsFromScript = async () => {
     const curProj = latestProjectRef.current ?? project;
     const curSb = ensureStoryboard(curProj);
@@ -431,6 +474,7 @@ export default function NmcStudio() {
       scriptText: fullScript,
       segments: syncedSegments,
       scriptApproved: true,
+      voApproved: true,
       step: "assets",
     });
     try {
@@ -448,10 +492,13 @@ export default function NmcStudio() {
       }
       const extracted = parseExtractedStoryAssets(res.text);
       const mergedAssets = mergeExtractedWithAnchoredAssets(curSb.assets, extracted);
+      const nextCast = reconcileVoiceCast(syncedSegments, mergedAssets, curSb.voiceCast ?? []);
       patchStoryboard({
         scriptText: fullScript,
         segments: syncedSegments,
+        voiceCast: nextCast,
         scriptApproved: true,
+        voApproved: true,
         assets: mergedAssets,
         assetsApproved: mergedAssets.length > 0 && mergedAssets.every((a) => a.approved),
         step: "assets",
@@ -463,30 +510,7 @@ export default function NmcStudio() {
     }
   };
 
-  const hasScriptSegments =
-    Boolean(sb.scriptText.trim()) ||
-    Boolean(sb.segments && sb.segments.length > 0) ||
-    Boolean(sb.idea.trim());
-  const canOpenAnimate = sb.frames.length > 0 || (assetCounts.withImages > 0 && hasScriptSegments);
-
-  const handleApproveAllAndGoStoryboard = () => {
-    const curSb = ensureStoryboard(latestProjectRef.current ?? project);
-    const updatedAssets = curSb.assets.map((a) =>
-      getSelectedAssetImage(a) ? { ...a, approved: true } : a,
-    );
-    const anyApproved = updatedAssets.some((a) => a.approved);
-    if (!anyApproved) {
-      setStepNotice("Generate atau unggah gambar minimal 1 aset terlebih dahulu sebelum masuk Storyboard.");
-      return;
-    }
-    setStepNotice("");
-    patchStoryboard({
-      assets: updatedAssets,
-      assetsApproved: updatedAssets.every((a) => a.approved),
-      step: "storyboard",
-    });
-  };
-
+  // Step 3 -> Step 4 (Video Flow Ingredients)
   const handleApproveAllAndGoAnimateIngredients = () => {
     const curSb = ensureStoryboard(latestProjectRef.current ?? project);
     const updatedAssets = curSb.assets.map((a) =>
@@ -494,7 +518,7 @@ export default function NmcStudio() {
     );
     const anyApproved = updatedAssets.some((a) => a.approved);
     if (!anyApproved) {
-      setStepNotice("Generate atau unggah minimal 1 gambar aset terlebih dahulu untuk Mode Video Ingredients.");
+      setStepNotice("Generate atau unggah minimal 1 gambar aset terlebih dahulu untuk Mode Video Flow Ingredients.");
       return;
     }
     const syncedSegments =
@@ -515,21 +539,21 @@ export default function NmcStudio() {
 
   const handleNavigateStep = (target: StepKey) => {
     setStepNotice("");
-    if (target === "assets" && !sb.scriptText.trim()) {
-      setStepNotice("Tulis atau generate naskah dulu di Tahap 1 sebelum masuk ke Aset & Karakter.");
+    if ((target === "vo" || target === "assets") && !sb.scriptText.trim()) {
+      setStepNotice("Tulis atau generate naskah dulu di Tahap 1 sebelum melanjutkan.");
       return;
     }
-    if (target === "storyboard" && assetCounts.approved === 0 && sb.frames.length === 0) {
-      setStepNotice("Generate dan beri ACC pada Aset & Karakter dulu di Tahap 2 agar Storyboard mengacu pada aset yang sudah ACC.");
+    if (target === "vo") {
+      handleApproveScriptAndGoVo();
       return;
     }
     if (target === "animate" && !canOpenAnimate) {
       setStepNotice(
-        "Generate minimal 1 gambar aset di Tahap 2 (untuk Mode Flow Ingredients) atau buat panel di Tahap 3 sebelum masuk ke Tahap 4 Buat Video.",
+        "Generate atau unggah minimal 1 gambar aset ACC di Tahap 3 sebelum masuk ke Tahap 4 Video Flow Ingredients.",
       );
       return;
     }
-    if (target === "animate" && sb.frames.length === 0) {
+    if (target === "animate") {
       setPreferredAnimateMode("ingredients");
     }
     patchStoryboard({ step: target });
@@ -570,12 +594,12 @@ export default function NmcStudio() {
           </select>
         </div>
 
-        {/* Center: Clean 4-Step Linear Stepper */}
-        <nav className="stepperNav" aria-label="Tahapan Storyboard & Animasi">
+        {/* Center: Clean 4-Step Flow Ingredients Stepper */}
+        <nav className="stepperNav" aria-label="Tahapan Produksi Video Flow">
           <button
             type="button"
             className="stepperBtn"
-            data-active={sb.step === "script"}
+            data-active={activeStep === "script"}
             data-done={sb.scriptApproved && Boolean(sb.scriptText.trim())}
             onClick={() => handleNavigateStep("script")}
           >
@@ -592,19 +616,36 @@ export default function NmcStudio() {
           <button
             type="button"
             className="stepperBtn"
-            data-active={sb.step === "assets"}
+            data-active={activeStep === "vo"}
+            data-done={Boolean(sb.voApproved)}
+            data-locked={!sb.scriptText.trim()}
+            onClick={() => handleNavigateStep("vo")}
+          >
+            <span className="stepperNum mono">{sb.voApproved ? <CheckIcon size={11} /> : "2"}</span>
+            <span>VO{totalVoLines > 0 ? ` (${totalVoLines})` : ""}</span>
+          </button>
+
+          <span className="stepperArrow" aria-hidden="true">
+            →
+          </span>
+
+          <button
+            type="button"
+            className="stepperBtn"
+            data-active={activeStep === "assets"}
             data-done={assetCounts.total > 0 && assetCounts.approved === assetCounts.total}
+            data-locked={!sb.scriptText.trim()}
             onClick={() => handleNavigateStep("assets")}
           >
             <span className="stepperNum mono">
               {assetCounts.total > 0 && assetCounts.approved === assetCounts.total ? (
                 <CheckIcon size={11} />
               ) : (
-                "2"
+                "3"
               )}
             </span>
             <span>
-              Aset &amp; Karakter
+              Aset ACC
               {assetCounts.total > 0 ? ` (${assetCounts.approved}/${assetCounts.total})` : ""}
             </span>
           </button>
@@ -616,29 +657,13 @@ export default function NmcStudio() {
           <button
             type="button"
             className="stepperBtn"
-            data-active={sb.step === "storyboard"}
-            data-done={sb.frames.length > 0 && sb.frames.every((f) => f.approved)}
-            data-locked={assetCounts.approved === 0 && sb.frames.length === 0}
-            onClick={() => handleNavigateStep("storyboard")}
-          >
-            <span className="stepperNum mono">3</span>
-            <span>Storyboard{sb.frames.length > 0 ? ` (${sb.frames.length})` : ""}</span>
-          </button>
-
-          <span className="stepperArrow" aria-hidden="true">
-            →
-          </span>
-
-          <button
-            type="button"
-            className="stepperBtn"
-            data-active={sb.step === "animate"}
+            data-active={activeStep === "animate"}
             data-done={Boolean(sb.animationClips?.some((c) => c.status === "ready"))}
             data-locked={!canOpenAnimate}
             onClick={() => handleNavigateStep("animate")}
           >
             <span className="stepperNum mono">4</span>
-            <span>Animasi</span>
+            <span>Video Flow</span>
           </button>
         </nav>
 
@@ -700,7 +725,7 @@ export default function NmcStudio() {
           </div>
         ) : null}
 
-        {sb.step === "script" ? (
+        {activeStep === "script" ? (
           <ScriptStep
             projectName={project.name}
             sb={sb}
@@ -708,14 +733,28 @@ export default function NmcStudio() {
             onRenameProject={(name) => commitProject((prev) => ({ ...prev, name }))}
             onPatchSb={patchStoryboard}
             onSyncDiscoveredModels={handleSyncDiscoveredModels}
-            onApproveAndExtractAssets={handleExtractAssetsFromScript}
-            onGoToAssets={() => patchStoryboard({ step: "assets" })}
+            onApproveAndGoVo={handleApproveScriptAndGoVo}
             onOpenSettings={() => setSettingsOpen(true)}
             externalBusy={globalBusy}
           />
         ) : null}
 
-        {sb.step === "assets" ? (
+        {activeStep === "vo" ? (
+          <VoStep
+            projectName={project.name}
+            sb={sb}
+            textProfile={textProfile}
+            onPatchSb={patchStoryboard}
+            onSyncDiscoveredModels={handleSyncDiscoveredModels}
+            onApproveVoAndExtractAssets={handleExtractAssetsFromScript}
+            onGoToAssets={() => patchStoryboard({ voApproved: true, step: "assets" })}
+            onBackToScript={() => patchStoryboard({ step: "script" })}
+            onOpenSettings={() => setSettingsOpen(true)}
+            externalBusy={globalBusy}
+          />
+        ) : null}
+
+        {activeStep === "assets" ? (
           <AssetsStep
             projectName={project.name}
             sb={sb}
@@ -724,50 +763,14 @@ export default function NmcStudio() {
             onPatchSb={patchStoryboard}
             onSyncDiscoveredModels={handleSyncDiscoveredModels}
             onReExtractAssets={handleExtractAssetsFromScript}
-            onApproveAllAndGoStoryboard={handleApproveAllAndGoStoryboard}
             onApproveAllAndGoAnimateIngredients={handleApproveAllAndGoAnimateIngredients}
+            onBackToVo={() => patchStoryboard({ step: "vo" })}
             onOpenSettings={() => setSettingsOpen(true)}
             externalBusy={globalBusy}
           />
         ) : null}
 
-        {sb.step === "storyboard" ? (
-          <StoryboardStep
-            project={project}
-            sb={sb}
-            textProfile={textProfile}
-            imageProfile={imageProfile}
-            onPatchSb={patchStoryboard}
-            onSyncDiscoveredModels={handleSyncDiscoveredModels}
-            onGoToAnimate={() => {
-              setAutoAnimateSegmentId(null);
-              setAutoStartFlowVideo(false);
-              setPreferredAnimateMode(null);
-              patchStoryboard({ step: "animate" });
-            }}
-            onGoToAnimateIngredients={() => {
-              setAutoAnimateSegmentId(null);
-              setAutoStartFlowVideo(false);
-              setPreferredAnimateMode("ingredients");
-              patchStoryboard({ step: "animate" });
-            }}
-            onAnimateSegment={(segmentId) => {
-              setAutoAnimateSegmentId(segmentId);
-              setAutoStartFlowVideo(false);
-              setPreferredAnimateMode(null);
-              patchStoryboard({ step: "animate" });
-            }}
-            onAutoAnimateFlowVideo={(segmentId) => {
-              setAutoAnimateSegmentId(segmentId ?? null);
-              setAutoStartFlowVideo(true);
-              setPreferredAnimateMode(null);
-              patchStoryboard({ step: "animate" });
-            }}
-            onOpenSettings={() => setSettingsOpen(true)}
-          />
-        ) : null}
-
-        {sb.step === "animate" ? (
+        {activeStep === "animate" ? (
           <AnimateStep
             project={project}
             sb={sb}
@@ -781,10 +784,15 @@ export default function NmcStudio() {
               setAutoStartFlowVideo(false);
             }}
             onPatchSb={patchStoryboard}
-            onBackToStoryboard={() => {
+            onBackToAssets={() => {
               setAutoAnimateSegmentId(null);
               setAutoStartFlowVideo(false);
-              patchStoryboard({ step: "storyboard" });
+              patchStoryboard({ step: "assets" });
+            }}
+            onBackToVo={() => {
+              setAutoAnimateSegmentId(null);
+              setAutoStartFlowVideo(false);
+              patchStoryboard({ step: "vo" });
             }}
           />
         ) : null}
