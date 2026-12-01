@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   buildContinuityBible,
+  buildFlowDirectorPromptsPrompt,
   buildVoExtractionPrompt,
   extractVoForAllSegments,
   isSameLocation,
+  parseFlowDirectorPromptsResponse,
   parseVoExtractionResponse,
   reconcileVoiceCast,
   voBudgetStatus,
@@ -2778,5 +2780,58 @@ for (const cp of contPlans) {
 }
 assert.ok(contPlans[0].prompt.includes("calm low Indonesian male narrator"));
 assert.ok(contPlans[0].prompt.includes("adult male, tense, hoarse"));
+assert.equal(contPlans[0].relayPrompt, undefined, "Opening clip must use Ingredients, not relay frame");
+assert.ok(
+  contPlans[1].relayPrompt && contPlans[1].relayPrompt.startsWith("Continue seamlessly in one unbroken 8-second"),
+  "Same-location follow-up clip must provide a seamless relayPrompt starting from the previous clip's last frame",
+);
+assert.equal(contPlans[2].relayPrompt, undefined, "Location-change clip must fall back to Ingredients, not relay frame");
+
+// AI Veo Shot Director compiler: lean front-loaded English choreography
+const dirPrompt = buildFlowDirectorPromptsPrompt({
+  projectName: "Stasiun Lama",
+  sb: continuityProj.storyboard!,
+  segments: voSegs,
+  durationSec: 8,
+});
+assert.ok(dirPrompt.prompt.includes("STRICT PHYSICAL BATON-PASS"));
+const directedSegs = parseFlowDirectorPromptsResponse(
+  JSON.stringify({
+    segments: [
+      {
+        index: 1,
+        startPose: "Wide shot of rain-soaked station platform with Raka checking his stopped wristwatch",
+        actionPrompt: "Slow steady dolly push-in as Raka steps beneath the flickering amber platform lamp, turning his stopped watch toward Nadia while rain streaks across the dark tracks.",
+        endPose: "Medium two-shot of Raka and Nadia facing each other under the amber lamp",
+        sfx: "steady midnight rain, distant train rumble, soft watch tick",
+      },
+      {
+        index: 2,
+        startPose: "Medium two-shot of Raka and Nadia facing each other under the amber lamp",
+        actionPrompt: "Continuous handheld push-in as the overhead lamp flickers violently and heavy footsteps echo from behind; Raka whips his head toward the shadows while Nadia grabs his denim sleeve in panic.",
+        endPose: "Tight close-up of Raka staring wide-eyed into the dark archway with Nadia clutching his sleeve",
+        sfx: "buzzing fluorescent flicker, wet approaching footsteps, rain",
+      },
+    ],
+  }),
+  voSegs,
+);
+assert.ok(directedSegs && directedSegs[0].flowShot?.actionPrompt.includes("Slow steady dolly push-in"));
+const directedProj: NmcProject = {
+  ...continuityProj,
+  storyboard: { ...continuityProj.storyboard!, segments: directedSegs! },
+};
+const directedPlans = buildOmniClipPlans(directedProj, { mode: "ingredients", durationSec: 8, resolution: "720p" });
+assert.equal(directedPlans[0].hasFlowShot, true);
+assert.ok(directedPlans[0].prompt.length < 1600, `Directed Veo prompt must stay lean (<1600 chars), got ${directedPlans[0].prompt.length}`);
+assert.ok(
+  directedPlans[0].prompt.indexOf("Slow steady dolly push-in") < directedPlans[0].prompt.indexOf("CONTINUITY LOCK"),
+  "Physical camera action must be front-loaded BEFORE the Continuity Lock footer so Veo executes the story",
+);
+assert.ok(
+  directedPlans[1].relayPrompt!.includes("Medium two-shot of Raka and Nadia") &&
+    directedPlans[1].relayPrompt!.includes("Continuous handheld push-in"),
+  "Relay prompt must baton-pass endPose -> startPose into the next single-take shot",
+);
 
 console.log("nmcGen pipeline tests: all passed");

@@ -774,7 +774,9 @@ export default function NmcStudio() {
           <AnimateStep
             project={project}
             sb={sb}
+            textProfile={textProfile}
             runtime={runtime}
+            onSyncDiscoveredModels={handleSyncDiscoveredModels}
             preferredMode={preferredAnimateMode}
             onConsumePreferredMode={() => setPreferredAnimateMode(null)}
             autoAnimateSegmentId={autoAnimateSegmentId}

@@ -122,6 +122,13 @@ export interface VoiceCastEntry {
   voice: string; // e.g. "male, 25, slightly hoarse, nervous Jakarta accent"
 }
 
+export interface FlowShotSpec {
+  startPose: string; // Exact visual pose/framing at 0s (matches previous clip's endPose)
+  actionPrompt: string; // Concrete cinematic English single-take physical action + camera movement (55-85 words)
+  endPose: string; // Held final visual frame at end of clip handing off to the next clip
+  sfx?: string; // Concrete ambient & foley sound effects
+}
+
 export interface StorySegment {
   id: string;
   index: number;
@@ -130,6 +137,7 @@ export interface StorySegment {
   scriptContent: string;
   targetPanels: number; // legacy storyboard field (kept for old projects)
   voLines?: SegmentVoLine[];
+  flowShot?: FlowShotSpec;
 }
 
 export interface StoryFrameCandidate {

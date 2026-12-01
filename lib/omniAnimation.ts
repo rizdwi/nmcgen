@@ -84,6 +84,8 @@ export interface OmniClipPlan {
   aspectRatio: AspectRatio;
   images: OmniInputImage[];
   prompt: string;
+  relayPrompt?: string;
+  hasFlowShot?: boolean;
   summary: string;
   sameLocationAsPrev?: boolean;
   voWords?: number;
@@ -278,6 +280,7 @@ function buildIngredientsPrompt(params: {
   durationSec: number;
   totalSegments?: number;
   timeOfDay?: string;
+  deliveryMode?: "ingredients" | "relay-frame";
 }): string {
   const { sb, segment, frames, ingredients, durationSec, totalSegments = 1 } = params;
   return buildFlowIngredientsPrompt({
@@ -288,6 +291,7 @@ function buildIngredientsPrompt(params: {
     totalSegments,
     durationSec,
     timeOfDay: params.timeOfDay,
+    deliveryMode: params.deliveryMode,
     ingredients: ingredients.map((item) => ({
       category: item.asset.category,
       name: item.asset.name,
@@ -464,7 +468,24 @@ export function buildOmniClipPlans(
         durationSec: safeDuration,
         totalSegments: segments.length,
         timeOfDay: timesOfDay[idx],
+        deliveryMode: "ingredients",
       });
+
+      const relayPrompt =
+        prevSeg && sameLocationAsPrev
+          ? buildIngredientsPrompt({
+              sb,
+              segment: seg,
+              prevSegment: prevSeg,
+              nextSegment: nextSeg,
+              frames: segFrames,
+              ingredients: picked,
+              durationSec: safeDuration,
+              totalSegments: segments.length,
+              timeOfDay: timesOfDay[idx],
+              deliveryMode: "relay-frame",
+            })
+          : undefined;
 
       const bridgeLabel = prevSeg
         ? sameLocationAsPrev
@@ -484,6 +505,8 @@ export function buildOmniClipPlans(
         aspectRatio: sb.aspectRatio,
         images,
         prompt,
+        relayPrompt,
+        hasFlowShot: Boolean(seg.flowShot?.actionPrompt?.trim()),
         sameLocationAsPrev,
         voWords: voStats.words,
         voBudget: voStats.budget,

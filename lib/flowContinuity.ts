@@ -2,6 +2,7 @@
 // Goal: every clip looks like the SAME film (same faces, outfits, palette, lighting, lens, voices)
 // and each clip continues exactly where the previous one ended (no jumps, no random re-staging).
 import type {
+  FlowShotSpec,
   SegmentVoLine,
   StoryAsset,
   StoryboardData,
@@ -338,6 +339,25 @@ export interface ContinuityCastMember {
   look: string;
 }
 
+function clipClean(text: string, max: number): string {
+  const t = clean(text);
+  if (t.length <= max) return t.replace(/[;,\s]+$/, "");
+  const cut = t.slice(0, max);
+  const clauseBreak = Math.max(cut.lastIndexOf(";"), cut.lastIndexOf(","), cut.lastIndexOf("."));
+  let out =
+    clauseBreak > max * 0.4
+      ? cut.slice(0, clauseBreak)
+      : (() => {
+          const lastSpace = cut.lastIndexOf(" ");
+          return lastSpace > max * 0.45 ? cut.slice(0, lastSpace) : cut;
+        })();
+  out = out
+    .replace(/[,;:\s]+$/, "")
+    .replace(/\s+\b(?:with|in|on|of|and|or|the|a|an|at|by|for|to|from|his|her|their|wearing|holding)$/i, "")
+    .replace(/[,;:\s]+$/, "");
+  return out;
+}
+
 export function buildContinuityCast(assets: StoryAsset[]): ContinuityCastMember[] {
   const chars = assets.filter((a) => a.category === "character");
   const approved = chars.filter((a) => a.approved);
@@ -345,21 +365,19 @@ export function buildContinuityCast(assets: StoryAsset[]): ContinuityCastMember[
   return [...pool]
     .sort((a, b) => Number(Boolean(b.isAnchor)) - Number(Boolean(a.isAnchor)))
     .slice(0, 4)
-    .map((a) => ({ name: a.name.trim(), look: clip(a.visualDesc || a.roleInScript || "", 260) }));
+    .map((a) => ({ name: a.name.trim(), look: clipClean(a.visualDesc || a.roleInScript || "", 60) }));
 }
 
-/** Global "film bible" that is repeated verbatim in EVERY clip so Veo never re-invents the look. */
+/** Compact global film bible repeated verbatim across clips without crowding out scene action. */
 export function buildContinuityBible(sb: StoryboardData): string {
   const cast = buildContinuityCast(sb.assets ?? []);
   const castText = cast.length
     ? cast.map((c) => `${c.name}${c.look ? ` (${c.look})` : ""}`).join("; ")
     : "";
   const parts = [
-    `CONTINUITY LOCK (identical in every clip of this film): ${clip(sb.visualStyle || "cinematic", 260)} look, ${sb.aspectRatio === "9:16" ? "vertical 9:16" : "widescreen 16:9"} framing, same color palette and color grade, same lighting direction and color temperature, same 35mm cinematic lens with natural depth of field, same film texture.`,
-    castText
-      ? `Locked cast — exact same face, hairstyle, body, outfit and outfit colors in every shot, never change clothes: ${castText}.`
-      : "",
-    clean(sb.continuityNotes) ? `Extra continuity rules: ${clip(sb.continuityNotes ?? "", 420)}.` : "",
+    `CONTINUITY LOCK: ${clipClean(sb.visualStyle || "cinematic", 90)}, ${sb.aspectRatio === "9:16" ? "9:16 vertical" : "16:9 widescreen"}, 35mm lens, identical lighting & grade.`,
+    castText ? `Cast: ${castText}.` : "",
+    clean(sb.continuityNotes) ? `Rules: ${clipClean(sb.continuityNotes ?? "", 140)}.` : "",
   ];
   return parts.filter(Boolean).join(" ");
 }
@@ -380,28 +398,28 @@ export function buildVoAudioDirections(
     .map((l) => {
       const delivery = clean(l.delivery);
       if (l.kind === "narration") {
-        return `Off-screen narrator voice-over (${clean(narratorVoice) || DEFAULT_NARRATOR_VOICE}) says in Indonesian${delivery ? `, ${delivery}` : ""}: "${clean(l.text)}".`;
+        return `Narrator VO (${clipClean(clean(narratorVoice) || DEFAULT_NARRATOR_VOICE, 65)}) says in Indonesian${delivery ? `, ${delivery}` : ""}: "${clean(l.text)}".`;
       }
       const voice = voiceFor(l.speaker, cast);
-      const who = l.speaker ? `${l.speaker}${voice ? ` (${voice})` : ""}` : "The on-screen character";
-      return `${who} says in Indonesian with accurate lip-sync${delivery ? `, ${delivery}` : ""}: "${clean(l.text)}".`;
+      const who = l.speaker ? `${l.speaker}${voice ? ` (${clipClean(voice, 65)})` : ""}` : "Character";
+      return `${who} says in Indonesian with natural lip-sync${delivery ? `, ${delivery}` : ""}: "${clean(l.text)}".`;
     });
 }
 
 export function arcRoleForSegment(index: number, total: number): string {
   if (total >= 4 && index === total) {
-    return "Final Resolution & Absolute Plot Twist — jaw-dropping visual recontextualization that flips the opening scene upside down, unforgettable lingering final shot";
+    return "Final Resolution & Absolute Plot Twist";
   }
   if (total >= 4 && index === total - 1) {
-    return "Peak Dramatic Climax — breathtaking cinematic spectacle, maximum visceral intensity, decisive bold action, raw expressive acting";
+    return "Peak Dramatic Climax";
   }
   if (total >= 5 && index === total - 2) {
-    return "Breathless Crisis & Visual Spectacle — urgent kinetic motion, dramatic lighting contrast, soaring emotional stakes";
+    return "Breathless Crisis & Visual Spectacle";
   }
   if (index === 1) {
-    return "Spectacular Opening Hook & Hidden Clue — arresting cinematic composition, immediate intrigue, subtly highlight the foreshadowing detail";
+    return "Opening Hook & Hidden Clue";
   }
-  return "Surging Momentum & Rising Action — kinetic camera energy, escalating mystery and cause-and-effect stakes";
+  return "Rising Action";
 }
 
 export interface FlowIngredientRef {
@@ -417,9 +435,12 @@ const CATEGORY_EN: Record<StoryAsset["category"], string> = {
 };
 
 /**
- * Optimized Google Flow "Ingredients to Video" prompt for ONE segment clip.
- * Structure (front-loaded for Veo): references -> continuity lock -> bridge from previous clip ->
- * chronological timed beats -> end hand-off -> locked voices/VO -> negative guardrails.
+ * Compiles a lean, front-loaded Google Flow / Veo 3.1 prompt (~140-220 words) for ONE segment clip.
+ * Order optimized for Veo attention:
+ *   1. Reference mode anchor (short names only — no repeated portrait bios or doubled startPose!)
+ *   2. Single-take concrete physical choreography (startPose -> actionPrompt -> endPose)
+ *   3. Spoken Indonesian VO/dialogue with locked voices + concrete ambient SFX
+ *   4. Compact Continuity Bible + anti-drift guardrails
  */
 export function buildFlowIngredientsPrompt(params: {
   sb: StoryboardData;
@@ -430,76 +451,88 @@ export function buildFlowIngredientsPrompt(params: {
   ingredients: FlowIngredientRef[];
   durationSec: number;
   timeOfDay?: string;
+  /** "relay-frame" = Clip 2..N using previous clip's exact last MP4 frame as Start Frame (Frames to Video). */
+  deliveryMode?: "ingredients" | "relay-frame";
   /** Optional legacy storyboard beats (from old projects with panels). */
   legacyBeats?: Array<{ shot: string; visual: string; dialogue?: string }>;
 }): string {
   const { sb, segment, prevSegment, totalSegments, ingredients, durationSec, timeOfDay } = params;
+  const deliveryMode = params.deliveryMode ?? "ingredients";
   const lines: string[] = [];
   const total = Math.max(1, totalSegments);
-
-  if (ingredients.length > 0) {
-    const refs = ingredients
-      .map((ing, i) => `Ingredient ${i + 1} (${CATEGORY_EN[ing.category] || "Reference"}: ${ing.name}${ing.desc ? ` — ${clip(ing.desc, 200)}` : ""})`)
-      .join("; ");
-    lines.push(
-      `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${refs}) as the single source of truth for faces, wardrobe, props and environment in this ${durationSec}-second cinematic clip.`,
-    );
-  } else {
-    lines.push(`Create a ${durationSec}-second cinematic clip with consistent character appearance, wardrobe and lighting.`);
-  }
-
-  lines.push(`Clip ${segment.index} of ${total} of ONE continuous short film — ${arcRoleForSegment(segment.index, total)}.`);
-  lines.push(buildContinuityBible(sb));
-
   const location = clean(segment.locationHint);
-  const setting = [location ? `Location: ${location}` : "", timeOfDay ? `Time: ${timeOfDay}` : ""].filter(Boolean).join(". ");
+  const shot = segment.flowShot;
+  const hasDirectedShot = Boolean(shot && clean(shot.actionPrompt));
 
-  if (prevSegment) {
-    const prevBeats = buildVisualBeats(prevSegment, 3);
-    const prevEnd = clip(prevBeats[prevBeats.length - 1] || prevSegment.title, 260);
+  // 1. Short visual anchor line (keep concise so Veo's top attention hits the scene choreography!)
+  if (deliveryMode === "relay-frame") {
+    const startCue = hasDirectedShot && clean(shot?.startPose)
+      ? ` (${clean(shot!.startPose).replace(/\.$/, "")})`
+      : "";
     lines.push(
-      isSameLocation(prevSegment, segment)
-        ? `Direct continuation: this clip starts at the exact moment the previous clip ended (${prevEnd}) — same location, same time of day, same character positions, outfits and lighting; continue the motion smoothly without resetting the scene.`
-        : `Continuity from previous clip (which ended on: ${prevEnd}): characters keep the exact same outfits, hair and props; open with a clear establishing beat of the new place so the story flows logically.`,
+      `Continue seamlessly in one unbroken ${durationSec}-second cinematic shot directly from the attached starting frame${startCue}, keeping identical faces, outfits, room, and lighting.`,
+    );
+  } else if (ingredients.length > 0) {
+    const refNames = ingredients
+      .map((ing) => `${CATEGORY_EN[ing.category] || "Ref"}: ${ing.name}`)
+      .join(", ");
+    lines.push(
+      `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${refNames}) in one unbroken ${durationSec}-second cinematic shot.`,
     );
   } else {
-    lines.push("Opening clip: clearly establish the main location and introduce the characters in a readable wide-to-medium composition.");
+    lines.push(`Render one unbroken ${durationSec}-second cinematic shot with consistent character faces, outfits, and lighting.`);
   }
 
-  lines.push(`Scene: ${segment.title}${location ? ` (${location})` : ""}.${setting ? ` ${setting}.` : ""}`);
-
-  let beatTexts: string[] = [];
-  if (params.legacyBeats && params.legacyBeats.length > 0) {
-    const count = params.legacyBeats.length;
-    params.legacyBeats.forEach((b, i) => {
-      const t0 = Math.floor((i * durationSec) / count);
-      const t1 = i === count - 1 ? durationSec : Math.max(t0 + 1, Math.floor(((i + 1) * durationSec) / count));
-      beatTexts.push(`[${t0}-${t1}s] ${b.shot}. ${clean(b.visual)}.`);
-    });
+  // 2. Scene bridge + Front-loaded single-take physical choreography
+  if (hasDirectedShot && shot) {
+    if (prevSegment && !isSameLocation(prevSegment, segment)) {
+      lines.push(
+        `Continuity from previous clip: keep identical faces and outfits as the story moves into ${location || segment.title}.`,
+      );
+    }
+    const startPart =
+      deliveryMode !== "relay-frame" && clean(shot.startPose)
+        ? `Starts on: ${clean(shot.startPose).replace(/\.$/, "")}.`
+        : "";
+    const actionPart = clean(shot.actionPrompt).replace(/\.?$/, ".");
+    const endPart = clean(shot.endPose)
+      ? `Ends holding on: ${clean(shot.endPose).replace(/\.$/, "")}.`
+      : params.nextSegment
+        ? "Hold the final frame steadily for seamless handoff."
+        : "Hold a lingering, conclusive final shot.";
+    lines.push([startPart, actionPart, endPart].filter(Boolean).join(" "));
   } else {
-    const beats = buildVisualBeats(segment, durationSec <= 6 ? 2 : 3);
-    const count = beats.length;
-    const cameraCues =
-      count === 1
-        ? ["slow cinematic push-in, single continuous take"]
-        : count === 2
-          ? ["steady medium shot", "smooth push-in to expressive close-up"]
-          : ["establishing medium-wide shot", "smooth tracking medium shot", "expressive close-up reaction"];
-    beatTexts = beats.map((b, i) => {
-      const t0 = Math.floor((i * durationSec) / count);
-      const t1 = i === count - 1 ? durationSec : Math.max(t0 + 1, Math.floor(((i + 1) * durationSec) / count));
-      return `[${t0}-${t1}s] ${cameraCues[i] || "smooth continuous camera move"}: ${clip(b, 380)}`;
-    });
-  }
-  lines.push(...beatTexts);
-  lines.push("Keep actions in this exact chronological order as one continuous take with motivated camera movement, consistent screen direction (180-degree rule) and no random jump cuts.");
-  if (params.nextSegment) {
-    lines.push("End on a stable, held final frame of the last action so the next clip can continue seamlessly.");
-  } else {
-    lines.push("End on a lingering, conclusive final shot that resolves the film.");
+    if (prevSegment) {
+      const prevAnchor = prevSegment.flowShot?.endPose
+        ? clipClean(prevSegment.flowShot.endPose, 110)
+        : clipClean(buildVisualBeats(prevSegment, 2).slice(-1)[0] || prevSegment.title, 100);
+      lines.push(
+        isSameLocation(prevSegment, segment)
+          ? `Direct continuation: this clip starts at the exact moment the previous clip ended (${prevAnchor}) — same room, lighting, positions, and outfits.`
+          : `Continuity from previous clip: keep identical faces and outfits as the story moves into ${location || segment.title}.`,
+      );
+    }
+
+    if (params.legacyBeats && params.legacyBeats.length > 0) {
+      const count = params.legacyBeats.length;
+      const beatLine = params.legacyBeats
+        .map((b, i) => {
+          const t0 = Math.floor((i * durationSec) / count);
+          const t1 = i === count - 1 ? durationSec : Math.max(t0 + 1, Math.floor(((i + 1) * durationSec) / count));
+          return `[${t0}-${t1}s] ${b.shot}: ${clean(b.visual)}`;
+        })
+        .join(" -> ");
+      lines.push(`Single continuous take: ${beatLine}.`);
+    } else {
+      const pureAction = clipClean(stripSpokenText(segment.scriptContent || segment.title), 280);
+      const settingCue = [location, timeOfDay].filter(Boolean).join(", ");
+      lines.push(
+        `Single unbroken camera take${settingCue ? ` (${settingCue})` : ""}, smooth motivated push-in, no jump cuts: ${pureAction}.${params.nextSegment ? " Hold the final frame steadily so the next clip continues seamlessly." : " End on a lingering, conclusive final shot."}`,
+      );
+    }
   }
 
-  // Audio / VO
+  // 3. Spoken Indonesian VO / Dialogue + concrete SFX
   const voLines = segment.voLines ?? [];
   let directions: string[] = [];
   if (voLines.length > 0) {
@@ -513,14 +546,105 @@ export function buildFlowIngredientsPrompt(params: {
     directions = buildVoAudioDirections(fallback, sb.voiceCast ?? [], sb.narratorVoice);
   }
   lines.push(...directions);
+
+  const sfxCue = clean(shot?.sfx);
   lines.push(
     directions.length > 0
-      ? "Audio: only the lines above are spoken, clear natural Indonesian voice acting with the same voice for each character as in previous clips, realistic matching ambient sound, subtle cinematic score."
-      : "Audio: no spoken dialogue, natural atmospheric sound effects matching the environment and movement, subtle cinematic score.",
+      ? `Audio: speak only the Indonesian lines above with clear lip-sync${sfxCue ? `; SFX: ${sfxCue}` : "; realistic room ambience"}.`
+      : `Audio: no spoken dialogue; ${sfxCue ? `SFX: ${sfxCue}` : "realistic atmospheric sound effects and subtle score"}.`,
   );
+
+  // 4. Compact Continuity Bible + Arc cue + negative guardrails
   lines.push(
-    "Avoid: unrelated location changes, extra or new characters, costume/hairstyle/color changes, face morphing, duplicated people, on-screen text, subtitles, captions, watermarks.",
+    `Clip ${segment.index}/${total} (${arcRoleForSegment(segment.index, total)}). ${buildContinuityBible(sb)} Avoid: unrelated location changes, jump cuts, extra characters, outfit/face morphing, on-screen text, subtitles.`,
   );
 
   return lines.join(" ");
+}
+
+/**
+ * Builds ONE Gemini AI Shot-Director prompt that reads ALL segments together and compiles
+ * tightly chained, 100% filmable English single-take Veo 3.1 choreography (startPose -> actionPrompt -> endPose)
+ * so every clip flows logically in one unbroken story thread without jumps or abstract backstory.
+ */
+export function buildFlowDirectorPromptsPrompt(params: {
+  projectName: string;
+  sb: StoryboardData;
+  segments: StorySegment[];
+  durationSec?: number;
+}): { system: string; prompt: string } {
+  const dur = params.durationSec ?? 8;
+  const assetsList = (params.sb.assets ?? [])
+    .map((a) => `- [${a.category.toUpperCase()}] ${a.name}: ${clip(a.visualDesc || a.roleInScript, 150)}`)
+    .join("\n");
+  const segList = params.segments
+    .map((s) => {
+      const vo = (s.voLines ?? [])
+        .map((l) => (l.kind === "narration" ? `VO: "${l.text}"` : `${l.speaker || "Tokoh"}: "${l.text}"`))
+        .join(" | ");
+      return `CLIP ${s.index}/${params.segments.length} — ${s.title}${s.locationHint ? ` | ${s.locationHint}` : ""}\nScript: ${s.scriptContent.trim()}${vo ? `\nSpoken Indonesian: ${vo}` : ""}`;
+    })
+    .join("\n\n");
+
+  return {
+    system:
+      "You are an elite Film Director & Veo 3.1 Cinematographer specializing in seamless multi-clip AI short films. Your job is to turn a multi-segment Indonesian story into tightly linked, 100% concrete, filmable ENGLISH single-take shot choreography so Veo executes the exact story plot without jumping or falling back to static asset poses. Reply ONLY with valid JSON.",
+    prompt: [
+      `Film Title: ${params.projectName}`,
+      params.sb.storySpine ? `Master Story Thread (Benang Merah): ${params.sb.storySpine}` : "",
+      `Visual Style: ${params.sb.visualStyle}`,
+      params.sb.continuityNotes ? `Continuity Rules: ${params.sb.continuityNotes}` : "",
+      assetsList ? `Locked Reference Assets:\n${assetsList}` : "",
+      "",
+      `ALL ${params.segments.length} CLIPS (${dur}s each — must read as ONE unbroken continuous film):`,
+      segList,
+      "",
+      "CRITICAL VEO 3.1 DIRECTING RULES:",
+      `1. Write startPose, actionPrompt, endPose, and sfx in crisp, concrete, filmable CINEMATIC ENGLISH (zero Indonesian prose inside actionPrompt — spoken Indonesian dialogue is added automatically by the system).`,
+      `2. ONE UNBROKEN SINGLE CAMERA TAKE per ${dur}-second clip. NEVER write cuts, flashbacks, montages, or "cut to" inside one clip. Use one smooth camera movement (e.g., slow dolly push-in, tracking two-shot, steady handheld pan).`,
+      "3. STRICT PHYSICAL BATON-PASS: For every Clip N > 1 in the SAME location, Clip N's `startPose` MUST visually match Clip N-1's `endPose` (same exact character positions, props in hand, lighting, and camera side of the 180-degree line!).",
+      "4. SHOW, DON'T TELL (ZERO ABSTRACT BACKSTORY OR UNREADABLE TINY TEXT): Never write non-visual lore like 'who is the sixth victim's brother' or tiny text/initials Veo cannot draw. Translate EVERY plot beat and twist into unmistakable physical gestures, expressions, props, and lighting cues visible on camera!",
+      "5. KEEP `actionPrompt` TIGHT: 50 to 80 English words ONLY — dense with concrete physical motion, prop interaction, facial emotion, and camera motion so Veo executes every beat cleanly.",
+      "6. Reference characters ONLY by their exact asset names above. Keep exact same outfits & props throughout.",
+      "",
+      "STRICT JSON OUTPUT FORMAT:",
+      '{"segments":[{"index":1,"startPose":"10-20 word visual start frame","actionPrompt":"50-80 word single-take concrete physical choreography + camera movement in English","endPose":"10-20 word held final frame handing off to next clip","sfx":"concise ambient & foley sounds"}]}',
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  };
+}
+
+export function parseFlowDirectorPromptsResponse(
+  text: string,
+  segments: StorySegment[],
+): StorySegment[] | null {
+  const raw = String(text ?? "").replace(/```(?:json)?/gi, "");
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const list = Array.isArray((parsed as { segments?: unknown }).segments)
+    ? ((parsed as { segments: Array<Record<string, unknown>> }).segments)
+    : [];
+  const byIdx = new Map<number, FlowShotSpec>();
+  for (const item of list) {
+    const idx = Number(item?.index);
+    const actionPrompt = clean(String(item?.actionPrompt ?? ""));
+    if (!Number.isFinite(idx) || !actionPrompt) continue;
+    byIdx.set(idx, {
+      startPose: clean(String(item?.startPose ?? "")),
+      actionPrompt,
+      endPose: clean(String(item?.endPose ?? "")),
+      sfx: clean(String(item?.sfx ?? "")) || undefined,
+    });
+  }
+  if (byIdx.size === 0) return null;
+  return segments.map((seg) => (byIdx.has(seg.index) ? { ...seg, flowShot: byIdx.get(seg.index) } : seg));
 }

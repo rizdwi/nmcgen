@@ -528,6 +528,7 @@ export function parseScriptIntoSegments(
           scriptContent: p,
           targetPanels: clampTargetPanels(prev?.targetPanels ?? defaultPanels),
           ...(prev?.voLines && prev.scriptContent.trim() === p ? { voLines: prev.voLines } : {}),
+          ...(prev?.flowShot && prev.scriptContent.trim() === p ? { flowShot: prev.flowShot } : {}),
         };
       });
     }
@@ -555,6 +556,7 @@ export function parseScriptIntoSegments(
       scriptContent,
       targetPanels: clampTargetPanels(prev?.targetPanels ?? defaultPanels),
       ...(prev?.voLines && prev.scriptContent.trim() === scriptContent ? { voLines: prev.voLines } : {}),
+      ...(prev?.flowShot && prev.scriptContent.trim() === scriptContent ? { flowShot: prev.flowShot } : {}),
     };
   });
 }

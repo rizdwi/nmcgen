@@ -4,6 +4,7 @@ import type {
   NmcProject,
   OmniAnimationMode,
   OmniResolution,
+  ProviderProfile,
   RuntimeStatus,
   StoryAnimationClip,
   StoryAsset,
@@ -12,6 +13,7 @@ import type {
 import { getGenreRulebook } from "@/lib/genreRules";
 import { compressImageForStorage } from "@/lib/imageUtils";
 import {
+  callAi,
   callFlowExtensionVideo,
   clipVideoDb,
   downloadBlob,
@@ -43,7 +45,12 @@ import {
   type BuiltInScoreController,
 } from "@/lib/animaticAudio";
 import { getSelectedFrameImage, getStoryboardSegments, reindexStoryboardFrames } from "@/lib/storyboard";
-import { buildContinuityBible, buildContinuityCast } from "@/lib/flowContinuity";
+import {
+  buildContinuityBible,
+  buildContinuityCast,
+  buildFlowDirectorPromptsPrompt,
+  parseFlowDirectorPromptsResponse,
+} from "@/lib/flowContinuity";
 import {
   buildLocalCdpStoryboardSpec,
   buildLocalMotionRenderPackZip,
@@ -84,6 +91,7 @@ import {
   PlayIcon,
   PlusIcon,
   RefreshIcon,
+  SparklesIcon,
   TrashIcon,
   UploadIcon,
 } from "./Icons";
@@ -91,7 +99,12 @@ import {
 interface AnimateStepProps {
   project: NmcProject;
   sb: StoryboardData;
+  textProfile?: ProviderProfile;
   runtime: RuntimeStatus | null;
+  onSyncDiscoveredModels?: (
+    profileId: string,
+    discovered: { textModels: string[]; imageModels: string[]; fetchedAt: number },
+  ) => void;
   preferredMode?: OmniAnimationMode | null;
   onConsumePreferredMode?: () => void;
   autoAnimateSegmentId?: string | null;
@@ -150,6 +163,64 @@ function base64DataUrlToBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: mime });
 }
 
+/** Extracts a crisp JPEG of the final visible frame (~0.14s before end) of a rendered MP4 for seamless clip-to-clip relay. */
+async function extractVideoLastFrameDataUrl(blob: Blob): Promise<string | null> {
+  if (typeof document === "undefined") return null;
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.crossOrigin = "anonymous";
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(url);
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), 9000);
+    video.onerror = () => finish(null);
+    video.onloadedmetadata = () => {
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+      try {
+        video.currentTime = Math.max(0, dur - 0.14);
+      } catch {
+        finish(null);
+      }
+    };
+    video.onseeked = () => {
+      try {
+        const vw = video.videoWidth || 1280;
+        const vh = video.videoHeight || 720;
+        const scale = Math.min(1, 1024 / Math.max(vw, vh));
+        const cw = Math.max(16, Math.round(vw * scale));
+        const ch = Math.max(16, Math.round(vh * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          finish(null);
+          return;
+        }
+        ctx.drawImage(video, 0, 0, cw, ch);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+        finish(dataUrl && dataUrl.length > 500 ? dataUrl : null);
+      } catch {
+        finish(null);
+      }
+    };
+    video.src = url;
+    video.load();
+  });
+}
+
 function loadPreferredEngineTab(): EngineTab {
   if (typeof window === "undefined") return "handoff";
   try {
@@ -175,7 +246,9 @@ function loadPreferredFlowModel(): FlowConnectorVideoModel {
 export default function AnimateStep({
   project,
   sb,
+  textProfile,
   runtime,
+  onSyncDiscoveredModels,
   preferredMode,
   onConsumePreferredMode,
   autoAnimateSegmentId,
@@ -191,6 +264,11 @@ export default function AnimateStep({
   );
   const [flowModel, setFlowModel] = useState<FlowConnectorVideoModel>(() => loadPreferredFlowModel());
   const mode: OmniAnimationMode = "ingredients";
+  const [seamlessRelay, setSeamlessRelay] = useState(true);
+  const [directingBusy, setDirectingBusy] = useState(false);
+  const [clipLastFrames, setClipLastFrames] = useState<Record<string, string>>({});
+  const clipLastFramesRef = useRef<Record<string, string>>({});
+  clipLastFramesRef.current = clipLastFrames;
   const [durationSec, setDurationSec] = useState<number>(() => clampOmniDuration(8, "ingredients"));
   const [resolution, setResolution] = useState<OmniResolution>("720p");
   const [clipsHydrated, setClipsHydrated] = useState(false);
@@ -500,6 +578,14 @@ export default function AnimateStep({
           }
           return next;
         });
+        // Pre-extract last frames in background so Estafet Seamless works even after browser reload
+        for (const item of items) {
+          void extractVideoLastFrameDataUrl(item.blob).then((frameUrl) => {
+            if (!active || !frameUrl) return;
+            clipLastFramesRef.current = { ...clipLastFramesRef.current, [item.clipId]: frameUrl };
+            setClipLastFrames((prev) => ({ ...prev, [item.clipId]: frameUrl }));
+          });
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -534,6 +620,14 @@ export default function AnimateStep({
     };
     setClipState(plan.id, nextState);
     persistClipRecord(plan, nextState);
+
+    // Extract exact final frame right away so the next clip in Estafet Seamless starts pixel-exact
+    const lastFrameUrl = await extractVideoLastFrameDataUrl(blob).catch(() => null);
+    if (lastFrameUrl) {
+      clipLastFramesRef.current = { ...clipLastFramesRef.current, [plan.id]: lastFrameUrl };
+      setClipLastFrames((prev) => ({ ...prev, [plan.id]: lastFrameUrl }));
+    }
+
     await clipVideoDb
       .put({
         id: clipVideoDb.key(project.id, plan.id),
@@ -572,6 +666,10 @@ export default function AnimateStep({
       error: undefined,
       progressText: undefined,
     });
+    const nextFrames = { ...clipLastFramesRef.current };
+    delete nextFrames[plan.id];
+    clipLastFramesRef.current = nextFrames;
+    setClipLastFrames(nextFrames);
     persistClipRecord(plan, { status: "idle" });
     await clipVideoDb.del(project.id, plan.id).catch(() => {});
     setGlobalNotice(`Video pada ${plan.label} dilepas.`);
@@ -661,41 +759,101 @@ export default function AnimateStep({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engineTab]);
 
+  const handleCompileFlowDirectorShots = async () => {
+    if (!textProfile) {
+      setGlobalError("Profil AI Teks (Gemini) belum tersedia. Cek Pengaturan AI terlebih dahulu.");
+      return;
+    }
+    if (segments.length === 0) return;
+    setDirectingBusy(true);
+    setGlobalError("");
+    setGlobalNotice(
+      `Sutradara Veo AI sedang merangkai seluruh ${segments.length} klip jadi koreografi 1-take bahasa Inggris yang saling menyambung 1 benang merah...`,
+    );
+    try {
+      const built = buildFlowDirectorPromptsPrompt({
+        projectName: project.name,
+        sb: latestSbRef.current,
+        segments,
+        durationSec: safeDuration,
+      });
+      const res = await callAi(textProfile, "text", built);
+      if (res.discovered) onSyncDiscoveredModels?.(textProfile.id, res.discovered);
+      if (!res.ok || !res.text) {
+        throw new Error(res.error || "Gagal menyusun prompt sutradara Veo via AI.");
+      }
+      const nextSegments = parseFlowDirectorPromptsResponse(res.text, segments);
+      if (!nextSegments) {
+        throw new Error("Respons AI tidak berbentuk JSON sutradara yang valid. Coba klik lagi.");
+      }
+      setPromptOverrides({});
+      onPatchSb({ segments: nextSegments });
+      setGlobalNotice(
+        `Sutradara Veo AI selesai! Seluruh ${nextSegments.length} klip kini memakai prompt kamera 1-take (Inggris) yang ringkas, runut, dan bebas loncatan.`,
+      );
+    } catch (err) {
+      setGlobalError(`Gagal menyusun Prompt Sutradara Veo: ${(err as Error).message}`);
+      setGlobalNotice("");
+    } finally {
+      setDirectingBusy(false);
+    }
+  };
+
   const runFlowExtensionClipJob = async (plan: OmniClipPlan): Promise<boolean> => {
     setGlobalError("");
-    const isIngredients = plan.mode === "ingredients";
-    const maxImages = isIngredients ? 3 : 2;
-    const pickedImages = plan.images.slice(0, maxImages);
+    const planIdx = plansRef.current.findIndex((p) => p.id === plan.id);
+    const prevPlan = planIdx > 0 ? plansRef.current[planIdx - 1] : null;
+
+    // Estafet Seamless: Clip 2..N in the SAME location automatically start from the pixel-exact LAST FRAME of Clip N-1!
+    let relayStartFrame: string | null = null;
+    if (seamlessRelay && plan.sameLocationAsPrev && prevPlan) {
+      relayStartFrame = clipLastFramesRef.current[prevPlan.id] ?? null;
+      if (!relayStartFrame && clipStatesRef.current[prevPlan.id]?.blob) {
+        relayStartFrame = await extractVideoLastFrameDataUrl(clipStatesRef.current[prevPlan.id].blob!).catch(
+          () => null,
+        );
+        if (relayStartFrame) {
+          clipLastFramesRef.current = { ...clipLastFramesRef.current, [prevPlan.id]: relayStartFrame };
+          setClipLastFrames((prev) => ({ ...prev, [prevPlan.id]: relayStartFrame! }));
+        }
+      }
+    }
+
+    const useRelayFrame = Boolean(relayStartFrame);
+    const pickedImages = useRelayFrame ? [] : plan.images.slice(0, 3);
+    const activePrompt =
+      promptOverrides[plan.id]?.trim() || (useRelayFrame && plan.relayPrompt ? plan.relayPrompt : plan.prompt);
 
     setClipState(plan.id, {
       status: "processing",
       error: undefined,
-      progressText:
-        pickedImages.length > 0
-          ? isIngredients
-            ? `Mengirim ${pickedImages.length} aset Ingredients + prompt ke tab Google Flow...`
-            : `Mengirim ${pickedImages.length} frame keyframe + prompt ke tab Google Flow...`
+      progressText: useRelayFrame && prevPlan
+        ? `Estafet Seamless: mengambil Frame Akhir Klip ${String(planIdx).padStart(2, "0")} → Start Frame Google Flow...`
+        : pickedImages.length > 0
+          ? `Mengirim ${pickedImages.length} aset Ingredients + prompt ke tab Google Flow...`
           : "Mengirim prompt video ke tab Google Flow...",
     });
 
     try {
-      const preparedFrames = await Promise.all(
-        pickedImages.map((im) => compressImageForStorage(im.dataUrl, { maxSide: 1024, quality: 0.86 })),
-      );
+      const preparedFrames = useRelayFrame && relayStartFrame
+        ? [await compressImageForStorage(relayStartFrame, { maxSide: 1024, quality: 0.88 })]
+        : await Promise.all(
+            pickedImages.map((im) => compressImageForStorage(im.dataUrl, { maxSide: 1024, quality: 0.86 })),
+          );
 
       setClipState(plan.id, {
         status: "processing",
         error: undefined,
-        progressText: isIngredients
-          ? "Merender video Ingredients di Google Flow (menunggu hasil otomatis dari ekstensi)..."
-          : "Merender video di Google Flow (menunggu hasil otomatis dari ekstensi)...",
+        progressText: useRelayFrame
+          ? "Merender Estafet Frame Awal (Frames to Video) di Google Flow..."
+          : "Merender video Ingredients di Google Flow (menunggu hasil otomatis dari ekstensi)...",
       });
 
       const res = await callFlowExtensionVideo({
-        prompt: plan.prompt,
+        prompt: activePrompt,
         frames: preparedFrames,
-        videoMode: isIngredients ? "ingredients" : "frames",
-        reuseAttachedRefs: isIngredients,
+        videoMode: useRelayFrame ? "frames" : "ingredients",
+        reuseAttachedRefs: !useRelayFrame,
         projectId: project.id,
         aspectRatio: plan.aspectRatio,
         durationSec: plan.durationSec,
@@ -720,7 +878,7 @@ export default function AnimateStep({
         blob,
         `${plan.id}.${ext}`,
         "flow-extension",
-        `Video Google Flow${isIngredients ? " (Ingredients)" : ""} untuk ${plan.label} selesai dirender dan otomatis terpasang!`,
+        `Video Google Flow${useRelayFrame ? " (Estafet Frame Akhir)" : " (Ingredients)"} untuk ${plan.label} selesai dirender dan otomatis terpasang!`,
       );
       return true;
     } catch (err) {
@@ -786,12 +944,20 @@ export default function AnimateStep({
     setGlobalNotice("Antrean render Google Flow dihentikan.");
   };
 
-  // 1-Tap Flow Express Launch: copy prompt + save Start & End frames + arm return watcher + open Google Flow!
+  // 1-Tap Flow Express Launch: copy prompt + save Start/Ingredients frames + arm return watcher + open Google Flow!
   const handleLaunchFlowForClip = async (plan: OmniClipPlan) => {
     setGlobalError("");
+    const planIdx = plansRef.current.findIndex((p) => p.id === plan.id);
+    const prevPlan = planIdx > 0 ? plansRef.current[planIdx - 1] : null;
+    const prevLastFrame =
+      seamlessRelay && plan.sameLocationAsPrev && prevPlan ? clipLastFramesRef.current[prevPlan.id] ?? null : null;
+    const useRelayFrame = Boolean(prevLastFrame);
+    const activePrompt =
+      promptOverrides[plan.id]?.trim() || (useRelayFrame && plan.relayPrompt ? plan.relayPrompt : plan.prompt);
+
     let copied = false;
     try {
-      await navigator.clipboard.writeText(plan.prompt);
+      await navigator.clipboard.writeText(activePrompt);
       copied = true;
       setCopyFeedback(plan.id);
       setTimeout(() => setCopyFeedback(""), 2400);
@@ -799,7 +965,9 @@ export default function AnimateStep({
       copied = false;
     }
 
-    if (plan.images.length > 0) {
+    if (useRelayFrame && prevLastFrame) {
+      downloadBlob(base64DataUrlToBlob(prevLastFrame), `${plan.id}-estafet-start.jpg`);
+    } else if (plan.images.length > 0) {
       downloadFramesForPlan(plan);
     }
 
@@ -809,11 +977,12 @@ export default function AnimateStep({
 
     window.open(ANIMATION_APP_LINKS.googleFlow, "_blank", "noopener,noreferrer");
 
-    const frameHint =
-      plan.images.length >= 2
-        ? "Frame AWAL & AKHIR sudah diunduh"
+    const frameHint = useRelayFrame
+      ? `Start Frame Estafet (akhir Klip ${String(planIdx).padStart(2, "0")}) sudah diunduh — pilih Frames to Video`
+      : plan.images.length >= 2
+        ? `${plan.images.length} aset Ingredients sudah diunduh`
         : plan.images.length === 1
-          ? "Frame AWAL sudah diunduh"
+          ? "1 gambar aset sudah diunduh"
           : "Tanpa gambar";
 
     setGlobalNotice(
@@ -2128,8 +2297,21 @@ export default function AnimateStep({
               <section className="panelCard animateConfigBar" aria-label="Pengaturan Google Flow Ingredients">
                 <div className="animateConfigGroup">
                   <span className="statusBadge" data-tone={usedRenderedPanelCount > 0 ? "ok" : "warn"}>
-                    Mode Hemat: Flow Ingredients · {usedRenderedPanelCount} aset ACC · {plans.length} klip (0 panel)
+                    Mode Hemat: {seamlessRelay ? "Estafet Seamless" : "Flow Ingredients"} · {usedRenderedPanelCount} aset ACC · {plans.length} klip (0 panel)
                   </span>
+                  <label
+                    className="inlineControl"
+                    style={{ cursor: "pointer", userSelect: "none" }}
+                    title="Klip 1 memakai 1–3 aset ACC (Ingredients); Klip 2..N di lokasi sama otomatis memakai Frame Akhir MP4 klip sebelumnya sebagai Start Frame agar 0 lompatan!"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={seamlessRelay}
+                      disabled={flowBridgeQueueRunning}
+                      onChange={(e) => setSeamlessRelay(e.target.checked)}
+                    />
+                    <span className="fieldLabel">Estafet Frame Akhir (Anti-Loncat)</span>
+                  </label>
                 </div>
 
                 <div className="actionGroup">
@@ -2167,21 +2349,37 @@ export default function AnimateStep({
                 </div>
               </section>
 
-              <section className="panelCard" aria-label="Continuity Bible terkunci untuk semua klip">
+              <section className="panelCard" aria-label="Sutradara Veo dan Continuity Bible">
                 <div className="panelHead" style={{ marginBottom: 6 }}>
                   <div className="metaInline">
-                    <strong>Continuity Bible &amp; Pengunci Konsistensi Antar-Scene</strong>
-                    <span className="metaTag mono" data-tone="ok">
-                      Aktif di Semua {plans.length} Klip
+                    <strong>Sutradara Veo &amp; Continuity Lock</strong>
+                    <span
+                      className="metaTag mono"
+                      data-tone={plans.every((p) => p.hasFlowShot) ? "ok" : "warn"}
+                    >
+                      {plans.filter((p) => p.hasFlowShot).length}/{plans.length} Klip Disutradarai (EN)
+                    </span>
+                    <span className="metaTag mono">
+                      {continuityCast.length} Karakter · {(sb.voiceCast ?? []).length} Suara
                     </span>
                   </div>
-                  <div className="metaInline">
-                    <span className="metaTag mono">
-                      {continuityCast.length} Karakter Terkunci
-                    </span>
-                    <span className="metaTag mono">
-                      {(sb.voiceCast ?? []).length} Suara Terkunci
-                    </span>
+                  <div className="actionGroup">
+                    <button
+                      type="button"
+                      className={`btn btnSm ${plans.every((p) => p.hasFlowShot) ? "" : "btnPrimary"}`}
+                      disabled={directingBusy || flowBridgeQueueRunning || segments.length === 0 || !textProfile}
+                      onClick={() => void handleCompileFlowDirectorShots()}
+                      title="Gemini membaca seluruh segmen sekaligus dan menyusun prompt 1-take bahasa Inggris ringkas (~130 kata) agar Veo mengikuti alur cerita & benang merah tanpa loncat"
+                    >
+                      <SparklesIcon size={13} />
+                      <span>
+                        {directingBusy
+                          ? "Menyusun Koreografi..."
+                          : plans.every((p) => p.hasFlowShot)
+                            ? "Susun Ulang Prompt Sutradara (AI)"
+                            : "Susun Prompt Sutradara Veo (AI)"}
+                      </span>
+                    </button>
                   </div>
                 </div>
 
@@ -2405,12 +2603,21 @@ export default function AnimateStep({
                   const st = clipStates[plan.id];
                   const isWaiting = waitingFlowPlanId === plan.id && !st?.blobUrl;
                   const isBusyFlowClip = st?.status === "processing" || st?.status === "queued";
-                  const cliCmd = buildFlowConnectorCliCommand(plan, {
-                    index: idx + 1,
-                    folderSlug: flowFolderSlug,
-                    model: flowModel,
-                    wait: true,
-                  });
+                  const prevPlan = idx > 0 ? plans[idx - 1] : null;
+                  const isRelayTarget = Boolean(seamlessRelay && prevPlan && plan.sameLocationAsPrev);
+                  const prevLastFrame = prevPlan ? clipLastFrames[prevPlan.id] : undefined;
+                  const displayPrompt =
+                    promptOverrides[plan.id] ?? (isRelayTarget && plan.relayPrompt ? plan.relayPrompt : plan.prompt);
+                  const promptWords = displayPrompt.trim() ? displayPrompt.trim().split(/\s+/).length : 0;
+                  const cliCmd = buildFlowConnectorCliCommand(
+                    { ...plan, prompt: displayPrompt },
+                    {
+                      index: idx + 1,
+                      folderSlug: flowFolderSlug,
+                      model: flowModel,
+                      wait: true,
+                    },
+                  );
                   const cliCopyKey = `cli-${plan.id}`;
 
                   return (
@@ -2467,13 +2674,26 @@ export default function AnimateStep({
                       <div className="metaInline" style={{ gap: 6, flexWrap: "wrap" }}>
                         <span
                           className="metaTag mono"
-                          data-tone={idx > 0 && plan.sameLocationAsPrev ? "ok" : undefined}
+                          data-tone={isRelayTarget ? "ok" : idx === 0 ? "ok" : undefined}
                         >
                           {idx === 0
-                            ? "Klip Pembuka"
-                            : plan.sameLocationAsPrev
-                              ? "Sambung Lokasi Sama"
-                              : "Transisi Lokasi Mulus"}
+                            ? `Klip Pembuka · Ingredients (${plan.images.length} Aset)`
+                            : isRelayTarget
+                              ? prevLastFrame
+                                ? `Estafet Siap · Frame Akhir Klip ${String(idx).padStart(2, "0")}`
+                                : `Estafet Otomatis · Sambung Klip ${String(idx).padStart(2, "0")}`
+                              : "Pindah Lokasi · Ingredients"}
+                        </span>
+                        <span
+                          className="metaTag mono"
+                          data-tone={plan.hasFlowShot ? "ok" : "warn"}
+                          title={
+                            plan.hasFlowShot
+                              ? "Prompt sudah dikompilasi Sutradara Veo AI menjadi 1-take visual bahasa Inggris"
+                              : "Klik 'Susun Prompt Sutradara Veo (AI)' di atas agar alur cerita lebih runut di Veo"
+                          }
+                        >
+                          {plan.hasFlowShot ? "Sutradara Veo (EN)" : "Prompt Dasar"}
                         </span>
                         <span
                           className="metaTag mono"
@@ -2486,7 +2706,22 @@ export default function AnimateStep({
                         </span>
                       </div>
 
-                      {plan.images.length > 0 ? (
+                      {isRelayTarget && prevLastFrame ? (
+                        <div className="omniThumbRow">
+                          <div
+                            className="omniThumbItem"
+                            title={`Start Frame otomatis dari frame terakhir Klip ${String(idx).padStart(2, "0")}`}
+                          >
+                            <img
+                              src={prevLastFrame}
+                              alt={`Frame Akhir Klip ${idx}`}
+                              width={112}
+                              height={64}
+                            />
+                            <span className="mono">START: AKHIR KLIP {String(idx).padStart(2, "0")}</span>
+                          </div>
+                        </div>
+                      ) : plan.images.length > 0 ? (
                         <div className="omniThumbRow">
                           {plan.images.map((im, i) => (
                             <div key={`${plan.id}-im-${i}`} className="omniThumbItem" title={im.label}>
@@ -2521,9 +2756,11 @@ export default function AnimateStep({
                           disabled={isBusyFlowClip || flowBridgeQueueRunning}
                           onClick={() => void runFlowExtensionClipJob(plan)}
                           title={
-                            plan.mode === "ingredients"
-                              ? "Kirim otomatis 1–3 gambar aset (Ingredients to Video) + prompt ke tab Google Flow via ekstensi dan pasang MP4 hasilnya"
-                              : "Kirim otomatis Frame Awal & Akhir + prompt ke tab Google Flow via ekstensi dan pasang MP4 hasilnya"
+                            isRelayTarget && prevLastFrame
+                              ? `Kirim otomatis Frame Akhir Klip ${String(idx).padStart(2, "0")} (Frames to Video) + prompt Estafet ke Google Flow`
+                              : plan.mode === "ingredients"
+                                ? "Kirim otomatis 1–3 gambar aset (Ingredients to Video) + prompt ke tab Google Flow via ekstensi dan pasang MP4 hasilnya"
+                                : "Kirim otomatis Frame Awal & Akhir + prompt ke tab Google Flow via ekstensi dan pasang MP4 hasilnya"
                           }
                         >
                           {st?.blobUrl ? <RefreshIcon size={13} /> : <PlayIcon size={13} />}
@@ -2535,9 +2772,11 @@ export default function AnimateStep({
                           className="btn btnSm"
                           onClick={() => void handleLaunchFlowForClip(plan)}
                           title={
-                            plan.mode === "ingredients"
-                              ? "Mode manual: salin prompt, unduh gambar aset Ingredients, lalu buka Google Flow"
-                              : "Mode manual: salin prompt, unduh Frame Awal & Akhir, lalu buka Google Flow"
+                            isRelayTarget && prevLastFrame
+                              ? "Mode manual: salin prompt Estafet, unduh Frame Akhir klip sebelumnya, lalu buka Google Flow"
+                              : plan.mode === "ingredients"
+                                ? "Mode manual: salin prompt, unduh gambar aset Ingredients, lalu buka Google Flow"
+                                : "Mode manual: salin prompt, unduh Frame Awal & Akhir, lalu buka Google Flow"
                           }
                         >
                           <ExternalLinkIcon size={13} />
@@ -2594,10 +2833,21 @@ export default function AnimateStep({
 
                       {/* Collapsible Secondary Tools per Clip */}
                       <details className="subtleDetails">
-                        <summary>Lainnya (Prompt, Frame, CLI)</summary>
+                        <summary>Lainnya (Prompt {promptWords} kata, Frame, CLI)</summary>
                         <div className="subtleDetailsBody">
                           <div className="actionGroup">
-                            {plan.images.length > 0 ? (
+                            {isRelayTarget && prevLastFrame ? (
+                              <button
+                                type="button"
+                                className="btn btnSm"
+                                onClick={() =>
+                                  downloadBlob(base64DataUrlToBlob(prevLastFrame), `${plan.id}-estafet-start.jpg`)
+                                }
+                              >
+                                <DownloadIcon size={13} />
+                                <span>Unduh Frame Estafet</span>
+                              </button>
+                            ) : plan.images.length > 0 ? (
                               <button
                                 type="button"
                                 className="btn btnSm"
@@ -2610,7 +2860,7 @@ export default function AnimateStep({
                             <button
                               type="button"
                               className="btn btnSm"
-                              onClick={() => void handleCopyText(plan.prompt, plan.id)}
+                              onClick={() => void handleCopyText(displayPrompt, plan.id)}
                             >
                               {copyFeedback === plan.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
                               <span>{copyFeedback === plan.id ? "Tersalin" : "Salin Prompt"}</span>
@@ -2629,7 +2879,7 @@ export default function AnimateStep({
                           <textarea
                             aria-label={`Prompt video untuk ${plan.label}`}
                             className="textarea omniPromptBox"
-                            value={plan.prompt}
+                            value={displayPrompt}
                             onChange={(e) =>
                               setPromptOverrides((prev) => ({ ...prev, [plan.id]: e.target.value }))
                             }
