@@ -126,6 +126,16 @@ export function isTrustedExtensionBridgeEvent(params: {
   return true;
 }
 
+export const STALE_BRIDGE_RECOVERY_MESSAGE =
+  "Koneksi ekstensi terputus setelah ekstensi diperbarui/di-reload di Orion/Chrome. Tutup atau Refresh halaman nmcGen ini (dan tab Google Flow/Gemini), lalu ulangi.";
+
+export function isStaleBridgeContextError(text: string | undefined, code?: string): boolean {
+  if (code === "CONTEXT_INVALIDATED") return true;
+  return /ext\.runtime\.sendMessage|runtime\.sendMessage|runtime\.connect|Extension context invalidated|CONTEXT_INVALIDATED|undefined is not an object \(evaluating '[^']*runtime/i.test(
+    String(text || ""),
+  );
+}
+
 export interface VisualStylePreset {
   id: string;
   label: string;

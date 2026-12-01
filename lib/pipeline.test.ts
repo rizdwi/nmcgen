@@ -90,9 +90,11 @@ import {
   hasServerImageKeyForKind,
   imageRefStyleForProvider,
   isBrowserExtensionImageKind,
+  isStaleBridgeContextError,
   isTrustedExtensionBridgeEvent,
   resolveActiveImageProfileId,
   resolveActiveTextProfileId,
+  STALE_BRIDGE_RECOVERY_MESSAGE,
 } from "./presets.ts";
 import { mergeProjects, projectToSupabaseRow, packProjectForCloud, unpackProjectFromCloud } from "./supabaseSync.ts";
 import {
@@ -2977,5 +2979,31 @@ const directedWithGoal = parseFlowDirectorPromptsResponse(
   dualSegs,
 );
 assert.equal(directedWithGoal?.[0].flowShot?.storyGoal, "Damar menemukan kaset rekaman aneh yang mengunci pintu");
+
+// --- 35. Stale Orion/Chrome Extension Context Detection (v2.9.2) ---
+assert.equal(
+  isStaleBridgeContextError("undefined is not an object (evaluating 'ext.runtime.sendMessage')"),
+  true,
+  "Orion iOS ext.runtime.sendMessage TypeError must be classified as stale extension context",
+);
+assert.equal(
+  isStaleBridgeContextError("Extension context invalidated."),
+  true,
+  "Chrome/Safari context invalidated error must be classified as stale extension context",
+);
+assert.equal(
+  isStaleBridgeContextError("Some custom message", "CONTEXT_INVALIDATED"),
+  true,
+  "Explicit CONTEXT_INVALIDATED code must be classified as stale extension context",
+);
+assert.equal(
+  isStaleBridgeContextError("Tab Google Flow belum terbuka."),
+  false,
+  "Normal missing-tab errors must NOT be classified as stale extension context",
+);
+assert.ok(
+  STALE_BRIDGE_RECOVERY_MESSAGE.includes("Refresh"),
+  "Recovery message must instruct the user to refresh the nmcGen tab",
+);
 
 console.log("nmcGen pipeline tests: all passed");
