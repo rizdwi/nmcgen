@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { inflateRawSync } from "node:zlib";
 import {
   buildContinuityBible,
   buildFlowDirectorPromptsPrompt,
@@ -3005,5 +3007,243 @@ assert.ok(
   STALE_BRIDGE_RECOVERY_MESSAGE.includes("Refresh"),
   "Recovery message must instruct the user to refresh the nmcGen tab",
 );
+
+// --- 36. Extension ZIP Integrity, onConnect Contract & Live Chrome MV3 PING_BRIDGE Round-Trip (v2.9.3) ---
+function readZipEntries(zipPath: URL): Map<string, Buffer> {
+  const buf = readFileSync(zipPath);
+  const entries = new Map<string, Buffer>();
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  assert.ok(eocd >= 0, `Valid EOCD required in ${zipPath.pathname}`);
+  const total = buf.readUInt16LE(eocd + 10);
+  let pos = buf.readUInt32LE(eocd + 16);
+  for (let i = 0; i < total; i++) {
+    assert.equal(buf.readUInt32LE(pos), 0x02014b50);
+    const method = buf.readUInt16LE(pos + 10);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localOffset = buf.readUInt32LE(pos + 42);
+    const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+    pos += 46 + nameLen + extraLen + commentLen;
+    assert.equal(name.includes("\\"), false, `ZIP entry "${name}" must use POSIX forward slashes`);
+    if (name.endsWith("/")) continue;
+    const lhNameLen = buf.readUInt16LE(localOffset + 26);
+    const lhExtraLen = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + lhNameLen + lhExtraLen;
+    const comp = buf.subarray(dataStart, dataStart + compSize);
+    const raw = method === 0 ? comp : inflateRawSync(comp);
+    entries.set(name, raw);
+  }
+  return entries;
+}
+
+for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.zip"] as const) {
+  const files = readZipEntries(new URL(`../public/extensions/${zipFile}`, import.meta.url));
+  const mf = JSON.parse(files.get("manifest.json")!.toString("utf8")) as { version: string };
+  assert.equal(mf.version, "2.9.3", `${zipFile} manifest.json must be v2.9.3`);
+  for (const [entryName, data] of files.entries()) {
+    if (entryName.endsWith(".js")) {
+      new vm.Script(data.toString("utf8"), { filename: `${zipFile}/${entryName}` });
+    }
+  }
+  const bgSrc = files.get("background.js")!.toString("utf8");
+  const cnSrc = files.get("content_nmcgen.js")!.toString("utf8");
+  if (cnSrc.includes(".connect(")) {
+    assert.ok(
+      bgSrc.includes("onConnect.addListener") && bgSrc.includes("BRIDGE_RESPONSE"),
+      `${zipFile}: background.js MUST register onConnect.addListener and reply BRIDGE_RESPONSE whenever content_nmcgen.js uses runtime.connect()`,
+    );
+  }
+}
+
+// Live mock Chrome MV3 round-trip of real browser extension background.js + content_nmcgen.js
+{
+  const files = readZipEntries(new URL("../public/extensions/nmcgen_browser_extension.zip", import.meta.url));
+  const bgSrc = files.get("background.js")!.toString("utf8");
+  const cnSrc = files.get("content_nmcgen.js")!.toString("utf8");
+
+  const connectListeners: Array<(port: unknown) => void> = [];
+  const messageListeners: Array<(msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown> = [];
+  let dropNextPortOnPost = false;
+
+  const mockChrome = {
+    runtime: {
+      lastError: null as { message: string } | null,
+      onConnect: { addListener: (fn: (port: unknown) => void) => connectListeners.push(fn) },
+      onMessage: {
+        addListener: (fn: (msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown) =>
+          messageListeners.push(fn),
+      },
+      onInstalled: { addListener: () => {} },
+      connect: ({ name }: { name: string }) => {
+        const clientMsgListeners: Array<(m: unknown) => void> = [];
+        const clientDiscListeners: Array<() => void> = [];
+        const bgMsgListeners: Array<(m: unknown) => void> = [];
+        const bgDiscListeners: Array<() => void> = [];
+        const bgPort = {
+          name,
+          sender: { tab: { id: 101 } },
+          onMessage: { addListener: (fn: (m: unknown) => void) => bgMsgListeners.push(fn) },
+          onDisconnect: { addListener: (fn: () => void) => bgDiscListeners.push(fn) },
+          postMessage: (m: unknown) => queueMicrotask(() => clientMsgListeners.forEach((fn) => fn(m))),
+          disconnect: () => clientDiscListeners.forEach((fn) => fn()),
+        };
+        const clientPort = {
+          name,
+          onMessage: { addListener: (fn: (m: unknown) => void) => clientMsgListeners.push(fn) },
+          onDisconnect: { addListener: (fn: () => void) => clientDiscListeners.push(fn) },
+          postMessage: (m: unknown) => {
+            if (dropNextPortOnPost) {
+              dropNextPortOnPost = false;
+              queueMicrotask(() => {
+                bgDiscListeners.forEach((fn) => fn());
+                clientDiscListeners.forEach((fn) => fn());
+              });
+              return;
+            }
+            queueMicrotask(() => bgMsgListeners.forEach((fn) => fn(m)));
+          },
+          disconnect: () => bgDiscListeners.forEach((fn) => fn()),
+        };
+        connectListeners.forEach((fn) => fn(bgPort));
+        return clientPort;
+      },
+      sendMessage: (msg: unknown, cb?: (resp: unknown) => void) => {
+        for (const fn of messageListeners) {
+          fn(msg, { tab: { id: 101 } }, (resp: unknown) => {
+            if (cb) cb(resp);
+          });
+        }
+      },
+    },
+    tabs: {
+      query: async () => [{ id: 202, url: "https://labs.google/fx/tools/flow/project/abc", active: true }],
+      sendMessage: async (_tabId: number, m: { type?: string }) =>
+        m?.type === "NMCGEN_TAB_PING" ? { ok: true, kind: "flow" } : { ok: true },
+      update: async () => ({}),
+      create: async () => ({}),
+    },
+    scripting: { executeScript: async () => [] },
+    windows: { update: async () => ({}) },
+  };
+
+  const bgCtx = vm.createContext({
+    chrome: mockChrome,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    console,
+    Promise,
+    Map,
+    Set,
+    Date,
+    Math,
+    URL,
+    Blob,
+    fetch: async () => ({ ok: false }),
+  });
+  bgCtx.globalThis = bgCtx;
+  vm.runInContext(bgSrc, bgCtx, { filename: "browser/background.js" });
+
+  const attrs = new Map<string, string>();
+  const winListeners: Array<(ev: { source: unknown; origin: string; data: unknown }) => void> = [];
+  const postedToPage: Array<Record<string, unknown>> = [];
+  const mockWin = {
+    location: { origin: "https://nmcgen.rizdwi.workers.dev" },
+    addEventListener: (_type: string, fn: (ev: { source: unknown; origin: string; data: unknown }) => void) =>
+      winListeners.push(fn),
+    removeEventListener: (_type: string, fn: (ev: { source: unknown; origin: string; data: unknown }) => void) => {
+      const idx = winListeners.indexOf(fn);
+      if (idx >= 0) winListeners.splice(idx, 1);
+    },
+    postMessage: (data: Record<string, unknown>) => postedToPage.push(data),
+  };
+  const mockDoc = {
+    documentElement: {
+      setAttribute: (k: string, v: string) => attrs.set(k, v),
+      getAttribute: (k: string) => attrs.get(k) ?? null,
+      removeAttribute: (k: string) => attrs.delete(k),
+    },
+    addEventListener: () => {},
+  };
+  const cnCtx = vm.createContext({
+    chrome: mockChrome,
+    window: mockWin,
+    document: mockDoc,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    console,
+    Promise,
+    Map,
+    Date,
+    Math,
+  });
+  cnCtx.globalThis = cnCtx;
+  vm.runInContext(cnSrc, cnCtx, { filename: "browser/content_nmcgen.js" });
+  assert.equal(attrs.get("data-gemini-image-bridge"), "2.9.3-safari");
+
+  // 36a. Normal Chrome MV3 Port round-trip
+  winListeners.forEach((fn) =>
+    fn({
+      source: mockWin,
+      origin: "https://nmcgen.rizdwi.workers.dev",
+      data: {
+        channel: "NMCGEN_GEMINI_IMAGE_BRIDGE_V1",
+        direction: "to-extension",
+        requestId: "req_port_ok",
+        action: "PING_BRIDGE",
+        payload: {},
+      },
+    }),
+  );
+  await new Promise((r) => setTimeout(r, 40));
+  const portReply = postedToPage.find((m) => m.requestId === "req_port_ok") as
+    | { response?: { ok?: boolean; version?: string; flowTabConnected?: boolean } }
+    | undefined;
+  assert.equal(portReply?.response?.ok, true, "Chrome MV3 PING_BRIDGE via Port must succeed");
+  assert.equal(portReply?.response?.version, "2.9.3-safari");
+  assert.equal(portReply?.response?.flowTabConnected, true);
+
+  // 36b. Port disconnects unexpectedly mid-request -> transparent fallback to chrome.runtime.sendMessage must STILL succeed!
+  dropNextPortOnPost = true;
+  winListeners.forEach((fn) =>
+    fn({
+      source: mockWin,
+      origin: "https://nmcgen.rizdwi.workers.dev",
+      data: {
+        channel: "NMCGEN_GEMINI_IMAGE_BRIDGE_V1",
+        direction: "to-extension",
+        requestId: "req_fallback_ok",
+        action: "PING_BRIDGE",
+        payload: {},
+      },
+    }),
+  );
+  await new Promise((r) => setTimeout(r, 40));
+  const fallbackReply = postedToPage.find((m) => m.requestId === "req_fallback_ok") as
+    | { response?: { ok?: boolean; version?: string; flowTabConnected?: boolean } }
+    | undefined;
+  assert.equal(
+    fallbackReply?.response?.ok,
+    true,
+    "Transient port disconnect must transparently fall back to runtime.sendMessage instead of CONTEXT_INVALIDATED",
+  );
+  assert.equal(fallbackReply?.response?.version, "2.9.3-safari");
+
+  // Clean up content script interval/listeners cleanly
+  if (typeof cnCtx.__NMCGEN_BRIDGE_TEARDOWN__ === "function") {
+    cnCtx.__NMCGEN_BRIDGE_TEARDOWN__(true);
+  }
+}
 
 console.log("nmcGen pipeline tests: all passed");

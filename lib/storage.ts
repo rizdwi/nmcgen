@@ -345,7 +345,7 @@ export async function probeGeminiExtensionBridge(): Promise<ExtensionBridgePing>
       : "";
   const timeoutMsg = marker
     ? `Script ekstensi v${marker} aktif di halaman ini, tetapi background ekstensi tidak membalas dalam 5 detik. Refresh tab nmcGen ini (atau reload ekstensi) lalu ulangi.`
-    : `Script ekstensi belum aktif di ${typeof window !== "undefined" ? window.location.origin : "halaman ini"}. Pasang/aktifkan ekstensi nmcGen Bridge v2.9.2 di Orion/Chrome lalu refresh halaman ini.`;
+    : `Script ekstensi belum aktif di ${typeof window !== "undefined" ? window.location.origin : "halaman ini"}. Pasang/aktifkan ekstensi nmcGen Bridge v2.9.3 di Orion/Chrome lalu refresh halaman ini.`;
   try {
     return await sendExtensionBridgeRequest<ExtensionBridgePing>(
       "PING_BRIDGE",
@@ -376,7 +376,7 @@ export async function callGeminiExtensionImage(payload: {
       ok: false,
       error: isStaleBridgeContextError(ping.error, ping.code)
         ? ping.error || STALE_BRIDGE_RECOVERY_MESSAGE
-        : `${ping.error} Pasang ekstensi nmcGen Bridge (v2.9.2) di Orion/Chrome lalu refresh halaman ini.`,
+        : `${ping.error} Pasang ekstensi nmcGen Bridge (v2.9.3) di Orion/Chrome lalu refresh halaman ini.`,
     };
   }
   if (target === "flow") {
@@ -472,7 +472,7 @@ export async function callFlowExtensionVideo(payload: {
       ok: false,
       error: isStaleBridgeContextError(ping.error, ping.code)
         ? ping.error || STALE_BRIDGE_RECOVERY_MESSAGE
-        : `${ping.error} Pasang ekstensi nmcGen Bridge (v2.9.2) di Orion/Chrome lalu refresh halaman ini.`,
+        : `${ping.error} Pasang ekstensi nmcGen Bridge (v2.9.3) di Orion/Chrome lalu refresh halaman ini.`,
     };
   }
   if (!ping.flowTabConnected) {
@@ -636,13 +636,13 @@ export async function callFlowExtensionVideo(payload: {
       "GENERATE_VIDEO_JOB",
       requestPayload,
       jobTimeoutMs + 60_000,
-      `Ekstensi Google Flow v${ping.version || "lama"} tidak membalas. Update ekstensi ke v2.9.2 di Pengaturan AI agar hasil MP4 otomatis terpasang dan antrean berlanjut.`,
+      `Ekstensi Google Flow v${ping.version || "lama"} tidak membalas. Update ekstensi ke v2.9.3 di Pengaturan AI agar hasil MP4 otomatis terpasang dan antrean berlanjut.`,
     );
     if (!res?.ok || !res.videoDataUrl) {
       return {
         ok: false,
         code: res?.code,
-        error: res?.error || "Ekstensi gagal mengambil berkas video MP4 dari Google Flow. Update ke v2.9.2 di Pengaturan AI.",
+        error: res?.error || "Ekstensi gagal mengambil berkas video MP4 dari Google Flow. Update ke v2.9.3 di Pengaturan AI.",
       };
     }
     return {
@@ -701,13 +701,13 @@ export async function callGeminiExtensionText(payload: {
       ok: false,
       error: isStaleBridgeContextError(ping.error, ping.code)
         ? ping.error || STALE_BRIDGE_RECOVERY_MESSAGE
-        : `${ping.error} Pasang ekstensi nmcGen Bridge v2.9.2 di Orion/Chrome lalu buka https://gemini.google.com/app (atau isi Gemini API Key di Pengaturan AI).`,
+        : `${ping.error} Pasang ekstensi nmcGen Bridge v2.9.3 di Orion/Chrome lalu buka https://gemini.google.com/app (atau isi Gemini API Key di Pengaturan AI).`,
     };
   }
   if (!isBridgeVersionAtLeast(ping.version, 2, 8)) {
     return {
       ok: false,
-      error: `Ekstensi Bridge masih versi v${ping.version || "lama"}. Unduh & update ke v2.9.2 di Pengaturan AI agar Gemini Web bisa generate teks/cerita otomatis (atau isi Gemini API Key).`,
+      error: `Ekstensi Bridge masih versi v${ping.version || "lama"}. Unduh & update ke v2.9.3 di Pengaturan AI agar Gemini Web bisa generate teks/cerita otomatis (atau isi Gemini API Key).`,
     };
   }
   if (!ping.tabConnected) {
