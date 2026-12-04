@@ -3,6 +3,11 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { inflateRawSync } from "node:zlib";
 import {
+  buildUltraSafePolicyFallbackPrompt,
+  isFlowPolicyRejectionError,
+  sanitizePromptForFlowPolicy,
+} from "./policyGuard.ts";
+import {
   arcRoleForSegment,
   auditFlowClipPlan,
   buildContinuityBible,
@@ -3194,5 +3199,88 @@ assert.equal(hybridTimeline.subtitles[0].carriesOverCut, true, "Hybrid L-cut sub
 assert.ok(hybridTimeline.duckPoints.some((p) => p.gainMultiplier < 0.45));
 assert.ok(hybridTimeline.duckPoints.some((p) => p.gainMultiplier === 1.0));
 assert.ok(hybridTimeline.duckPoints.some((p) => p.gainMultiplier <= 0.2));
+
+// 41. Centralized Google Flow / Gemini Policy Guard (Anti-"prominent people", IP/Minor/Violence Sanitization & Auto-Retry)
+const dirtyCrows = sanitizePromptForFlowPolicy(
+  "Crows Zero style karate brawl on Suzuran High School rooftop: 17-year-old Japanese high school delinquent Genji Takiya in torn school uniform punches rival in the face until bleeding lip and bruised cheek, looking like Bruce Lee.",
+  { kind: "video" },
+);
+assert.equal(dirtyCrows.changed, true);
+assert.equal(/crows\s*zero|suzuran|genji\s+takiya|bruce\s+lee/i.test(dirtyCrows.prompt), false, "Must strip copyrighted franchise & celebrity names");
+assert.equal(/17-year-old|high\s*school|school\s+uniform|delinquent/i.test(dirtyCrows.prompt), false, "Must rewrite underage/high-school cues to adult academy");
+assert.equal(/\bbrawl\b|\bpunches\b|\bbleeding\b|\bbruised\b/i.test(dirtyCrows.prompt), false, "Must rewrite graphic violence/blood into stunt choreography");
+assert.ok(dirtyCrows.prompt.includes("Kurogane Martial Academy"), "Suzuran must map cleanly to original fictional academy");
+assert.ok(dirtyCrows.prompt.includes("22-year-old young adult"), "17-year-old must map to adult 22-year-old");
+
+// Adult ages (18+) and cinema terms ("shot", "cut") must NOT be corrupted
+const cleanAdult = sanitizePromptForFlowPolicy(
+  "24-year-old Indonesian martial artist in wide establishing shot before clean cut to dojo courtyard.",
+  { kind: "video" },
+);
+assert.equal(cleanAdult.changed, false, "Clean adult cinematic prompt must pass untouched");
+assert.ok(cleanAdult.prompt.includes("24-year-old") && cleanAdult.prompt.includes("wide establishing shot"));
+
+// buildAssetImagePrompt scrubs character proper name ("Ryo") & reframes as original fictional adult character sheet
+const crowsAssetPrompt = buildAssetImagePrompt(
+  {
+    name: "Ryo",
+    category: "character",
+    visualDesc: "Ryo is a 17-year-old Japanese high school fighter in dark Suzuran school uniform with bruised face and blood on knuckles",
+    isAnchor: true,
+  },
+  VISUAL_STYLE_PRESETS[0].prompt,
+);
+assert.equal(/\bRyo\b/i.test(crowsAssetPrompt), false, "Character asset sheet prompt must strip proper name so Nano Banana/Imagen never false-matches celebrities");
+assert.equal(/suzuran|17-year-old|high\s*school|blood|bruised/i.test(crowsAssetPrompt), false, "Asset image prompt must sanitize IP, underage, and injury cues");
+assert.ok(
+  crowsAssetPrompt.includes("Original fictional adult character design sheet"),
+  "Character asset prompt must explicitly declare original fictional adult persona",
+);
+
+// Upstream Script, Asset Extraction, and Shot Director prompts all embed TOS policy guardrails
+assert.ok(hybrid10Script.prompt.includes("AMAN TOS GOOGLE FLOW & GEMINI"), "Script generator must embed Flow/Gemini TOS guardrails");
+const crowsAssetExt = buildExtractAssetsFromScriptPrompt({
+  projectName: "Duel Atap",
+  scriptText: "SEGMEN 1 — Kuda-kuda\nDamar dan Kenzo berhadapan di atap akademi.",
+  visualStyle: VISUAL_STYLE_PRESETS[0].prompt,
+});
+assert.ok(crowsAssetExt.prompt.includes("ANTI 'PROMINENT PEOPLE' & MINOR"), "Asset extraction prompt must ban prominent people & minors");
+assert.ok(hybridDirBuilt.prompt.includes("GOOGLE FLOW / VEO POLICY COMPLIANCE"), "Flow Shot Director prompt must embed Veo policy compliance");
+
+// buildFlowIngredientsPrompt sanitizes dirty script/beat text automatically before sending to Veo
+const dirtyVideoPrompt = buildFlowIngredientsPrompt({
+  sb: { ...v2Proj.storyboard!, editStyle: "hybrid", genre: "umum", assets: [livingHostAsset] },
+  segment: {
+    id: "dirty-seg",
+    index: 1,
+    title: "Duel Crows Zero",
+    locationHint: "EXT. SUZURAN HIGH SCHOOL ROOFTOP - DUSK",
+    scriptContent: "17-year-old student brawl with blood and knife attack on Suzuran rooftop.",
+    targetPanels: 1,
+    visualOnly: true,
+  },
+  totalSegments: 4,
+  durationSec: 4,
+  ingredients: [{ name: "Atap Akademi", category: "location", desc: "Suzuran high school rooftop at sunset" }],
+});
+assert.equal(/crows\s*zero|suzuran|17-year-old|\bbrawl\b|\bblood\b|\bknife\b/i.test(dirtyVideoPrompt), false, "Flow video prompt must sanitize all TOS triggers");
+assert.ok(dirtyVideoPrompt.length < 1600, `Sanitized Flow prompt must stay lean (<1600 chars), got ${dirtyVideoPrompt.length}`);
+
+// Exact Google Flow screenshot error detection + ultra-safe 1-shot retry prompt builder
+assert.equal(
+  isFlowPolicyRejectionError(
+    "Failed. This prompt might violate our policies about generating prominent people. Please try a different prompt or send feedback. You will be refunded for this generation.",
+  ),
+  true,
+  "Must detect Google Flow 'prominent people' policy rejection message",
+);
+assert.equal(isFlowPolicyRejectionError("Tab Google Flow belum terbuka."), false, "Normal non-policy errors must not trigger policy retry");
+
+const ultraSafeImg = buildUltraSafePolicyFallbackPrompt(
+  "Cinematic realistic live-action 35mm film, natural skin texture. Character lock: Ryo (intense look). Portrait of Ryo in Crows Zero brawl.",
+  { kind: "image" },
+);
+assert.equal(/realistic live-action|35mm film|natural skin texture|crows\s*zero|\bbrawl\b/i.test(ultraSafeImg), false, "Ultra-safe fallback must soften photorealism and strip triggers");
+assert.ok(ultraSafeImg.includes("stylized cinematic film concept art") && ultraSafeImg.includes("100% fictional non-real adult persona"));
 
 console.log("nmcGen pipeline tests: all passed");

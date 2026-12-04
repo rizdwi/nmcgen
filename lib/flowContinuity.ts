@@ -15,6 +15,7 @@ import type {
 } from "./types.ts";
 import { getGenreRulebook } from "./genreRules.ts";
 import { uid } from "./presets.ts";
+import { FLOW_POLICY_DIRECTOR_RULES_EN, sanitizePromptForFlowPolicy } from "./policyGuard.ts";
 
 export interface ShotTypeMeta {
   id: ShotType;
@@ -1201,7 +1202,7 @@ export function buildFlowIngredientsPrompt(params: {
     `Clip ${segment.index}/${total} (${arcRoleForSegment(segment.index, total, sb.genre)}). ${buildContinuityBible(sb)} Avoid: unrelated location changes, jump cuts, background music, voice switching, art style shifts, frozen staring, extra characters, outfit/face morphing, on-screen text, subtitles${historyGuard}.`,
   );
 
-  return lines.join(" ");
+  return sanitizePromptForFlowPolicy(lines.join(" "), { kind: "video" }).prompt;
 }
 
 /**
@@ -1334,6 +1335,7 @@ export function buildFlowDirectorPromptsPrompt(params: {
             ? "8. KEEP `actionPrompt` CRISP: 35 to 60 English words ONLY, focused tightly on ONE visual beat + camera motion for clean fast-cut microdrama editing."
             : `8. KEEP \`actionPrompt\` TIGHT: 50 to 75 English words ONLY, dense with concrete 3-beat physical choreography, facial emotion, and camera motion so Veo executes the full ${dur}s smoothly.`,
       "9. Reference characters ONLY by their exact asset names above. Keep exact same outfits, hair, and key thread prop throughout. In `sfx`, write ONLY realistic room ambience & physical foley (NEVER write 'music', 'piano score', or 'soundtrack').",
+      ...FLOW_POLICY_DIRECTOR_RULES_EN.map((r, i) => `${10 + i}. ${r}`),
       "",
       "STRICT JSON OUTPUT FORMAT:",
       isHybrid

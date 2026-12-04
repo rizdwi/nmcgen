@@ -1,5 +1,6 @@
 import type { ImageAspect, ProviderKind, ProviderProfile } from "@/lib/types";
 import { getCloudflareAiBinding, type WorkersAiBinding } from "@/lib/cfEnv";
+import { sanitizePromptForFlowPolicy } from "@/lib/policyGuard";
 import {
   buildCandidateChain,
   classifyAndRankModels,
@@ -753,10 +754,11 @@ export async function POST(req: Request) {
       });
       return Response.json({ ok: true, ...out });
     }
+    const safeImagePrompt = sanitizePromptForFlowPolicy(body.prompt ?? "", { kind: "image" }).prompt;
     const out = await runImageWithFallback(
       p,
       key,
-      body.prompt ?? "",
+      safeImagePrompt,
       body.aspectRatio ?? "16:9",
       body.referenceImages ?? [],
       aiBinding,

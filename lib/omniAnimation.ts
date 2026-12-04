@@ -32,6 +32,7 @@ import {
   SHOT_TYPE_CATALOG,
   voBudgetStatus,
 } from "./flowContinuity.ts";
+import { sanitizePromptForFlowPolicy } from "./policyGuard.ts";
 
 export const ANIMATION_APP_LINKS = {
   gemini: "https://gemini.google.com/app",
@@ -368,7 +369,7 @@ function buildSegmentTimestampPrompt(params: {
       : "Audio: Natural atmospheric sound effects matching the environment and movement, subtle cinematic background score, no spoken dialogue, no on-screen text.",
   );
 
-  return lines.join(" ");
+  return sanitizePromptForFlowPolicy(lines.join(" "), { kind: "video" }).prompt;
 }
 
 function buildTransitionPrompt(params: {
@@ -392,7 +393,7 @@ function buildTransitionPrompt(params: {
       ? `Audio: Natural Indonesian dialogue "${dialogue}" with accurate lip-sync and realistic ambient sound, no on-screen text.`
       : `Audio: Realistic ambient environmental sound and subtle cinematic score, no dialogue, no on-screen text.`,
   ];
-  return parts.join(" ");
+  return sanitizePromptForFlowPolicy(parts.join(" "), { kind: "video" }).prompt;
 }
 
 function buildSinglePanelPrompt(params: {
@@ -413,7 +414,7 @@ function buildSinglePanelPrompt(params: {
       ? `Audio: Natural Indonesian spoken line "${dialogue}" with clear lip-sync and matching ambient sounds, no on-screen text.`
       : `Audio: Subtle atmospheric ambient sound effects matching the scene, no spoken dialogue, no on-screen text.`,
   ];
-  return parts.join(" ");
+  return sanitizePromptForFlowPolicy(parts.join(" "), { kind: "video" }).prompt;
 }
 
 /**

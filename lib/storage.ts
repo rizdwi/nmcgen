@@ -11,6 +11,11 @@ import {
   resolveActiveTextProfileId,
   STALE_BRIDGE_RECOVERY_MESSAGE,
 } from "./presets";
+import {
+  buildUltraSafePolicyFallbackPrompt,
+  isFlowPolicyRejectionError,
+  sanitizePromptForFlowPolicy,
+} from "./policyGuard";
 import type { ImageAspect, NmcProject, NmcSettings, ProviderProfile } from "./types";
 
 const DB_NAME = "nmcgen-db";
@@ -393,7 +398,8 @@ export async function callGeminiExtensionImage(payload: {
     };
   }
 
-  try {
+  const safePrompt = sanitizePromptForFlowPolicy(payload.prompt, { kind: "image" }).prompt || payload.prompt;
+  const dispatchOnce = async (promptToSend: string): Promise<AiCallResponse> => {
     const res = await sendExtensionBridgeRequest<{
       ok: boolean;
       image?: string;
@@ -405,7 +411,7 @@ export async function callGeminiExtensionImage(payload: {
       {
         target,
         modelPreference: target === "flow" ? payload.modelPreference || "nano-banana-2-lite" : undefined,
-        prompt: payload.prompt,
+        prompt: promptToSend,
         aspectRatio: payload.aspectRatio || (target === "flow" ? "9:16" : ""),
         outputCount: target === "flow" ? Math.max(1, Math.min(4, payload.outputCount || 1)) : undefined,
         referenceImages: payload.referenceImages || [],
@@ -433,6 +439,27 @@ export async function callGeminiExtensionImage(payload: {
       image: res.image,
       usedModel: res.usedModel || (target === "flow" ? "nano-banana-2-lite" : "gemini-web-extension"),
     };
+  };
+
+  try {
+    const first = await dispatchOnce(safePrompt);
+    if (!first.ok && isFlowPolicyRejectionError(first.error)) {
+      const ultraSafePrompt = buildUltraSafePolicyFallbackPrompt(safePrompt, { kind: "image" });
+      if (ultraSafePrompt && ultraSafePrompt !== safePrompt) {
+        const retried = await dispatchOnce(ultraSafePrompt);
+        if (retried.ok) {
+          return {
+            ...retried,
+            fallbackNotes: [
+              ...(retried.fallbackNotes ?? []),
+              "Prompt otomatis disesuaikan ulang (Policy Guard) setelah filter kebijakan Google Flow.",
+            ],
+          };
+        }
+        return retried;
+      }
+    }
+    return first;
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
@@ -465,6 +492,8 @@ export async function callFlowExtensionVideo(payload: {
   outputCount?: number;
   timeoutMs?: number;
   onProgress?: (text: string) => void;
+  /** Internal flag preventing recursive retries on policy rejection. */
+  _policyRetried?: boolean;
 }): Promise<FlowExtensionVideoResponse> {
   const ping = await probeGeminiExtensionBridge();
   if (!ping.ok) {
@@ -483,9 +512,12 @@ export async function callFlowExtensionVideo(payload: {
   }
 
   const jobTimeoutMs = Math.max(60_000, Math.min(540_000, payload.timeoutMs || 420_000));
+  const safePrompt = payload._policyRetried
+    ? payload.prompt
+    : sanitizePromptForFlowPolicy(payload.prompt, { kind: "video" }).prompt || payload.prompt;
   const requestPayload = {
     target: "flow",
-    prompt: payload.prompt,
+    prompt: safePrompt,
     frames: payload.frames || [],
     videoMode: payload.videoMode || "frames",
     reuseAttachedRefs: Boolean(payload.reuseAttachedRefs),
@@ -494,6 +526,20 @@ export async function callFlowExtensionVideo(payload: {
     durationSec: payload.durationSec || 8,
     outputCount: Math.max(1, Math.min(4, payload.outputCount || 1)),
     timeoutMs: jobTimeoutMs,
+  };
+
+  const maybePolicyRetry = async (res: FlowExtensionVideoResponse): Promise<FlowExtensionVideoResponse> => {
+    if (res.ok || payload._policyRetried || !isFlowPolicyRejectionError(res.error)) {
+      return res;
+    }
+    const ultraSafe = buildUltraSafePolicyFallbackPrompt(safePrompt, { kind: "video" });
+    if (!ultraSafe || ultraSafe === safePrompt) return res;
+    payload.onProgress?.("Prompt terkena filter kebijakan Google Flow — otomatis menyesuaikan versi aman TOS & mencoba ulang...");
+    return callFlowExtensionVideo({
+      ...payload,
+      prompt: ultraSafe,
+      _policyRetried: true,
+    });
   };
 
   // v2.9.0+: Resilient async pull-based chunked transfer (survives iOS Orion tab suspension & avoids multi-MB IPC drops)
@@ -577,7 +623,11 @@ export async function callFlowExtensionVideo(payload: {
         }
         if (poll.status === "error") {
           void sendExtensionBridgeRequest("FINISH_VIDEO_JOB", { jobId }, 5000, "").catch(() => {});
-          return { ok: false, code: poll.code, error: poll.error || "Render video di Google Flow gagal." };
+          return maybePolicyRetry({
+            ok: false,
+            code: poll.code,
+            error: poll.error || "Render video di Google Flow gagal.",
+          });
         }
         if (poll.status === "ready") {
           const totalChunks = Math.max(0, Number(poll.chunkCount) || 0);
@@ -639,11 +689,11 @@ export async function callFlowExtensionVideo(payload: {
       `Ekstensi Google Flow v${ping.version || "lama"} tidak membalas. Update ekstensi ke v2.9.3 di Pengaturan AI agar hasil MP4 otomatis terpasang dan antrean berlanjut.`,
     );
     if (!res?.ok || !res.videoDataUrl) {
-      return {
+      return maybePolicyRetry({
         ok: false,
         code: res?.code,
         error: res?.error || "Ekstensi gagal mengambil berkas video MP4 dari Google Flow. Update ke v2.9.3 di Pengaturan AI.",
-      };
+      });
     }
     return {
       ...res,
@@ -915,27 +965,40 @@ export async function callAi(
   }
 
   const key = payload.key !== undefined ? payload.key : getApiKey(profile.id);
-  // Generate tidak boleh menggantung selamanya: batasi 240 detik agar
-  // kegagalan tampil sebagai pesan error, bukan spinner tanpa akhir.
-  const timeoutSignal =
-    typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(240_000) : undefined;
-  const res = await fetch("/api/ai", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    signal: timeoutSignal,
-    body: JSON.stringify({
-      profile,
-      key: key || undefined,
-      op,
-      system: payload.system,
-      prompt: payload.prompt,
-      aspectRatio: payload.aspectRatio,
-      referenceImages: payload.referenceImages,
-      temperature: payload.temperature,
-      creativeMode: payload.creativeMode,
-    }),
-  });
-  const data = (await res.json()) as AiCallResponse;
+  const effectivePrompt =
+    op === "image" && payload.prompt
+      ? sanitizePromptForFlowPolicy(payload.prompt, { kind: "image" }).prompt || payload.prompt
+      : payload.prompt;
+  const postAi = async (promptText: string | undefined): Promise<AiCallResponse> => {
+    // Generate tidak boleh menggantung selamanya: batasi 240 detik agar
+    // kegagalan tampil sebagai pesan error, bukan spinner tanpa akhir.
+    const timeoutSignal =
+      typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(240_000) : undefined;
+    const res = await fetch("/api/ai", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      signal: timeoutSignal,
+      body: JSON.stringify({
+        profile,
+        key: key || undefined,
+        op,
+        system: payload.system,
+        prompt: promptText,
+        aspectRatio: payload.aspectRatio,
+        referenceImages: payload.referenceImages,
+        temperature: payload.temperature,
+        creativeMode: payload.creativeMode,
+      }),
+    });
+    return (await res.json()) as AiCallResponse;
+  };
+  const data = await postAi(effectivePrompt);
+  if (!data.ok && op === "image" && effectivePrompt && isFlowPolicyRejectionError(data.error)) {
+    const ultraSafe = buildUltraSafePolicyFallbackPrompt(effectivePrompt, { kind: "image" });
+    if (ultraSafe && ultraSafe !== effectivePrompt) {
+      return postAi(ultraSafe);
+    }
+  }
   // Seamless dual-Gemini safety net: if Gemini API has no key configured yet and Gemini Web Extension v2.8+ is connected, use Gemini Web automatically!
   if (!data.ok && op === "text" && profile.kind === "Gemini" && !key) {
     const ping = await probeGeminiExtensionBridge();

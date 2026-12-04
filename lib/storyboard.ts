@@ -34,6 +34,11 @@ import {
   extractVoLinesFromSegment,
   voBudgetStatus,
 } from "./flowContinuity.ts";
+import {
+  FLOW_POLICY_ASSET_RULES_ID,
+  FLOW_POLICY_SCRIPT_RULES_ID,
+  sanitizePromptForFlowPolicy,
+} from "./policyGuard.ts";
 
 export const VALID_SHOT_SIZES: ShotSize[] = ["WS", "MS", "MCU", "CU", "ECU"];
 export const VALID_CAMERA_ANGLES: CameraAngle[] = ["Front", "Side 90", "Rear 3/4", "High", "Low"];
@@ -895,6 +900,7 @@ export function buildFreshIdeaSparkPrompt(params: {
       "Syarat WAJIB:",
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r, i) => `${i + 1}. ${r}`),
       `5. FOKUS ${!isMicrodrama && !isHybrid && segCount >= 10 ? "1–3 LOKASI BERDEKATAN" : "1–2 LOKASI UTAMA"}, 2–3 tokoh inti berkonflik nyata dengan kostum ikonik, dan 1 benda benang merah konkret yang tampil dari SEGMEN 1 sampai SEGMEN ${segCount} agar cerita 100% menyambung tanpa loncat-loncat.`,
+      ...FLOW_POLICY_SCRIPT_RULES_ID.map((r, i) => `${i + 6}. ${r}`),
       "",
       "Balas HANYA dalam format persis 2 bagian ini tanpa pengantar:",
       "JUDUL: [Judul keren, kuat, 2-4 kata]",
@@ -960,6 +966,7 @@ export function buildStoryBlueprintPrompt(params: {
       "Prinsip Wajib Continuity & Showrunner:",
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r, i) => `${i + 1}. ${r}`),
       ...continuousRules.slice(0, isMicrodrama || isHybrid ? 5 : 3).map((r, i) => `${i + 5}. ${r}`),
+      ...FLOW_POLICY_SCRIPT_RULES_ID.map((r) => `- ${r}`),
       `Pembagian ${segCount} segmen tema ${rule.label}: ${actPlan.summary}.`,
       "",
       "Balas RINGKAS & TAJAM (maksimal 280 kata) dengan persis 6 label ini:",
@@ -1034,8 +1041,9 @@ export function buildGenerateScriptPrompt(params: {
       `   - DILARANG menulis istilah kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') dan DILARANG menulis kalimat puitis abstrak tak terfilmkan!`,
       `5. Standar Orisinalitas & Anti-Klise:`,
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r) => `   - ${r}`),
-      `6. Larangan keras untuk tema ${rule.label}:`,
+      `6. Larangan keras untuk tema ${rule.label} & Kebijakan Aman TOS Google Flow / Gemini:`,
       ...rule.forbiddenRules.map((f) => `   - ${f}`),
+      ...FLOW_POLICY_SCRIPT_RULES_ID.map((r) => `   - ${r}`),
       `7. Saat tokoh, lokasi, atau benda kunci pertama kali muncul di SEGMEN 1, selipkan ciri visual konkretnya secara singkat (umur, rambut, kostum ikonik & 2 warna aksen, bentuk benda, waktu/cuaca) lalu JAGA KONSISTEN hingga SEGMEN ${segCount}.`,
       `8. Balas langsung mulai dari baris BENANG MERAH: dilanjutkan CONTINUITY: lalu SEGMEN 1 sampai SEGMEN ${segCount} lengkap sampai titik terakhir tanpa pengantar.`,
     ]
@@ -1088,6 +1096,7 @@ export function buildReviseScriptPrompt(params: {
       ...continuousRules.map((r, i) => `${i + 3}. ${r}`),
       "Hapus istilah teknis kamera ('Wide shot', 'Close-up', 'Kamera fokus') dan buang metafora puitis abstrak yang tak bisa difilmkan.",
       ...ANTI_CLICHE_SPECTACLE_RULES.slice(0, 2).map((r) => `- ${r}`),
+      ...FLOW_POLICY_SCRIPT_RULES_ID.map((r) => `- ${r}`),
       ...rule.forbiddenRules.map((f) => `- ${f}`),
       `Balas langsung mulai dari \`BENANG MERAH:\` lalu \`CONTINUITY:\` lalu \`SEGMEN 1\` sampai \`SEGMEN ${segCount}\` lengkap tanpa kata pengantar.`,
     ]
@@ -1126,6 +1135,7 @@ export function buildCompleteScriptEndingPrompt(params: {
       `2. Tulis ulang & LENGKAPI menjadi naskah microdrama utuh TEPAT ${segCount} SEGMEN beruntun real-time (${actPlan.summary}):`,
       ...rule.scriptRules.map((r) => `   - ${r}`),
       `3. Pastikan akhir Segmen N langsung memicu Segmen N+1, ${actPlan.climaxRange} adalah KLIMAKS PUNCAK, dan ${actPlan.endingRange} adalah PENUTUP / END HOOK TUNTAS${isHybrid ? " (kombinasi segmen dialog 2 arah 8s multi-shot dan ~40% segmen [VISUAL ONLY] insert/reaksi cepat)" : isMicrodrama ? " (termasuk ~30% shot [VISUAL ONLY] insert/reaksi agar ritme 2–4,5 dtk mengalir)" : ""}.`,
+      ...FLOW_POLICY_SCRIPT_RULES_ID.map((r) => `- ${r}`),
       `4. Awali dengan baris \`BENANG MERAH:\` dan \`CONTINUITY:\`, lalu \`SEGMEN 1\` sampai \`SEGMEN ${segCount}\`.`,
       `5. Balas langsung mulai dari \`BENANG MERAH:\` sampai akhir \`SEGMEN ${segCount}\` tanpa kata pengantar.`,
     ]
@@ -1166,6 +1176,7 @@ export function buildExtractAssetsFromScriptPrompt(params: {
       "4. KHUSUS ASET LOKASI (`location`): JANGAN memecah 1 tempat menjadi beberapa kartu lokasi (mis. jangan buat kartu terpisah untuk 'Meja Gudang' dan 'Gudang Tua' — gabung jadi 1 lokasi utuh!). Wajib sertakan waktu hari, cuaca, dan pencahayaan persis sesuai naskah, tanpa manusia.",
       "5. Field visualDesc WAJIB bahasa Inggris murni (25-50 kata), tanpa nama gaya seni, tanpa sudut kamera, tanpa dialog, tanpa simbol @.",
       "6. JUMLAH ASET IDEAL FLOW: 3 sampai 4 aset inti saja (1–2 karakter utama + 1 lokasi utama + opsional 1 lokasi ke-2 atau 1 properti benang merah jika benar-benar krusial). Jangan mengekstrak lebih dari 5 aset!",
+      ...FLOW_POLICY_ASSET_RULES_ID.map((r, i) => `${7 + i}. ${r}`),
       "",
       `Gaya visual proyek (untuk konteks saja): ${params.visualStyle}`,
       "",
@@ -1286,18 +1297,31 @@ export function buildAssetImagePrompt(
   visualStyle: string,
 ): string {
   const style = (visualStyle || DEFAULT_VISUAL_STYLE).trim();
-  const desc = cleanPromptSnippet(asset.visualDesc || asset.name);
+  const rawDesc = cleanPromptSnippet(asset.visualDesc || asset.name);
 
   if (asset.category === "character") {
+    const safeDesc = sanitizePromptForFlowPolicy(rawDesc, {
+      kind: "image",
+      stripNames: [asset.name],
+    }).prompt;
     const anchorClause = asset.isAnchor
       ? " Primary locked anchor character identity with crisp memorable facial structure, hairstyle, and signature outfit for multi-shot consistency."
       : "";
-    return `${style}. Clean character reference sheet portrait of one single person standing upright with natural well-proportioned body anatomy, three-quarter to full body view, clear face looking toward camera, centered on a plain solid neutral light-grey studio background. Subject: ${desc}.${anchorClause} Exact outfit, hairstyle, and features, single character only, no split panels, no multiple angles, no cropped head, no text, no watermark.`;
+    return sanitizePromptForFlowPolicy(
+      `${style}. Original fictional adult character design sheet (completely fictional non-real persona, not based on any real person or celebrity) depicting one adult character standing upright with natural well-proportioned body anatomy, three-quarter to full body view, clear face looking toward camera, centered on a plain solid neutral light-grey studio background. Subject: ${safeDesc}.${anchorClause} Exact outfit, hairstyle, and features, single character only, no split panels, no multiple angles, no cropped head, no text, no watermark.`,
+      { kind: "image", stripNames: [asset.name], isCharacterSheet: true },
+    ).prompt;
   }
   if (asset.category === "location") {
-    return `${style}. Wide establishing background illustration of an empty location with NO people, NO characters, NO silhouettes, and NO temporary movable props. Setting: ${desc}. Strictly match the exact time of day, weather, and lighting atmosphere described, clear foreground, midground, and background depth, single clean frame, no text, no watermark.`;
+    return sanitizePromptForFlowPolicy(
+      `${style}. Wide establishing background illustration of an empty location with NO people, NO characters, NO silhouettes, and NO temporary movable props. Setting: ${rawDesc}. Strictly match the exact time of day, weather, and lighting atmosphere described, clear foreground, midground, and background depth, single clean frame, no text, no watermark.`,
+      { kind: "image" },
+    ).prompt;
   }
-  return `${style}. Single isolated object reference centered on a plain neutral grey background, no hands, no people. Object: ${desc}. Crisp clear details and exact colors, single item only, no split grid, no text, no watermark.`;
+  return sanitizePromptForFlowPolicy(
+    `${style}. Single isolated object reference centered on a plain neutral grey background, no hands, no people. Object: ${rawDesc}. Crisp clear details and exact colors, single item only, no split grid, no text, no watermark.`,
+    { kind: "image" },
+  ).prompt;
 }
 
 // ============================================================================
@@ -1778,6 +1802,7 @@ export function buildQuickEditPrompt(params: {
       `Gaya visual wajib dipertahankan: ${params.visualStyle}`,
       `Deskripsi visual saat ini: ${params.currentVisualDesc}`,
       `Instruksi revisi pengguna: "${params.instruction.trim()}"`,
+      "Aturan TOS Google Flow/Gemini: Gambarkan tokoh fiktif dewasa original saja (tanpa selebriti/figur publik/IP berhak cipta/anak di bawah umur/darah/luka/senjata berbahaya).",
       `Balas JSON object: {"editPrompt":"Pure English edit prompt (${exampleRef})","updatedVisualDesc":"Updated pure English visual description incorporating the change"}`,
     ].join("\n"),
   };
@@ -1821,8 +1846,8 @@ export function buildSyncAssetVisualPrompt(asset: Pick<StoryAsset, "name" | "cat
 } {
   return {
     system:
-      "You translate Indonesian character/location/prop notes into a concise 25-45 word pure English visual description for image generation. Reply ONLY with the plain English description, no quotes, no markdown.",
-    prompt: `Category: ${asset.category}\nName: ${asset.name}\nIndonesian description: ${asset.roleInScript || asset.name}\nWrite a clear, concrete physical/visual description in pure English without mentioning art style or camera angles.`,
+      "You translate Indonesian character/location/prop notes into a concise 25-45 word pure English visual description for Google Flow / Gemini image generation. Characters MUST be original fictional adults (20s-50s) with zero celebrity names, copyrighted franchises, underage high-school cues, blood, or weapons. Reply ONLY with the plain English description, no quotes, no markdown.",
+    prompt: `Category: ${asset.category}\nName: ${asset.name}\nIndonesian description: ${asset.roleInScript || asset.name}\nWrite a clear, concrete, policy-safe physical/visual description in pure English without mentioning art style, camera angles, celebrities, copyrighted titles, minors, blood, or weapons.`,
   };
 }
 
