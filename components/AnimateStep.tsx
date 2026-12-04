@@ -211,6 +211,7 @@ export default function AnimateStep({
   onBackToVo,
 }: AnimateStepProps) {
   const genreRule = getGenreRulebook(sb.genre);
+  const isHybrid = sb.editStyle === "hybrid";
   const isMicrodrama = sb.editStyle === "microdrama";
   const [flowModel, setFlowModel] = useState<FlowConnectorVideoModel>(() => loadPreferredFlowModel());
   const mode: OmniAnimationMode = "ingredients";
@@ -228,7 +229,7 @@ export default function AnimateStep({
 
   // Pro Cinema Post-Production Merger controls (Single Music Bed + Auto-Ducking + Burn-in Subtitles + L-Cut + Dip-to-Black)
   const [bgmMode, setBgmMode] = useState<"ambient-pad" | "upload" | "none">(() =>
-    sb.editStyle === "microdrama" ? "ambient-pad" : "none",
+    sb.editStyle === "microdrama" || sb.editStyle === "hybrid" ? "ambient-pad" : "none",
   );
   const [bgmFileName, setBgmFileName] = useState("");
   const bgmArrayBufferRef = useRef<ArrayBuffer | null>(null);
@@ -236,7 +237,7 @@ export default function AnimateStep({
   const [bgmVolume, setBgmVolume] = useState(0.32);
   const [enableLCut, setEnableLCut] = useState(true);
   const [enableDipBlack, setEnableDipBlack] = useState(true);
-  const burnSubtitles = sb.burnSubtitles ?? isMicrodrama;
+  const burnSubtitles = sb.burnSubtitles ?? (isMicrodrama || isHybrid);
   const [clipsHydrated, setClipsHydrated] = useState(false);
   const pendingAutoFlowRunRef = useRef<{ segmentId: string | null } | null>(null);
 
@@ -2018,7 +2019,11 @@ export default function AnimateStep({
                 <div className="metaInline" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
                   <strong>Finishing Cinema Merger (Musik Bed, Auto-Ducking, Subtitle Burn-in, L-Cut)</strong>
                   <span className="metaTag mono" data-tone="ok">
-                    {isMicrodrama ? "Fast-Cut 2–4,5 dtk/shot" : "Klasik 8 dtk/klip"}
+                    {isHybrid
+                      ? `Hybrid Adaptive (~${Math.round(plans.reduce((s, p) => s + (p.targetTrimSec ?? p.durationSec), 0))} dtk · ${plans.length} render Flow)`
+                      : isMicrodrama
+                        ? `Fast-Cut (~${Math.round(plans.reduce((s, p) => s + (p.targetTrimSec ?? p.durationSec), 0))} dtk · ${plans.length} shot)`
+                        : "Klasik 8 dtk/klip"}
                   </span>
                 </div>
 
@@ -2339,6 +2344,30 @@ export default function AnimateStep({
                       <div className="metaInline" style={{ gap: 6, flexWrap: "wrap" }}>
                         {segObj ? (
                           <>
+                            {isHybrid ? (
+                              <select
+                                aria-label={`Durasi Sumber Flow Klip ${idx + 1}`}
+                                className="select inputSm mono"
+                                style={{ width: "auto", fontSize: 11.5 }}
+                                value={segObj.flowClipSec ?? plan.durationSec}
+                                disabled={flowBridgeQueueRunning}
+                                title="Durasi klip sumber yang dirender di Google Flow (8s = Multi-Shot Dialog, 4s = Fast-Cut Insert/Aksi)"
+                                onChange={(e) => {
+                                  const nextFlow = Number(e.target.value) as 4 | 6 | 8;
+                                  const isMulti = nextFlow === 8 && !segObj.visualOnly;
+                                  const shotMeta = segObj.shotType ? SHOT_TYPE_CATALOG[segObj.shotType] : undefined;
+                                  handlePatchSegmentMeta(segObj.id, {
+                                    flowClipSec: nextFlow,
+                                    multiShotBeats: isMulti,
+                                    durationSec: isMulti ? 7.6 : nextFlow === 6 ? 4.5 : shotMeta?.defaultDurationSec ?? 2.6,
+                                  });
+                                }}
+                              >
+                                <option value={8}>8s Multi-Shot</option>
+                                <option value={6}>6s Hook</option>
+                                <option value={4}>4s Fast-Cut</option>
+                              </select>
+                            ) : null}
                             <select
                               aria-label={`Tipe Shot Klip ${idx + 1}`}
                               className="select inputSm"
@@ -2348,9 +2377,20 @@ export default function AnimateStep({
                               onChange={(e) => {
                                 const nextType = e.target.value as ShotType;
                                 const meta = SHOT_TYPE_CATALOG[nextType];
+                                const nextFlow: 4 | 6 | 8 = !meta.faceVisible
+                                  ? 4
+                                  : nextType === "end-hook"
+                                    ? 6
+                                    : isHybrid
+                                      ? 8
+                                      : 4;
+                                const isMulti = isHybrid && nextFlow === 8 && meta.faceVisible;
                                 handlePatchSegmentMeta(segObj.id, {
                                   shotType: nextType,
-                                  ...(isMicrodrama ? { durationSec: meta.defaultDurationSec } : {}),
+                                  ...(isHybrid ? { flowClipSec: nextFlow, multiShotBeats: isMulti } : {}),
+                                  ...(isMicrodrama || isHybrid
+                                    ? { durationSec: isMulti ? 7.6 : meta.defaultDurationSec }
+                                    : {}),
                                   ...(!meta.faceVisible ? { visualOnly: true } : {}),
                                 });
                               }}
@@ -2369,7 +2409,7 @@ export default function AnimateStep({
                                 type="number"
                                 step={0.2}
                                 min={1.3}
-                                max={isMicrodrama ? 5.0 : 10.0}
+                                max={isMicrodrama ? 5.0 : isHybrid ? 8.0 : 10.0}
                                 className="input inputSm mono"
                                 style={{ width: 64, fontSize: 11.5 }}
                                 value={segObj.durationSec ?? plan.targetTrimSec ?? plan.durationSec}

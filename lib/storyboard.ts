@@ -571,7 +571,7 @@ export function auditStoryCoherence(
   // Genre-aware voice/dialogue audit: narrator-heavy genres & microdrama visual-only montage shots do not require speech on every shot
   const quoteMatches = text.match(/["“][^"”\n]{4,}["”]/g) ?? [];
   const narratorHits = text.match(/\b(narator|voice\s*over|\bvo\b)\s*:/gi) ?? [];
-  const minDialogueRatio = sb.editStyle === "microdrama" ? 0.35 : 0.75;
+  const minDialogueRatio = sb.editStyle === "microdrama" ? 0.35 : sb.editStyle === "hybrid" ? 0.45 : 0.75;
   if (rule.requireDialogueQuotes && quoteMatches.length < Math.max(2, Math.floor(segs.length * minDialogueRatio))) {
     warnings.push(
       `Untuk tema ${rule.label}, dialog tokoh masih terlalu sedikit. Tambahkan dialog tektokan atau ucapan bermakna di segmen percakapan.`,
@@ -841,19 +841,25 @@ function buildFlowContinuousStoryRules(
   editStyle: EditStyle = "classic",
 ): string[] {
   const isMicrodrama = editStyle === "microdrama";
-  const secPerSeg = isMicrodrama ? 3 : 8;
+  const isHybrid = editStyle === "hybrid";
+  const secPerSeg = isMicrodrama ? 3 : isHybrid ? 6 : 8;
   const totalSec = segCount * secPerSeg;
-  const maxLocs = isMicrodrama ? "1–2 lokasi saja" : segCount >= 10 ? "1–3 lokasi utama" : "1–2 lokasi utama";
+  const maxLocs = isMicrodrama || isHybrid ? "1–2 lokasi saja" : segCount >= 10 ? "1–3 lokasi utama" : "1–2 lokasi utama";
   const rules = [
-    `KESATUAN LOKASI & WAKTU (WAJIB UNTUK MICRODRAMA FLOW): Seluruh ${segCount} segmen (~${totalSec} detik = ${segCount} shot × ~${secPerSeg} dtk) WAJIB berlangsung di ${maxLocs} dengan 1 waktu & pencahayaan seragam (tahan beberapa shot beruntun di ruangan yang sama sebelum berpindah). DILARANG loncat acak ke banyak tempat/hari berbeda!`,
+    `KESATUAN LOKASI & WAKTU (WAJIB UNTUK MICRODRAMA FLOW): Seluruh ${segCount} segmen (~${totalSec} detik) WAJIB berlangsung di ${maxLocs} dengan 1 waktu & pencahayaan seragam (tahan beberapa segmen beruntun di ruangan yang sama sebelum berpindah). DILARANG loncat acak ke banyak tempat/hari berbeda!`,
     "HEADER LOKASI PERSIS IDENTIK: Untuk segmen yang masih berada di ruangan/tempat sama, WAJIB tulis teks `EXT./INT. LOKASI - WAKTU` PERSIS SAMA huruf-per-huruf agar transisi & Estafet menyambung mulus tanpa reset wajah atau baju!",
-    `ESTAFET SEBAB-AKIBAT (AKHIR N -> AWAL N+1): Kalimat pertama SEGMEN 2 sampai SEGMEN ${segCount} WAJIB melanjutkan LANGSUNG secara fisik atau emosional dari shot sebelumnya (aksi -> reaksi wajah pendengar -> counter-aksi) — DILARANG time-skip acak!`,
+    `ESTAFET SEBAB-AKIBAT (AKHIR N -> AWAL N+1): Kalimat pertama SEGMEN 2 sampai SEGMEN ${segCount} WAJIB melanjutkan LANGSUNG secara fisik atau emosional dari segmen sebelumnya (aksi -> reaksi wajah pendengar -> counter-aksi) — DILARANG time-skip acak!`,
     `TOKOH INTI TETAP & KOSTUM IKONIK (2–3 TOKOH MAKS): Pertahankan 2–3 tokoh inti dengan 1 kostum ikonik ber-2 warna aksen kuat (mis. kemeja putih + dasi/vest marun, atau jaket zaitun + syal kuning) agar identitas selalu terbaca sepanjang SEGMEN 1 sampai SEGMEN ${segCount}.`,
     isNarratorLed
-      ? `SATU POV SUARA KONSISTEN: Gunakan 1 suara Narator (\`Narator: "..."\`) secara konsisten sepanjang cerita (total ucapan maksimal ${isMicrodrama ? "8–12" : "12–15"} kata per shot berdialog).`
-      : `SATU POV SUARA MICRODRAMA (TANPA NARATOR ACAK): Gunakan 100% dialog lisan antar tokoh (\`NamaTokoh: "..."\`, maksimal ${isMicrodrama ? "6–12" : "12–15"} kata per shot berdialog). DILARANG menyelipkan baris \`Narator:\` di tengah cerita agar Veo tidak gonta-ganti suara narator wanita/pria secara acak!`,
+      ? `SATU POV SUARA KONSISTEN: Gunakan 1 suara Narator (\`Narator: "..."\`) secara konsisten sepanjang cerita (total ucapan maksimal ${isMicrodrama ? "8–12" : "12–16"} kata per segmen berdialog).`
+      : `SATU POV SUARA MICRODRAMA (TANPA NARATOR ACAK): Gunakan 100% dialog lisan antar tokoh (\`NamaTokoh: "..."\`, maksimal ${isMicrodrama ? "6–12" : isHybrid ? "12–16" : "12–15"} kata per segmen berdialog). DILARANG menyelipkan baris \`Narator:\` di tengah cerita agar Veo tidak gonta-ganti suara narator wanita/pria secara acak!`,
   ];
-  if (isMicrodrama) {
+  if (isHybrid) {
+    rules.push(
+      "MODE HYBRID ADAPTIVE (8s DIALOG MULTI-SHOT + 4s INSERT FAST-CUT): Selang-selingkan ~50–60% segmen percakapan 2 arah (12–16 kata dialog tektokan tanya-jawab untuk klip 8 dtk multi-shot Veo sehingga wajah & suara 100% terkunci) dengan ~35–45% segmen bertanda `[VISUAL ONLY]` (insert tangan/benda tanpa wajah, aerial jembatan pindah lokasi, tracking aksi, atau reaksi diam 2–3 dtk)!",
+      "PENUTUP END HOOK: Pada segmen sebelum terakhir, lontarkan 1 pertanyaan/kalimat pemancing singkat; tutup segmen terakhir dengan `[VISUAL ONLY]` reaksi wajah diam ~4,5 detik yang menggantung emosi!",
+    );
+  } else if (isMicrodrama) {
     rules.push(
       "RITME FAST-CUT MICRODRAMA (1 SEGMEN = 1 SHOT 2–4,5 DTK): Sertakan ~25–35% segmen bertanda `[VISUAL ONLY]` (montase aksi, insert tangan/benda/langkah kaki tanpa wajah, aerial jembatan pindah lokasi, atau reaksi wajah diam) tanpa dialog paksaan agar cerita bernapas dan tidak terasa sesak!",
       "SHOT-REVERSE-SHOT, L-CUT & END HOOK: Pecah dialog panjang menjadi shot pembicara -> shot reaksi wajah pendengar. Di 2 segmen terakhir, lempar 1 pertanyaan/kalimat pemancing singkat, lalu tutup segmen terakhir dengan `[VISUAL ONLY]` reaksi wajah diam 4,5 detik yang menggantung emosi!",
@@ -875,19 +881,20 @@ export function buildFreshIdeaSparkPrompt(params: {
   const rule = getGenreRulebook(params.genre);
   const segCount = clampTargetSegments(params.targetSegments);
   const isMicrodrama = params.editStyle === "microdrama";
-  const totalSec = segCount * (isMicrodrama ? 3 : 8);
+  const isHybrid = params.editStyle === "hybrid";
+  const totalSec = segCount * (isMicrodrama ? 3 : isHybrid ? 6 : 8);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const seed = (params.seedTopic ?? "").trim();
   return {
     system: `${rule.scriptSystemRole} Kamu adalah Showrunner microdrama pemenang festival yang ahli meracik premis SUPER FRESH, terfokus di 1–2 lokasi real-time yang intens, melibatkan konflik 2 arah antar tokoh nyata, 1 benda benang merah kuat, dan ABSOLUT PLOT TWIST atau cliffhanger tajam.`,
     prompt: [
-      `Ciptakan 1 konsep microdrama (~${totalSec} detik · ${segCount} ${isMicrodrama ? "shot cepat 2–4,5 dtk" : "klip × 8 dtk"}) yang SEGAR, RUNUT, RAPI, dan BER-PLOT TWIST/HOOK KUAT untuk tema: ${rule.label}.`,
+      `Ciptakan 1 konsep microdrama (~${totalSec} detik · ${segCount} ${isHybrid ? "segmen Hybrid Adaptive (8s dialog multi-shot + 4s insert)" : isMicrodrama ? "shot cepat 2–4,5 dtk" : "klip × 8 dtk"}) yang SEGAR, RUNUT, RAPI, dan BER-PLOT TWIST/HOOK KUAT untuk tema: ${rule.label}.`,
       seed ? `Gunakan/kembangkan secara tajam dari kata kunci pengguna ini: "${seed}"` : "",
       castBlock ? `Wajib libatkan Karakter Tetap (Anchor) berikut:\n${castBlock}` : "",
       "",
       "Syarat WAJIB:",
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r, i) => `${i + 1}. ${r}`),
-      `5. FOKUS ${!isMicrodrama && segCount >= 10 ? "1–3 LOKASI BERDEKATAN" : "1–2 LOKASI UTAMA"}, 2–3 tokoh inti berkonflik nyata dengan kostum ikonik, dan 1 benda benang merah konkret yang tampil dari SEGMEN 1 sampai SEGMEN ${segCount} agar cerita 100% menyambung tanpa loncat-loncat.`,
+      `5. FOKUS ${!isMicrodrama && !isHybrid && segCount >= 10 ? "1–3 LOKASI BERDEKATAN" : "1–2 LOKASI UTAMA"}, 2–3 tokoh inti berkonflik nyata dengan kostum ikonik, dan 1 benda benang merah konkret yang tampil dari SEGMEN 1 sampai SEGMEN ${segCount} agar cerita 100% menyambung tanpa loncat-loncat.`,
       "",
       "Balas HANYA dalam format persis 2 bagian ini tanpa pengantar:",
       "JUDUL: [Judul keren, kuat, 2-4 kata]",
@@ -934,15 +941,16 @@ export function buildStoryBlueprintPrompt(params: {
   const segCount = clampTargetSegments(params.targetSegments);
   const editStyle: EditStyle = params.editStyle ?? "classic";
   const isMicrodrama = editStyle === "microdrama";
-  const totalSec = segCount * (isMicrodrama ? 3 : 8);
+  const isHybrid = editStyle === "hybrid";
+  const totalSec = segCount * (isMicrodrama ? 3 : isHybrid ? 6 : 8);
   const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
   const isNarratorLed = rule.voiceBalance === "narrator-heavy";
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle);
   return {
-    system: `${rule.scriptSystemRole} Kamu berperan sebagai SHOWRUNNER, CONTINUITY ARCHITECT & MICRODRAMA DIRECTOR. Tugasmu BUKAN menulis naskah dulu, melainkan mengunci LOKASI TERBATAS, TOKOH INTI BERKONFLIK + KOSTUM IKONIK, BENDA BENANG MERAH, RANTAI SEBAB-AKIBAT ${segCount} ${isMicrodrama ? "SHOT CEPAT (2–4,5 DTK)" : "SEGMEN REAL-TIME"}, dan klimaks/twist visual sebelum penulis skenario bekerja.`,
+    system: `${rule.scriptSystemRole} Kamu berperan sebagai SHOWRUNNER, CONTINUITY ARCHITECT & MICRODRAMA DIRECTOR. Tugasmu BUKAN menulis naskah dulu, melainkan mengunci LOKASI TERBATAS, TOKOH INTI BERKONFLIK + KOSTUM IKONIK, BENDA BENANG MERAH, RANTAI SEBAB-AKIBAT ${segCount} ${isHybrid ? "SEGMEN HYBRID ADAPTIVE (8s DIALOG MULTI-SHOT + 4s INSERT)" : isMicrodrama ? "SHOT CEPAT (2–4,5 DTK)" : "SEGMEN REAL-TIME"}, dan klimaks/twist visual sebelum penulis skenario bekerja.`,
     prompt: [
-      `Rancang Cetak Biru Benang Merah & Absolut Plot Twist untuk microdrama ~${totalSec} detik (${segCount} ${isMicrodrama ? "shot × ~3 dtk" : "segmen × 8 dtk"}) "${params.projectName}" (Tema: ${rule.label}).`,
+      `Rancang Cetak Biru Benang Merah & Absolut Plot Twist untuk microdrama ~${totalSec} detik (${segCount} ${isHybrid ? "segmen Hybrid Adaptive ≈ 6 dtk/rata-rata" : isMicrodrama ? "shot × ~3 dtk" : "segmen × 8 dtk"}) "${params.projectName}" (Tema: ${rule.label}).`,
       `Ide / premis pengguna:\n${params.idea.trim()}`,
       params.existingScript?.trim()
         ? `\nDraf lama yang masih terasa loncat/kurang rapi (ROMBAK TOTAL jadi 1 rantai sebab-akibat ketat ${segCount} segmen!):\n${params.existingScript.trim().slice(0, 1400)}`
@@ -951,14 +959,14 @@ export function buildStoryBlueprintPrompt(params: {
       "",
       "Prinsip Wajib Continuity & Showrunner:",
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r, i) => `${i + 1}. ${r}`),
-      ...continuousRules.slice(0, isMicrodrama ? 5 : 3).map((r, i) => `${i + 5}. ${r}`),
+      ...continuousRules.slice(0, isMicrodrama || isHybrid ? 5 : 3).map((r, i) => `${i + 5}. ${r}`),
       `Pembagian ${segCount} segmen tema ${rule.label}: ${actPlan.summary}.`,
       "",
       "Balas RINGKAS & TAJAM (maksimal 280 kata) dengan persis 6 label ini:",
       "KLISE YANG DIBUANG: [2 arah cerita/twist basi yang langsung kita buang]",
-      `LOKASI & WAKTU TUNGGAL: [Tepat ${!isMicrodrama && segCount >= 10 ? "1–3 lokasi berdekatan" : "1–2 lokasi bersebelahan"} + 1 waktu/cuaca konsisten, mis. INT. RUANG KELAS - SIANG CERAH & EXT. LAPANGAN BASKET - SIANG CERAH]`,
+      `LOKASI & WAKTU TUNGGAL: [Tepat ${!isMicrodrama && !isHybrid && segCount >= 10 ? "1–3 lokasi berdekatan" : "1–2 lokasi bersebelahan"} + 1 waktu/cuaca konsisten, mis. INT. RUANG KELAS - SIANG CERAH & EXT. LAPANGAN BASKET - SIANG CERAH]`,
       `TOKOH INTI & BENIH PETUNJUK (BENDA BENANG MERAH): [2–3 tokoh inti berkonflik (dengan kostum ikonik 2 warna aksen) + 1 objek fisik kunci yang tampil terus dari S1 sampai S${segCount}]`,
-      `RANTAI ESTAFET ${segCount} SEGMEN: [Tuliskan rantai estafet singkat S1 -> S2 -> ... -> S${segCount}${isMicrodrama ? " termasuk tandai 25–35% shot [VISUAL ONLY] (insert tangan/benda, aerial, reaksi diam)" : ""} di mana setiap segmen memicu langsung segmen berikutnya]`,
+      `RANTAI ESTAFET ${segCount} SEGMEN: [Tuliskan rantai estafet singkat S1 -> S2 -> ... -> S${segCount}${isHybrid ? " — tandai ~55% segmen DIALOG 2 ARAH (8s multi-shot) dan ~40% segmen [VISUAL ONLY] (insert tangan/benda, aerial, reaksi 2–3 dtk) + End Hook diam" : isMicrodrama ? " termasuk tandai 25–35% shot [VISUAL ONLY] (insert tangan/benda, aerial, reaksi diam)" : ""} di mana setiap segmen memicu langsung segmen berikutnya]`,
       `KLIMAKS PUNCAK (${actPlan.climaxRange}): [Aksi konfrontasi fisik & emosional paling menggetarkan yang 100% terlihat kamera]`,
       `ABSOLUT PLOT TWIST VISUAL (${actPlan.endingRange}): [Pembalikan 180 derajat atau cliffhanger tajam yang terlihat jelas lewat gerak & benda S1 + 1 kalimat penutup tajam (tanpa quote motivasi klise)]`,
     ]
@@ -982,18 +990,19 @@ export function buildGenerateScriptPrompt(params: {
   const segCount = clampTargetSegments(params.targetSegments);
   const editStyle: EditStyle = params.editStyle ?? "classic";
   const isMicrodrama = editStyle === "microdrama";
-  const totalSec = segCount * (isMicrodrama ? 3 : 8);
+  const isHybrid = editStyle === "hybrid";
+  const totalSec = segCount * (isMicrodrama ? 3 : isHybrid ? 6 : 8);
   const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
   const isNarratorLed = rule.voiceBalance === "narrator-heavy";
   const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const blueprint = (params.storyBlueprint ?? "").trim();
   return {
-    system: `${rule.scriptSystemRole} Fokus menulis naskah microdrama ~${totalSec} detik (${segCount} ${isMicrodrama ? "shot cepat 2–4,5 dtk" : "klip × 8 dtk"}) yang 100% RUNUT, RAPI, punya SATU BENANG MERAH KOKOH dari SEGMEN 1 sampai SEGMEN ${segCount}, berlangsung beruntun real-time agar video Google Flow menyambung mulus tanpa loncat-loncat. DILARANG menulis instruksi kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') di dalam naskah.`,
+    system: `${rule.scriptSystemRole} Fokus menulis naskah microdrama ~${totalSec} detik (${segCount} ${isHybrid ? "segmen Hybrid Adaptive: 8s dialog multi-shot + 4s insert cepat" : isMicrodrama ? "shot cepat 2–4,5 dtk" : "klip × 8 dtk"}) yang 100% RUNUT, RAPI, punya SATU BENANG MERAH KOKOH dari SEGMEN 1 sampai SEGMEN ${segCount}, berlangsung beruntun real-time agar video Google Flow menyambung mulus tanpa loncat-loncat. DILARANG menulis instruksi kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') di dalam naskah.`,
     prompt: [
       `Tulis naskah microdrama lengkap berbahasa Indonesia untuk proyek berjudul "${params.projectName}".`,
       `Tema / Genre Video: ${rule.label} (${rule.voiceBalanceLabel})`,
-      `Mode Editing: ${isMicrodrama ? `MICRODRAMA FAST-CUT (1 segmen = 1 shot tajam 2–4,5 dtk · ${segCount} shot ≈ ${totalSec} dtk, ~30% shot [VISUAL ONLY] montase/insert/reaksi diam)` : `SINEMATIK KLASIK (${segCount} klip × 8 dtk ≈ ${totalSec} dtk)`}`,
+      `Mode Editing: ${isHybrid ? `HYBRID ADAPTIVE (${segCount} segmen ≈ ${totalSec} dtk · dialog 2 arah = 8s multi-shot 2–3 cut internal, insert/montase/reaksi = [VISUAL ONLY] 4s dipotong 2–3 dtk)` : isMicrodrama ? `MICRODRAMA FAST-CUT (1 segmen = 1 shot tajam 2–4,5 dtk · ${segCount} shot ≈ ${totalSec} dtk, ~30% shot [VISUAL ONLY] montase/insert/reaksi diam)` : `SINEMATIK KLASIK (${segCount} klip × 8 dtk ≈ ${totalSec} dtk)`}`,
       `Target Panjang: TEPAT ${segCount} SEGMEN (~${totalSec} detik)`,
       `Ide cerita pengguna:\n${params.idea.trim()}`,
       `Gaya visual rencana: ${params.visualStyle}`,
@@ -1051,6 +1060,7 @@ export function buildReviseScriptPrompt(params: {
   const segCount = clampTargetSegments(params.targetSegments);
   const editStyle: EditStyle = params.editStyle ?? "classic";
   const isMicrodrama = editStyle === "microdrama";
+  const isHybrid = editStyle === "hybrid";
   const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
   const isNarratorLed = rule.voiceBalance === "narrator-heavy";
   const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle);
@@ -1061,7 +1071,7 @@ export function buildReviseScriptPrompt(params: {
     prompt: [
       `Judul proyek: ${params.projectName}`,
       `Tema / Genre: ${rule.label} (${rule.voiceBalanceLabel})`,
-      `Mode Editing: ${isMicrodrama ? `MICRODRAMA FAST-CUT (${segCount} shot × 2–4,5 dtk ≈ ${segCount * 3} dtk)` : `SINEMATIK KLASIK (${segCount} klip × 8 dtk ≈ ${segCount * 8} dtk)`}`,
+      `Mode Editing: ${isHybrid ? `HYBRID ADAPTIVE (${segCount} segmen ≈ ${segCount * 6} dtk · 8s dialog multi-shot + 4s insert cepat)` : isMicrodrama ? `MICRODRAMA FAST-CUT (${segCount} shot × 2–4,5 dtk ≈ ${segCount * 3} dtk)` : `SINEMATIK KLASIK (${segCount} klip × 8 dtk ≈ ${segCount * 8} dtk)`}`,
       `Target Panjang: TEPAT ${segCount} SEGMEN`,
       params.idea.trim() ? `Ide awal: ${params.idea.trim()}` : "",
       params.storySpine?.trim() ? `Benang merah saat ini: ${params.storySpine.trim()}` : "",
@@ -1099,6 +1109,7 @@ export function buildCompleteScriptEndingPrompt(params: {
   const rule = getGenreRulebook(params.genre);
   const segCount = clampTargetSegments(params.targetSegments);
   const isMicrodrama = params.editStyle === "microdrama";
+  const isHybrid = params.editStyle === "hybrid";
   const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   return {
@@ -1114,7 +1125,7 @@ export function buildCompleteScriptEndingPrompt(params: {
       `1. Pertahankan tokoh inti, kostum ikonik, lokasi utama, waktu, dan benda kunci terbaik dari draf di atas (dengan header lokasi PERSIS IDENTIK untuk segmen satu tempat).`,
       `2. Tulis ulang & LENGKAPI menjadi naskah microdrama utuh TEPAT ${segCount} SEGMEN beruntun real-time (${actPlan.summary}):`,
       ...rule.scriptRules.map((r) => `   - ${r}`),
-      `3. Pastikan akhir Segmen N langsung memicu Segmen N+1, ${actPlan.climaxRange} adalah KLIMAKS PUNCAK, dan ${actPlan.endingRange} adalah PENUTUP / END HOOK TUNTAS${isMicrodrama ? " (termasuk ~30% shot [VISUAL ONLY] insert/reaksi agar ritme 2–4,5 dtk mengalir)" : ""}.`,
+      `3. Pastikan akhir Segmen N langsung memicu Segmen N+1, ${actPlan.climaxRange} adalah KLIMAKS PUNCAK, dan ${actPlan.endingRange} adalah PENUTUP / END HOOK TUNTAS${isHybrid ? " (kombinasi segmen dialog 2 arah 8s multi-shot dan ~40% segmen [VISUAL ONLY] insert/reaksi cepat)" : isMicrodrama ? " (termasuk ~30% shot [VISUAL ONLY] insert/reaksi agar ritme 2–4,5 dtk mengalir)" : ""}.`,
       `4. Awali dengan baris \`BENANG MERAH:\` dan \`CONTINUITY:\`, lalu \`SEGMEN 1\` sampai \`SEGMEN ${segCount}\`.`,
       `5. Balas langsung mulai dari \`BENANG MERAH:\` sampai akhir \`SEGMEN ${segCount}\` tanpa kata pengantar.`,
     ]

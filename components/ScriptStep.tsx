@@ -58,16 +58,27 @@ const CLASSIC_SEGMENT_OPTIONS = [
   { value: 12, label: "12 Segmen (~96 dtk · Episodik)" },
 ];
 
+const HYBRID_SEGMENT_OPTIONS = [
+  { value: 8, label: "8 Segmen (~48 dtk · Hybrid Ringkas)" },
+  { value: 10, label: "10 Segmen (~60 dtk · Hybrid Rekomendasi · ~20 Shot)" },
+  { value: 12, label: "12 Segmen (~72 dtk · Hybrid Drama Penuh)" },
+  { value: 16, label: "16 Segmen (~96 dtk · Hybrid Episodik)" },
+];
+
 const MICRODRAMA_SEGMENT_OPTIONS = [
-  { value: 12, label: "12 Shot (~36 dtk · Microdrama Singkat)" },
-  { value: 16, label: "16 Shot (~48 dtk · Microdrama Ideal)" },
-  { value: 20, label: "20 Shot (~60 dtk · Standar Referensi)" },
-  { value: 24, label: "24 Shot (~72 dtk · Microdrama Penuh)" },
+  { value: 12, label: "12 Shot (~36 dtk · Fast-Cut Singkat)" },
+  { value: 16, label: "16 Shot (~48 dtk · Fast-Cut Ideal)" },
+  { value: 20, label: "20 Shot (~60 dtk · Fast-Cut Standar)" },
+  { value: 24, label: "24 Shot (~72 dtk · Fast-Cut Penuh)" },
 ];
 
 function buildStrengthenSpineInstruction(segCount: number, editStyle: EditStyle): string {
   const isMicrodrama = editStyle === "microdrama";
-  const maxLocs = isMicrodrama ? "1–2 lokasi" : segCount >= 10 ? "1–3 lokasi" : "1–2 lokasi";
+  const isHybrid = editStyle === "hybrid";
+  const maxLocs = isMicrodrama || isHybrid ? "1–2 lokasi" : segCount >= 10 ? "1–3 lokasi" : "1–2 lokasi";
+  if (isHybrid) {
+    return `Rombak total naskah ini menjadi microdrama HYBRID ADAPTIVE TEPAT ${segCount} SEGMEN (~${segCount * 6} detik) yang RAPI, RUNUT, dan BERCERITA: (1) Kunci di ${maxLocs} dengan 1 pencahayaan seragam dan header lokasi PERSIS IDENTIK, (2) Selang-selingkan ~50–60% segmen dialog 2 arah tektokan (12–16 kata per segmen untuk klip 8 dtk multi-shot Veo sehingga wajah & suara 100% terkunci) dengan ~35–45% segmen bertanda [VISUAL ONLY] (insert tangan/benda tanpa wajah, aerial jembatan lokasi, atau reaksi diam 2–3 dtk), (3) Gunakan 2–3 tokoh inti ber-1 kostum ikonik (2 warna aksen) tanpa Narator acak di tengah adegan, dan (4) Tutup dengan kalimat hook tajam lalu segmen terakhir [VISUAL ONLY] reaksi wajah diam ~4,5 detik!`;
+  }
   if (isMicrodrama) {
     return `Rombak total naskah ini menjadi microdrama fast-cut TEPAT ${segCount} SHOT (~${segCount * 3} detik, 2–4,5 detik/shot) yang RAPI, RUNUT, dan BERCERITA: (1) Kunci di ${maxLocs} dengan 1 pencahayaan seragam dan header lokasi PERSIS IDENTIK, (2) 1 segmen = 1 aksi atau 1 reaksi tunggal dengan ~30% shot bertanda [VISUAL ONLY] (insert tangan/benda tanpa wajah, aerial jembatan lokasi, atau reaksi diam), (3) Gunakan 2–3 tokoh inti dengan 1 kostum ikonik ber-2 warna aksen dan 100% dialog tokoh konsisten tanpa Narator acak (maks 6–12 kata per shot berdialog), (4) Pecah percakapan jadi shot-reverse-shot + reaksi wajah pendengar, dan (5) Tutup dengan pertanyaan/kalimat pemancing lalu shot terakhir [VISUAL ONLY] reaksi wajah diam 4,5 detik!`;
   }
@@ -113,12 +124,19 @@ export default function ScriptStep({
   }, [anchorModalOpen]);
 
   const activeGenre: StoryGenre = sb.genre ?? "umum";
-  const editStyle: EditStyle = sb.editStyle ?? "microdrama";
+  const editStyle: EditStyle = sb.editStyle ?? "hybrid";
+  const isHybrid = editStyle === "hybrid";
   const isMicrodrama = editStyle === "microdrama";
   const genreRule = getGenreRulebook(activeGenre);
-  const targetSegments = clampTargetSegments(sb.targetSegments ?? (isMicrodrama ? 16 : 8));
-  const segCountOptions = isMicrodrama ? MICRODRAMA_SEGMENT_OPTIONS : CLASSIC_SEGMENT_OPTIONS;
-  const estTotalSec = targetSegments * (isMicrodrama ? 3 : 8);
+  const targetSegments = clampTargetSegments(
+    sb.targetSegments ?? (isHybrid ? 10 : isMicrodrama ? 16 : 8),
+  );
+  const segCountOptions = isHybrid
+    ? HYBRID_SEGMENT_OPTIONS
+    : isMicrodrama
+      ? MICRODRAMA_SEGMENT_OPTIONS
+      : CLASSIC_SEGMENT_OPTIONS;
+  const estTotalSec = targetSegments * (isHybrid ? 6 : isMicrodrama ? 3 : 8);
   const targetActPlan = useMemo(
     () => buildDynamicActPlan(targetSegments, genreRule.actTitles),
     [targetSegments, genreRule.actTitles],
@@ -448,9 +466,10 @@ export default function ScriptStep({
         );
         return;
       }
-      const shapedSegments = isMicrodrama
-        ? inferMicrodramaShotDefaults(finalized.segments, "microdrama")
-        : finalized.segments;
+      const shapedSegments =
+        isMicrodrama || isHybrid
+          ? inferMicrodramaShotDefaults(finalized.segments, editStyle)
+          : finalized.segments;
       setLastBlueprint(blueprint);
       onPatchSb({
         editStyle,
@@ -462,7 +481,7 @@ export default function ScriptStep({
       });
       if (shapedSegments.length > 0) setEditorMode("segments");
       setNotice(
-        `Naskah ${isMicrodrama ? "Microdrama Fast-Cut" : "Sinematik"} selesai (${shapedSegments.length || 1} ${isMicrodrama ? "shot" : "segmen"} · ~${(shapedSegments.length || 1) * (isMicrodrama ? 3 : 8)} dtk${blueprint ? " · Cetak Biru Continuity" : ""}${finalized.autoCompleted ? " · Otomatis dilengkapi" : ""}${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}).`,
+        `Naskah ${isHybrid ? "Hybrid Adaptive" : isMicrodrama ? "Fast-Cut" : "Sinematik"} selesai (${shapedSegments.length || 1} ${isMicrodrama ? "shot" : "segmen"} · ~${(shapedSegments.length || 1) * (isHybrid ? 6 : isMicrodrama ? 3 : 8)} dtk${blueprint ? " · Cetak Biru Continuity" : ""}${finalized.autoCompleted ? " · Otomatis dilengkapi" : ""}${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}).`,
       );
     } catch (err) {
       setError(`Gagal generate naskah: ${(err as Error).message}`);
@@ -552,9 +571,10 @@ export default function ScriptStep({
         );
         return;
       }
-      const shapedSegments = isMicrodrama
-        ? inferMicrodramaShotDefaults(finalized.segments, "microdrama")
-        : finalized.segments;
+      const shapedSegments =
+        isMicrodrama || isHybrid
+          ? inferMicrodramaShotDefaults(finalized.segments, editStyle)
+          : finalized.segments;
       if (blueprint) setLastBlueprint(blueprint);
       onPatchSb({
         editStyle,
@@ -585,9 +605,11 @@ export default function ScriptStep({
           <p className="stepSubtitle">
             Susun <strong>{targetSegments} {isMicrodrama ? "shot" : "segmen"}</strong> (~{estTotalSec} detik) yang rapi
             dan mengalir mulus.{" "}
-            {isMicrodrama
-              ? "Mode Microdrama Fast-Cut: 1 segmen = 1 shot tajam 2–4,5 detik (L-cut, reaksi wajah & insert bebas drift)."
-              : "Mode Sinematik Klasik: 1 segmen = 1 klip utuh 8 detik di Google Flow."}
+            {isHybrid
+              ? "Mode Hybrid Adaptive: dialog 2 arah dirender 8 dtk multi-shot (2–3 cut internal dalam 1 klip Veo), sedangkan insert/aksi/reaksi dirender 4 dtk lalu dipotong 2–3 dtk."
+              : isMicrodrama
+                ? "Mode Fast-Cut Murni: 1 segmen = 1 shot tajam 2–4,5 detik (L-cut, reaksi wajah & insert bebas drift)."
+                : "Mode Sinematik Klasik: 1 segmen = 1 klip utuh 8 detik di Google Flow."}
           </p>
         </div>
         {sb.scriptApproved ? (
@@ -789,11 +811,26 @@ export default function ScriptStep({
 
           <div className="fieldGroup">
             <span className="fieldLabel">Mode Ritme &amp; Cutting</span>
-            <div className="fieldRow">
+            <div className="fieldRow" style={{ flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={`btn ${isHybrid ? "btnPrimary" : ""}`}
+                style={{ flex: "1 1 200px" }}
+                disabled={isBusy}
+                onClick={() =>
+                  onPatchSb({
+                    editStyle: "hybrid",
+                    targetSegments: targetSegments < 8 || targetSegments > 16 ? 10 : targetSegments,
+                    segments: segments.length > 0 ? inferMicrodramaShotDefaults(segments, "hybrid") : sb.segments,
+                  })
+                }
+              >
+                Hybrid Adaptive (8s Dialog + 4s Insert · Rekomendasi)
+              </button>
               <button
                 type="button"
                 className={`btn ${isMicrodrama ? "btnPrimary" : ""}`}
-                style={{ flex: 1 }}
+                style={{ flex: "1 1 160px" }}
                 disabled={isBusy}
                 onClick={() =>
                   onPatchSb({
@@ -803,12 +840,12 @@ export default function ScriptStep({
                   })
                 }
               >
-                Microdrama Fast-Cut (2–4,5 dtk/shot · Rekomendasi)
+                Fast-Cut Murni (4s/shot)
               </button>
               <button
                 type="button"
-                className={`btn ${!isMicrodrama ? "btnPrimary" : ""}`}
-                style={{ flex: 1 }}
+                className={`btn ${!isHybrid && !isMicrodrama ? "btnPrimary" : ""}`}
+                style={{ flex: "1 1 130px" }}
                 disabled={isBusy}
                 onClick={() =>
                   onPatchSb({
@@ -817,13 +854,15 @@ export default function ScriptStep({
                   })
                 }
               >
-                Sinematik Klasik (8 dtk/klip)
+                Klasik (8s/klip)
               </button>
             </div>
             <p className="fieldHint" style={{ margin: 0 }}>
-              {isMicrodrama
-                ? "Meniru ritme microdrama viral (~20 shot/menit): klip sumber 4 dtk di Google Flow dipotong otomatis ke 2–4,5 dtk dengan L-cut, insert tanpa wajah, musik bed, dan subtitle burn-in."
-                : "Setiap segmen dirender penuh sebagai 1 klip 8 detik berurutan."}
+              {isHybrid
+                ? "Titik manis microdrama: dialog 2 arah memakai 8 dtk native multi-shot (2–3 cut shot-reverse-shot dalam 1 klip Veo, wajah & suara 100% terkunci), sementara insert/aksi/reaksi memakai 4 dtk fast-cut. Film 60 dtk hanya butuh ~10 render Flow!"
+                : isMicrodrama
+                  ? "Meniru ritme fast-cut ~20 shot/menit: tiap segmen 1 shot pendek (klip sumber 4 dtk dipotong ke 2–4,5 dtk) dengan L-cut, insert bebas wajah, musik bed, dan subtitle burn-in."
+                  : "Setiap segmen dirender penuh sebagai 1 klip 8 detik berurutan."}
             </p>
           </div>
 
@@ -1105,6 +1144,13 @@ export default function ScriptStep({
                         <span className="frameIndexPill mono">
                           {isMicrodrama ? "SHOT" : "SEGMEN"} {String(seg.index).padStart(2, "0")}
                         </span>
+                        {seg.multiShotBeats ? (
+                          <span className="metaTag mono" data-tone="ok">
+                            8s Multi-Shot
+                          </span>
+                        ) : seg.flowClipSec ? (
+                          <span className="metaTag mono">{seg.flowClipSec}s Flow</span>
+                        ) : null}
                         {seg.shotType && SHOT_TYPE_CATALOG[seg.shotType] ? (
                           <span className="metaTag mono">{SHOT_TYPE_CATALOG[seg.shotType].shortLabel}</span>
                         ) : null}

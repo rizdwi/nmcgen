@@ -124,8 +124,16 @@ export function isValidShotTransition(v: unknown): v is ShotTransition {
 export function clampShotDuration(sec: number | undefined, editStyle: EditStyle = "microdrama", fallback = 3.0): number {
   const n = Number(sec);
   if (!Number.isFinite(n) || n <= 0) return fallback;
-  const max = editStyle === "microdrama" ? 5.0 : 10.0;
+  const max = editStyle === "microdrama" ? 5.0 : editStyle === "hybrid" ? 8.0 : 10.0;
   return Math.round(Math.max(1.3, Math.min(max, n)) * 10) / 10;
+}
+
+export function normalizeFlowClipSec(sec: unknown, fallback: 4 | 6 | 8 = 4): 4 | 6 | 8 {
+  const n = Math.round(Number(sec));
+  if (n >= 7) return 8;
+  if (n >= 5) return 6;
+  if (n >= 3) return 4;
+  return fallback;
 }
 
 const VISUAL_ONLY_HINT_RE = /\[(?:visual\s*only|montase|insert|tanpa\s*dialog|silent)\]|\((?:tanpa\s*dialog|hening|visual\s*only)\)/i;
@@ -133,12 +141,19 @@ const AERIAL_HINT_RE = /\b(aerial|top-down|drone|tampak\s+atas|lapangan\s+luas|g
 const MACRO_HINT_RE = /\b(tangan|jari|bola|botol|pulpen|jam\s+saku|kunci|surat|cincin|sepatu|langkah\s+kaki|insert|makro|close-up\s+benda)\b/i;
 const TRACKING_HINT_RE = /\b(berlari|jogging|dribel|melompat|mengejar|melangkah\s+cepat|tracking|berjalan\s+cepat)\b/i;
 
-/** Infers intelligent microdrama shotType, trimmed durationSec, visualOnly, and transitionOut for a segment list. */
+/**
+ * Infers intelligent shotType, Flow source clip length (4s/6s/8s), multi-shot beat flag,
+ * trimmed durationSec, visualOnly, and transitionOut for both "microdrama" and "hybrid" modes.
+ * - "microdrama": every shot uses 4s Flow clips trimmed to 1.8-4.8s.
+ * - "hybrid": 2-way dialogue scenes use native 8s multi-shot (2-3 internal cuts in ONE Veo pass
+ *   so faces, outfits & voices stay 100% locked), while inserts/aerials/action/short reactions use 4s fast-cuts!
+ */
 export function inferMicrodramaShotDefaults(
   segments: StorySegment[],
   editStyle: EditStyle = "microdrama",
 ): StorySegment[] {
-  if (editStyle !== "microdrama") return segments;
+  if (editStyle === "classic") return segments;
+  const isHybrid = editStyle === "hybrid";
   return segments.map((seg, idx) => {
     const prev = idx > 0 ? segments[idx - 1] : undefined;
     const next = idx < segments.length - 1 ? segments[idx + 1] : undefined;
@@ -179,7 +194,24 @@ export function inferMicrodramaShotDefaults(
     }
 
     const meta = SHOT_TYPE_CATALOG[shotType];
-    const durationSec = clampShotDuration(seg.durationSec, "microdrama", meta.defaultDurationSec);
+    const isHybridDialogueScene =
+      isHybrid && !explicitVisualOnly && !isLast && (shotType === "two-shot" || shotType === "dialogue-ots" || hasSpoken);
+    const flowClipSec: 4 | 6 | 8 = seg.flowClipSec
+      ? normalizeFlowClipSec(seg.flowClipSec, isHybridDialogueScene ? 8 : 4)
+      : isHybrid
+        ? isHybridDialogueScene
+          ? 8
+          : shotType === "end-hook"
+            ? 6
+            : 4
+        : 4;
+    const multiShotBeats =
+      typeof seg.multiShotBeats === "boolean"
+        ? seg.multiShotBeats
+        : isHybrid && flowClipSec === 8 && !explicitVisualOnly;
+
+    const defaultEditedDur = multiShotBeats ? 7.6 : meta.defaultDurationSec;
+    const durationSec = clampShotDuration(seg.durationSec, editStyle, defaultEditedDur);
     const transitionOut: ShotTransition =
       seg.transitionOut && isValidShotTransition(seg.transitionOut)
         ? seg.transitionOut
@@ -199,6 +231,8 @@ export function inferMicrodramaShotDefaults(
     return {
       ...seg,
       shotType,
+      flowClipSec,
+      multiShotBeats,
       durationSec,
       transitionOut,
       lCutTailSec,
@@ -300,16 +334,23 @@ export function planMicrodramaMergeTimeline(
     const item = inputs[i];
     const seg = item.segment;
     const next = i < inputs.length - 1 ? inputs[i + 1] : undefined;
-    const srcDur = Math.max(1.0, Number(item.sourceDurationSec) || (editStyle === "microdrama" ? 4.0 : 8.0));
+    const srcDur = Math.max(
+      1.0,
+      Number(item.sourceDurationSec) || (editStyle === "microdrama" ? 4.0 : seg.flowClipSec ?? 8.0),
+    );
     const trimStartSec = Math.max(0, Math.min(Math.max(0, srcDur - 1.2), Number(seg.trimStartSec) || 0));
     const maxAvail = Math.max(1.0, srcDur - trimStartSec);
 
     const requestedDur =
-      editStyle === "microdrama"
+      editStyle === "microdrama" || editStyle === "hybrid"
         ? clampShotDuration(
             seg.durationSec,
-            "microdrama",
-            seg.shotType && isValidShotType(seg.shotType) ? SHOT_TYPE_CATALOG[seg.shotType].defaultDurationSec : 3.0,
+            editStyle,
+            seg.multiShotBeats
+              ? Math.min(maxAvail, 7.6)
+              : seg.shotType && isValidShotType(seg.shotType)
+                ? SHOT_TYPE_CATALOG[seg.shotType].defaultDurationSec
+                : 3.0,
           )
         : Number(seg.durationSec) > 0
           ? Math.min(maxAvail, Number(seg.durationSec))
@@ -587,6 +628,7 @@ export function buildVoExtractionPrompt(params: {
   editStyle?: EditStyle;
 }): { system: string; prompt: string } {
   const isMicrodrama = params.editStyle === "microdrama";
+  const isHybrid = params.editStyle === "hybrid";
   const budget = voWordBudget(params.durationSec ?? (isMicrodrama ? 4 : 8));
   const genreRule = getGenreRulebook(params.genre);
   const isNarratorLed = genreRule.voiceBalance === "narrator-heavy";
@@ -598,7 +640,7 @@ export function buildVoExtractionPrompt(params: {
   const segText = params.segments
     .map(
       (s) =>
-        `SEGMEN ${s.index}${s.visualOnly ? " [VISUAL ONLY - TANPA DIALOG]" : ""} — ${s.title}${s.locationHint ? ` | ${s.locationHint}` : ""}\n${s.scriptContent.trim()}`,
+        `SEGMEN ${s.index}${s.visualOnly ? " [VISUAL ONLY - TANPA DIALOG]" : isHybrid && (s.flowClipSec ?? 8) === 8 ? " [8s MULTI-SHOT DIALOG]" : ""} — ${s.title}${s.locationHint ? ` | ${s.locationHint}` : ""}\n${s.scriptContent.trim()}`,
     )
     .join("\n\n");
   return {
@@ -611,9 +653,11 @@ export function buildVoExtractionPrompt(params: {
       `Naskah per segmen (${totalSegs} segmen):\n${segText}`,
       "",
       "ATURAN KETAT RANTAI CERITA & VO:",
-      `1. Setiap segmen = 1 klip ${params.durationSec ?? (isMicrodrama ? 4 : 8)} detik. TOTAL kata yang diucapkan per segmen berdialog MAKSIMAL ${isMicrodrama ? Math.min(12, Math.max(8, budget)) : budget} kata agar tidak terpotong oleh Veo.`,
+      isHybrid
+        ? "1. MODE HYBRID ADAPTIVE: Untuk segmen `[8s MULTI-SHOT DIALOG]`, boleh berisi 1–2 baris dialog tektokan 2 arah (total maks 15–17 kata) agar percakapan alami & bernapas. Untuk segmen 4 detik / reaksi singkat, maks 8 kata."
+        : `1. Setiap segmen = 1 klip ${params.durationSec ?? (isMicrodrama ? 4 : 8)} detik. TOTAL kata yang diucapkan per segmen berdialog MAKSIMAL ${isMicrodrama ? Math.min(12, Math.max(8, budget)) : budget} kata agar tidak terpotong oleh Veo.`,
       `2. RANTAI SEBAB-AKIBAT (${totalSegs} SEGMEN): Ucapan di Segmen N+1 wajib merespons/melanjutkan langsung Segmen N hingga klimaks dan payoff/hook di Segmen ${totalSegs}!`,
-      isMicrodrama
+      isMicrodrama || isHybrid
         ? "3. HORMATI SHOT VISUAL-ONLY (JANGAN PAKSA DIALOG DI SEMUA SHOT!): Untuk segmen bertanda `[VISUAL ONLY]` atau segmen montase/insert/reaksi diam tanpa dialog di naskah, kembalikan `lines: []` kosong agar cerita punya ruang bernapas (~30% durasi tanpa bicara)!"
         : "3. Pertahankan dialog inti dari naskah (padatkan bila terlalu panjang) dalam bahasa Indonesia lisan yang hidup, konkret, dan alami (buang kalimat puitis abstrak).",
       isNarratorLed
@@ -1049,25 +1093,30 @@ export function buildFlowIngredientsPrompt(params: {
         .map((c) => `${c.name} (${c.look})`)
         .join("; ");
 
-  const shotFramingPrefix = shotMeta ? `Shot grammar (${shotMeta.id}): ${shotMeta.cameraDirective}. ` : "";
+  const isMultiShot = Boolean(segment.multiShotBeats && durationSec >= 6);
+  const shotFramingPrefix = shotMeta
+    ? isMultiShot
+      ? `Multi-shot mini-scene (${durationSec}s, 2-3 smooth internal shot-reverse-shot cuts, identical faces & lighting across cuts): `
+      : `Shot grammar (${shotMeta.id}): ${shotMeta.cameraDirective}. `
+    : "";
 
   if (deliveryMode === "relay-frame") {
     const startCue = hasDirectedShot && clean(shot?.startPose)
       ? ` (${clean(shot!.startPose).replace(/\.$/, "")})`
       : "";
     lines.push(
-      `Continue seamlessly in one unbroken ${durationSec}-second shot from the attached starting frame${startCue}, identical faces, outfits, room, lighting & style.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
+      `Continue seamlessly in ${isMultiShot ? `a cohesive ${durationSec}-second multi-shot sequence` : `one unbroken ${durationSec}-second shot`} from the attached starting frame${startCue}, identical faces, outfits, room, lighting & style.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
     );
   } else if (ingredients.length > 0) {
     const refNames = ingredients
       .map((ing) => `${CATEGORY_EN[ing.category] || "Ref"}: ${ing.name}`)
       .join(", ");
     lines.push(
-      `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${refNames}) in one unbroken ${durationSec}-second shot.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
+      `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${refNames}) in ${isMultiShot ? `a cohesive ${durationSec}-second multi-shot mini-scene` : `one unbroken ${durationSec}-second shot`}.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
     );
   } else {
     lines.push(
-      `Render one unbroken ${durationSec}-second shot with identical faces, outfits, and lighting.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
+      `Render ${isMultiShot ? `a cohesive ${durationSec}-second multi-shot mini-scene` : `one unbroken ${durationSec}-second shot`} with identical faces, outfits, and lighting.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
     );
   }
 
@@ -1217,7 +1266,18 @@ export function buildFlowDirectorPromptsPrompt(params: {
   const mid1 = Math.max(2, Math.round(dur * 0.35));
   const mid2 = Math.max(mid1 + 1, Math.round(dur * 0.72));
   const isMicrodrama = params.sb.editStyle === "microdrama";
-  const shotCatalogHint = isMicrodrama
+  const isHybrid = params.sb.editStyle === "hybrid";
+  const hybridCatalogHint = [
+    "HYBRID ADAPTIVE SHOT GRAMMAR (PICK `flowClipSec`, `multiShotBeats`, `shotType`, `durationSec`, `transitionOut`, `visualOnly` PER SEGMENT):",
+    '- DIALOGUE / CONFRONTATION MINI-SCENES (`flowClipSec: 8`, `multiShotBeats: true`, `durationSec: 7.4-8.0`, `shotType: "dialogue-ots" | "two-shot"`): Write a cohesive 2-3 internal cut timestamped sequence INSIDE ONE native 8s Veo pass, e.g. `[0-3s] OTS Speaker A delivers line -> [3-5.5s] clean cut to Listener B reaction close-up while Speaker A finishes (natural L-cut) -> [5.5-8s] cut to Two-Shot / OTS counter-reply`. Faces, outfits, room, lighting & voices stay 100% locked across all internal cuts!',
+    "- VISUAL-ONLY INSERTS / AERIALS / ACTION (`flowClipSec: 4`, `multiShotBeats: false`, `durationSec: 1.8-2.8`, `visualOnly: true`): Use `insert-macro` (hands/prop ONLY, NO face), `establishing-aerial` (wide/top-down location bridge), or `tracking-action` (fast motion blur) as ONE unbroken single-take!",
+    '- SILENT REACTION / BREATHING BEAT (`flowClipSec: 4`, `multiShotBeats: false`, `durationSec: 2.2-3.2`, `shotType: "reaction-cu"`): ONE unbroken intimate reaction close-up.',
+    '- FINAL END HOOK (`flowClipSec: 6`, `multiShotBeats: false`, `durationSec: 4.5`, `shotType: "end-hook"`): ONE lingering close-up reaction push-in holding cliffhanger tension.',
+    'TRANSITIONS: Use `transitionOut: "dip-black"` ONLY on the shot right BEFORE a location switch, `"l-cut"` after dialogue clips entering a reaction shot, and `"cut"` otherwise.',
+  ].join("\n");
+  const shotCatalogHint = isHybrid
+    ? hybridCatalogHint
+    : isMicrodrama
     ? [
         "MICRODRAMA SHOT GRAMMAR (PICK EXACT `shotType`, `durationSec`, `transitionOut`, `visualOnly` PER SHOT):",
         "- `two-shot` (2.2-4.2s): medium two-shot showing both characters & body language.",
@@ -1232,10 +1292,10 @@ export function buildFlowDirectorPromptsPrompt(params: {
     : "";
 
   return {
-    system: `You are an elite Microdrama Film Director & Veo 3.1 Cinematographer specializing in ${genreRule.label} vertical/cinematic short films for Google Flow. Your job is to turn a multi-segment Indonesian script into ONE unbroken narrative chain of 100% concrete, filmable ENGLISH single-take shot choreography${isMicrodrama ? " with crisp 2-4.5s microdrama shot grammar (shot-reverse-shot, L-cuts, face-free inserts, and emotional reaction close-ups)" : " with continuous 3-beat motion per clip"} so Veo NEVER produces frozen statues, random character drift, or choppy jump cuts. Reply ONLY with valid JSON.`,
+    system: `You are an elite Microdrama Film Director & Veo 3.1 Cinematographer specializing in ${genreRule.label} vertical/cinematic short films for Google Flow. Your job is to turn a multi-segment Indonesian script into ONE unbroken narrative chain of 100% concrete, filmable ENGLISH choreography${isHybrid ? " using Hybrid Adaptive editing (native 8s 2-3 internal-cut shot-reverse-shot dialogue mini-scenes + 4s single-take face-free inserts & reactions)" : isMicrodrama ? " with crisp 2-4.5s microdrama shot grammar (shot-reverse-shot, L-cuts, face-free inserts, and emotional reaction close-ups)" : " with continuous 3-beat motion per clip"} so Veo NEVER produces frozen statues, random character drift, or choppy jump cuts. Reply ONLY with valid JSON.`,
     prompt: [
       `Film Title: ${params.projectName}`,
-      `Editing Mode: ${isMicrodrama ? "MICRODRAMA FAST-CUT (1 segment = 1 crisp 1.8-4.8s shot, 4s Flow clip trimmed in final edit)" : `CLASSIC CONTINUOUS (${dur}s per clip)`}`,
+      `Editing Mode: ${isHybrid ? "HYBRID ADAPTIVE (8s native multi-shot dialogue mini-scenes + 4s fast-cut inserts/action/reactions)" : isMicrodrama ? "MICRODRAMA FAST-CUT (1 segment = 1 crisp 1.8-4.8s shot, 4s Flow clip trimmed in final edit)" : `CLASSIC CONTINUOUS (${dur}s per clip)`}`,
       `Genre / Theme: ${genreRule.label} (${genreRule.voiceBalanceLabel})`,
       `Genre Camera Grammar: ${genreRule.flowCameraStyle}`,
       `Genre Lighting Direction: ${genreRule.flowLightingStyle}`,
@@ -1249,30 +1309,38 @@ export function buildFlowDirectorPromptsPrompt(params: {
         : "",
       shotCatalogHint ? `\n${shotCatalogHint}` : "",
       "",
-      `CLIPS TO DIRECT (${params.segments.length} clips in this batch out of ${totalSegs} total, ${dur}s source clip each):`,
+      `CLIPS TO DIRECT (${params.segments.length} clips in this batch out of ${totalSegs} total${isHybrid ? ", adaptive 4s/6s/8s per clip" : `, ${dur}s source clip each`}):`,
       segList,
       "",
       "CRITICAL VEO 3.1 MICRODRAMA & CONTINUITY DIRECTING RULES:",
       `1. Write startPose, actionPrompt, endPose, and sfx in crisp, concrete, filmable CINEMATIC ENGLISH (zero Indonesian prose inside actionPrompt; spoken Indonesian dialogue is added automatically). Write \`storyGoal\` in 1 short Indonesian phrase (6-12 words) stating how this clip advances the Benang Merah.`,
-      isMicrodrama
-        ? `2. CRISP SINGLE-BEAT MICRODRAMA ACTION (ZERO FROZEN STATUES!): Each shot lasts 1.8-4.8s in the final cut (generated as a ${dur}s clip). Fill EVERY second with continuous natural physical motion, eye movement, prop touch, or camera drift from 0s to ${dur}s so there is zero dead air.`
-        : `2. 3-MICRO-BEAT CONTINUOUS MOTION (ZERO FROZEN STATUES!): Structure every ${dur}s \`actionPrompt\` as 3 unbroken physical beats (0-${mid1}s active trigger/continuation -> ${mid1}-${mid2}s clear physical reaction, prop interaction, or lip-synced speaking turn -> ${mid2}-${dur}s forward momentum gesture or movement carrying straight into the next clip). NEVER let a character stop moving and stare blankly for 5 seconds!`,
+      isHybrid
+        ? `2. HYBRID MULTI-SHOT vs SINGLE-TAKE: For \`multiShotBeats: true\` (8s dialogue mini-scenes), structure \`actionPrompt\` with explicit timestamped internal shot-reverse-shot beats (\`[0-3s] ... -> [3-5.5s] ... -> [5.5-8s] ...\`) maintaining 100% identical faces, outfits, room & light. For \`multiShotBeats: false\` (4s inserts/reactions/action), write ONE unbroken single camera take with continuous motion from 0s to 4s.`
+        : isMicrodrama
+          ? `2. CRISP SINGLE-BEAT MICRODRAMA ACTION (ZERO FROZEN STATUES!): Each shot lasts 1.8-4.8s in the final cut (generated as a ${dur}s clip). Fill EVERY second with continuous natural physical motion, eye movement, prop touch, or camera drift from 0s to ${dur}s so there is zero dead air.`
+          : `2. 3-MICRO-BEAT CONTINUOUS MOTION (ZERO FROZEN STATUES!): Structure every ${dur}s \`actionPrompt\` as 3 unbroken physical beats (0-${mid1}s active trigger/continuation -> ${mid1}-${mid2}s clear physical reaction, prop interaction, or lip-synced speaking turn -> ${mid2}-${dur}s forward momentum gesture or movement carrying straight into the next clip). NEVER let a character stop moving and stare blankly for 5 seconds!`,
       `3. NO STATIC ASSET POSING / NO SLIDESHOW / NO IDENTICAL SHOTS: Follow each clip's Framing Target above and start characters mid-motion within the first 0.5 seconds.`,
       `4. LIVING CHARACTER ACTING & EXACT ACTION MATCH: Incorporate each anchored character's exact living traits, facial expressions, and signature gestures. If the script/VO mentions an action (e.g. singing, playing piano, grabbing a letter, confronting someone), the character MUST visibly perform that exact physical action on screen!`,
-      `5. ONE UNBROKEN SINGLE CAMERA TAKE per ${dur}-second clip. NEVER write cuts, flashbacks, montages, or "cut to" inside one clip. Use one smooth, motivated camera movement matching the ${genreRule.label} Camera Grammar above.`,
+      isHybrid
+        ? `5. CAMERA GRAMMAR: Match ${genreRule.label} Camera Grammar above. Keep 180-degree spatial consistency on every internal cut in 8s dialogue scenes, and zero internal cuts on 4s insert/reaction clips.`
+        : `5. ONE UNBROKEN SINGLE CAMERA TAKE per ${dur}-second clip. NEVER write cuts, flashbacks, montages, or "cut to" inside one clip. Use one smooth, motivated camera movement matching the ${genreRule.label} Camera Grammar above.`,
       "6. STRICT PHYSICAL BATON-PASS & 180-DEGREE BLOCKING: For every clip marked SAME LOCATION, keep consistent screen-left/screen-right positions, lighting, wardrobe, and prop placement.",
       "7. SHOW, DON'T TELL (ZERO ABSTRACT PROSE OR TINY TEXT): Never write unfilmable metaphors ('doubt squeezes his chest', 'his soul erupts') or microscopic text. Convert EVERY emotion, plot clue, and twist into concrete body motion, prop interaction, facial expression, and lighting shifts.",
       params.sb.genre === "history"
         ? "8. STRICT HISTORICAL ANTI-ANACHRONISM: Every garment, tool, light source, and background detail MUST belong strictly to the script's historical era (zero modern clothes, phones, cars, asphalt, or LED lights)."
-        : isMicrodrama
-          ? "8. KEEP `actionPrompt` CRISP: 35 to 60 English words ONLY, focused tightly on ONE visual beat + camera motion for clean fast-cut microdrama editing."
-          : `8. KEEP \`actionPrompt\` TIGHT: 50 to 75 English words ONLY, dense with concrete 3-beat physical choreography, facial emotion, and camera motion so Veo executes the full ${dur}s smoothly.`,
+        : isHybrid
+          ? "8. KEEP `actionPrompt` TIGHT: 55 to 80 English words for 8s multi-shot dialogue scenes (with `[0-3s] / [3-5.5s] / [5.5-8s]` beats), and 30 to 50 English words for 4s single-take inserts/reactions."
+          : isMicrodrama
+            ? "8. KEEP `actionPrompt` CRISP: 35 to 60 English words ONLY, focused tightly on ONE visual beat + camera motion for clean fast-cut microdrama editing."
+            : `8. KEEP \`actionPrompt\` TIGHT: 50 to 75 English words ONLY, dense with concrete 3-beat physical choreography, facial emotion, and camera motion so Veo executes the full ${dur}s smoothly.`,
       "9. Reference characters ONLY by their exact asset names above. Keep exact same outfits, hair, and key thread prop throughout. In `sfx`, write ONLY realistic room ambience & physical foley (NEVER write 'music', 'piano score', or 'soundtrack').",
       "",
       "STRICT JSON OUTPUT FORMAT:",
-      isMicrodrama
-        ? '{"segments":[{"index":1,"shotType":"two-shot|dialogue-ots|reaction-cu|insert-macro|establishing-aerial|tracking-action|end-hook","durationSec":2.8,"transitionOut":"cut|l-cut|dip-black","visualOnly":false,"storyGoal":"6-12 kata Indonesia","startPose":"10-16 word visual start frame","actionPrompt":"35-60 word single-take concrete physical motion + camera movement in English","endPose":"10-16 word active final frame","sfx":"ambient & foley only (no music)"}]}'
-        : '{"segments":[{"index":1,"storyGoal":"6-12 kata Indonesia: peran klip ini memajukan benang merah cerita","startPose":"10-18 word visual start frame","actionPrompt":"50-75 word single-take 3-beat continuous physical choreography + camera movement in English","endPose":"10-18 word active final frame handing off to next clip","sfx":"concise ambient & foley sounds only (no music)"}]}',
+      isHybrid
+        ? '{"segments":[{"index":1,"flowClipSec":8,"multiShotBeats":true,"shotType":"dialogue-ots|two-shot|reaction-cu|insert-macro|establishing-aerial|tracking-action|end-hook","durationSec":7.6,"transitionOut":"cut|l-cut|dip-black","visualOnly":false,"storyGoal":"6-12 kata Indonesia","startPose":"10-16 word visual start frame","actionPrompt":"[0-3s] ... -> [3-5.5s] ... -> [5.5-8s] ... (for 8s multi-shot) OR single-take English motion (for 4s)","endPose":"10-16 word active final frame","sfx":"ambient & foley only (no music)"}]}'
+        : isMicrodrama
+          ? '{"segments":[{"index":1,"shotType":"two-shot|dialogue-ots|reaction-cu|insert-macro|establishing-aerial|tracking-action|end-hook","durationSec":2.8,"transitionOut":"cut|l-cut|dip-black","visualOnly":false,"storyGoal":"6-12 kata Indonesia","startPose":"10-16 word visual start frame","actionPrompt":"35-60 word single-take concrete physical motion + camera movement in English","endPose":"10-16 word active final frame","sfx":"ambient & foley only (no music)"}]}'
+          : '{"segments":[{"index":1,"storyGoal":"6-12 kata Indonesia: peran klip ini memajukan benang merah cerita","startPose":"10-18 word visual start frame","actionPrompt":"50-75 word single-take 3-beat continuous physical choreography + camera movement in English","endPose":"10-18 word active final frame handing off to next clip","sfx":"concise ambient & foley sounds only (no music)"}]}',
     ]
       .filter(Boolean)
       .join("\n"),
@@ -1301,6 +1369,8 @@ export function parseFlowDirectorPromptsResponse(
     number,
     {
       flowShot: FlowShotSpec;
+      flowClipSec?: 4 | 6 | 8;
+      multiShotBeats?: boolean;
       shotType?: ShotType;
       durationSec?: number;
       transitionOut?: ShotTransition;
@@ -1314,6 +1384,7 @@ export function parseFlowDirectorPromptsResponse(
     const rawShotType = clean(String(item?.shotType ?? "")).toLowerCase();
     const rawTrans = clean(String(item?.transitionOut ?? "")).toLowerCase();
     const rawDur = Number(item?.durationSec);
+    const hasFlowSec = item?.flowClipSec !== undefined && item?.flowClipSec !== null && item?.flowClipSec !== "";
     byIdx.set(idx, {
       flowShot: {
         storyGoal: clean(String(item?.storyGoal ?? "")) || undefined,
@@ -1322,6 +1393,8 @@ export function parseFlowDirectorPromptsResponse(
         endPose: clean(String(item?.endPose ?? "")),
         sfx: clean(String(item?.sfx ?? "")) || undefined,
       },
+      flowClipSec: hasFlowSec ? normalizeFlowClipSec(item.flowClipSec, 4) : undefined,
+      multiShotBeats: typeof item?.multiShotBeats === "boolean" ? item.multiShotBeats : undefined,
       shotType: isValidShotType(rawShotType) ? rawShotType : undefined,
       durationSec: Number.isFinite(rawDur) && rawDur >= 1.2 && rawDur <= 10 ? Math.round(rawDur * 10) / 10 : undefined,
       transitionOut: isValidShotTransition(rawTrans) ? rawTrans : undefined,
@@ -1335,6 +1408,8 @@ export function parseFlowDirectorPromptsResponse(
     return {
       ...seg,
       flowShot: entry.flowShot,
+      ...(entry.flowClipSec ? { flowClipSec: entry.flowClipSec } : {}),
+      ...(entry.multiShotBeats !== undefined ? { multiShotBeats: entry.multiShotBeats } : {}),
       ...(entry.shotType ? { shotType: entry.shotType } : {}),
       ...(entry.durationSec !== undefined ? { durationSec: entry.durationSec } : {}),
       ...(entry.transitionOut ? { transitionOut: entry.transitionOut } : {}),

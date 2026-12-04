@@ -86,7 +86,8 @@ export interface OmniClipPlan {
   segmentIndex: number;
   frameIds: string[];
   durationSec: number;
-  targetTrimSec?: number; // final microdrama edited duration (e.g. 2.1-4.5s trimmed from 4s Flow clip)
+  targetTrimSec?: number; // final microdrama edited duration (e.g. 2.1-4.5s trimmed from 4s Flow clip, or 7.6s for 8s multi-shot)
+  multiShotBeats?: boolean; // true = 8s native Veo clip with 2-3 internal shot-reverse-shot cuts
   trimStartSec?: number;
   shotType?: ShotType;
   transitionOut?: ShotTransition;
@@ -438,7 +439,9 @@ export function buildOmniClipPlans(
 
   if (options.mode === "ingredients") {
     const isMicrodrama = sb.editStyle === "microdrama";
-    const resolvedSegments = isMicrodrama ? inferMicrodramaShotDefaults(segments, "microdrama") : segments;
+    const isHybrid = sb.editStyle === "hybrid";
+    const resolvedSegments =
+      isMicrodrama || isHybrid ? inferMicrodramaShotDefaults(segments, sb.editStyle!) : segments;
     const defaultFlowSourceDur = isMicrodrama && options.durationSec === undefined ? 4 : durationSec;
     const safeDuration = clampOmniDuration(defaultFlowSourceDur, "ingredients");
     const timesOfDay = resolveSegmentTimesOfDay(resolvedSegments);
@@ -452,6 +455,10 @@ export function buildOmniClipPlans(
       const segFrames = ordered.filter((f) => f.segmentId === seg.id);
       const shotMeta = seg.shotType && isValidShotType(seg.shotType) ? SHOT_TYPE_CATALOG[seg.shotType] : undefined;
       const faceFreeInsert = Boolean(shotMeta && !shotMeta.faceVisible);
+      // Hybrid Adaptive: each clip picks its OWN native Flow duration (8s multi-shot dialogue vs 4s fast insert/action vs 6s end-hook)!
+      const clipFlowDurationSec = isHybrid
+        ? clampOmniDuration(seg.flowClipSec ?? (seg.visualOnly ? 4 : 8), "ingredients")
+        : safeDuration;
 
       // For face-free macro/aerial inserts, prioritize Location & Prop assets so Veo doesn't force a face close-up
       const assetPool = faceFreeInsert
@@ -481,18 +488,23 @@ export function buildOmniClipPlans(
         };
       });
 
-      const targetTrimSec = isMicrodrama
-        ? clampShotDuration(seg.durationSec, "microdrama", shotMeta?.defaultDurationSec ?? 3.0)
-        : Number(seg.durationSec) > 0
-          ? Number(seg.durationSec)
-          : undefined;
+      const targetTrimSec =
+        isMicrodrama || isHybrid
+          ? clampShotDuration(
+              seg.durationSec,
+              sb.editStyle!,
+              seg.multiShotBeats ? Math.min(clipFlowDurationSec, 7.6) : shotMeta?.defaultDurationSec ?? 3.0,
+            )
+          : Number(seg.durationSec) > 0
+            ? Number(seg.durationSec)
+            : undefined;
 
       const effectiveVo = seg.visualOnly
         ? []
         : seg.voLines && seg.voLines.length > 0
           ? seg.voLines
           : extractVoLinesFromSegment(seg, sb.assets);
-      const voStats = voBudgetStatus(effectiveVo, targetTrimSec ?? safeDuration);
+      const voStats = voBudgetStatus(effectiveVo, targetTrimSec ?? clipFlowDurationSec);
 
       const prompt = buildIngredientsPrompt({
         sb,
@@ -501,7 +513,7 @@ export function buildOmniClipPlans(
         nextSegment: nextSeg,
         frames: segFrames,
         ingredients: picked,
-        durationSec: safeDuration,
+        durationSec: clipFlowDurationSec,
         totalSegments: resolvedSegments.length,
         timeOfDay: timesOfDay[idx],
         deliveryMode: "ingredients",
@@ -516,7 +528,7 @@ export function buildOmniClipPlans(
               nextSegment: nextSeg,
               frames: segFrames,
               ingredients: picked,
-              durationSec: safeDuration,
+              durationSec: clipFlowDurationSec,
               totalSegments: resolvedSegments.length,
               timeOfDay: timesOfDay[idx],
               deliveryMode: "relay-frame",
@@ -536,8 +548,9 @@ export function buildOmniClipPlans(
         segmentId: seg.id,
         segmentIndex: seg.index,
         frameIds: segFrames.map((f) => f.id),
-        durationSec: safeDuration,
+        durationSec: clipFlowDurationSec,
         targetTrimSec,
+        multiShotBeats: seg.multiShotBeats,
         trimStartSec: seg.trimStartSec,
         shotType: seg.shotType,
         transitionOut: seg.transitionOut,
@@ -555,8 +568,8 @@ export function buildOmniClipPlans(
         voOver: voStats.over,
         summary:
           images.length > 0
-            ? `${shotMeta ? `${shotMeta.shortLabel} · ` : ""}Ingredients (${images.length} aset: ${picked.map((x) => x.asset.name).join(", ")}) · ${bridgeLabel}`
-            : `${shotMeta ? `${shotMeta.shortLabel} · ` : ""}Mode Ingredients (belum ada gambar aset ACC) · ${bridgeLabel}`,
+            ? `${seg.multiShotBeats ? "8s Multi-Shot · " : ""}${shotMeta ? `${shotMeta.shortLabel} · ` : ""}Ingredients (${images.length} aset: ${picked.map((x) => x.asset.name).join(", ")}) · ${bridgeLabel}`
+            : `${seg.multiShotBeats ? "8s Multi-Shot · " : ""}${shotMeta ? `${shotMeta.shortLabel} · ` : ""}Mode Ingredients (belum ada gambar aset ACC) · ${bridgeLabel}`,
       });
     });
     return plans;

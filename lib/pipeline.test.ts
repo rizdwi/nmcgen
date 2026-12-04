@@ -3017,4 +3017,182 @@ assert.equal(
   "Face-free insert-macro clip must prioritize Location/Prop assets over Character portraits when available",
 );
 
+// 40. Hybrid Adaptive Mode (8s Multi-Shot Dialogue + 4s Fast-Cut Inserts + 6s End-Hook)
+const shapedHybrid = inferMicrodramaShotDefaults(rawMicroSegs, "hybrid");
+assert.equal(shapedHybrid[0].flowClipSec, 8, "Hybrid dialogue scene must request native 8s Flow clip");
+assert.equal(shapedHybrid[0].multiShotBeats, true, "Hybrid dialogue scene must enable multiShotBeats");
+assert.equal(shapedHybrid[0].durationSec, 7.6, "Hybrid 8s multi-shot dialogue must target 7.6s trim");
+assert.equal(shapedHybrid[0].transitionOut, "l-cut", "Hybrid dialogue scene handing off inside same location must L-cut");
+assert.equal(shapedHybrid[1].flowClipSec, 4, "Hybrid visual-only reaction must request fast 4s Flow clip");
+assert.equal(shapedHybrid[1].multiShotBeats, false, "Hybrid 4s reaction must stay single unbroken take");
+assert.equal(shapedHybrid[1].transitionOut, "dip-black", "Hybrid shot right before location change must dip-black");
+assert.equal(shapedHybrid[2].flowClipSec, 4, "Hybrid visual-only establishing shot must request 4s Flow clip");
+assert.equal(shapedHybrid[2].shotType, "establishing-aerial");
+assert.equal(shapedHybrid[3].shotType, "end-hook");
+assert.equal(shapedHybrid[3].flowClipSec, 6, "Hybrid end-hook must request 6s Flow clip");
+assert.equal(shapedHybrid[3].multiShotBeats, false);
+assert.ok((shapedHybrid[3].durationSec ?? 0) >= 4.0, "Hybrid end-hook must linger ~4.5s");
+
+const hybrid10Script = buildGenerateScriptPrompt({
+  projectName: "Jatuh di Lapangan",
+  idea: "Cat ragu pacarnya Noa berpaling di lapangan basket sekolah.",
+  genre: "umum",
+  visualStyle: VISUAL_STYLE_PRESETS[0].prompt,
+  aspectRatio: "9:16",
+  targetSegments: 10,
+  editStyle: "hybrid",
+});
+assert.ok(hybrid10Script.prompt.includes("HYBRID ADAPTIVE"), "Hybrid script prompt must specify HYBRID ADAPTIVE mode");
+assert.ok(hybrid10Script.prompt.includes("~60 detik"), "10 hybrid segments must estimate ~60s total");
+assert.ok(hybrid10Script.prompt.includes("8s multi-shot"), "Hybrid script prompt must describe 8s multi-shot dialogue");
+assert.ok(hybrid10Script.prompt.includes("[VISUAL ONLY]"), "Hybrid script prompt must describe [VISUAL ONLY] inserts");
+
+const hybrid10Bp = buildStoryBlueprintPrompt({
+  projectName: "Jatuh di Lapangan",
+  idea: "Cat ragu pacarnya Noa berpaling di lapangan basket sekolah.",
+  genre: "umum",
+  targetSegments: 10,
+  editStyle: "hybrid",
+});
+assert.ok(hybrid10Bp.prompt.includes("Hybrid Adaptive") && hybrid10Bp.prompt.includes("~60 detik"));
+
+const hybridVoPrompt = buildVoExtractionPrompt({
+  projectName: "Jatuh di Lapangan",
+  segments: shapedHybrid,
+  assets: [livingHostAsset],
+  durationSec: 8,
+  genre: "umum",
+  editStyle: "hybrid",
+});
+assert.ok(hybridVoPrompt.prompt.includes("8s MULTI-SHOT DIALOG"), "Hybrid VO prompt must tag 8s multi-shot dialogue scenes");
+assert.ok(hybridVoPrompt.prompt.includes("lines: []"), "Hybrid VO prompt must preserve empty lines on [VISUAL ONLY] inserts");
+
+const hybridDirBuilt = buildFlowDirectorPromptsPrompt({
+  projectName: "Jatuh di Lapangan",
+  sb: { ...v2Proj.storyboard!, editStyle: "hybrid", genre: "umum", assets: [livingHostAsset] },
+  segments: shapedHybrid,
+  durationSec: 8,
+});
+assert.ok(hybridDirBuilt.prompt.includes("HYBRID ADAPTIVE SHOT GRAMMAR"), "Hybrid director prompt must inject Hybrid Adaptive grammar");
+assert.ok(hybridDirBuilt.prompt.includes("[0-3s]"), "Hybrid director prompt must instruct timestamped multi-shot beats");
+
+const hybridDirParsed = parseFlowDirectorPromptsResponse(
+  JSON.stringify({
+    segments: [
+      {
+        index: 1,
+        shotType: "two-shot",
+        flowClipSec: 8,
+        multiShotBeats: true,
+        durationSec: 7.6,
+        transitionOut: "l-cut",
+        visualOnly: false,
+        storyGoal: "Tektokan keraguan Callista dan Cat di meja kelas",
+        startPose: "Medium two-shot of Callista leaning across wooden desk toward Cat in sunlit classroom.",
+        actionPrompt: "[0-3s] Medium two-shot as Callista leans forward anxiously lowering her voice; [3-5.5s] cut to tight reaction close-up on Cat blinking defensively and gripping her red pen; [5.5-8s] cut back to over-the-shoulder on Callista raising an eyebrow.",
+        endPose: "Over-the-shoulder close-up of Callista waiting for Cat's answer.",
+        sfx: "quiet classroom ambience, chair creak, soft pen tap",
+      },
+      {
+        index: 3,
+        shotType: "insert-macro",
+        flowClipSec: 4,
+        multiShotBeats: false,
+        durationSec: 2.2,
+        transitionOut: "cut",
+        visualOnly: true,
+        storyGoal: "Jembatan visual tangan memantulkan bola basket",
+        startPose: "Close-up of hand gripping orange basketball above green court asphalt.",
+        actionPrompt: "Tight macro ground-level shot as fingers bounce the textured orange basketball sharply onto sunlit green court asphalt casting crisp moving shadow, zero face visible.",
+        endPose: "Basketball rebounds upward into right palm.",
+        sfx: "crisp rubber basketball bounce on asphalt, faint outdoor breeze",
+      },
+    ],
+  }),
+  shapedHybrid,
+);
+assert.ok(hybridDirParsed);
+assert.equal(hybridDirParsed![0].flowClipSec, 8);
+assert.equal(hybridDirParsed![0].multiShotBeats, true);
+assert.equal(hybridDirParsed![0].durationSec, 7.6);
+assert.equal(hybridDirParsed![2].flowClipSec, 4);
+assert.equal(hybridDirParsed![2].multiShotBeats, false);
+assert.equal(hybridDirParsed![2].shotType, "insert-macro");
+assert.equal(hybridDirParsed![2].durationSec, 2.2);
+
+const hybridDialoguePrompt = buildFlowIngredientsPrompt({
+  sb: { ...v2Proj.storyboard!, editStyle: "hybrid", genre: "umum", assets: [livingHostAsset] },
+  segment: hybridDirParsed![0],
+  totalSegments: 4,
+  durationSec: 8,
+  ingredients: [{ name: "Nadia", category: "character", desc: "woman in maroon blazer" }],
+});
+assert.ok(
+  hybridDialoguePrompt.includes("multi-shot mini-scene"),
+  "Hybrid 8s multi-shot dialogue Flow prompt must instruct a cohesive multi-shot mini-scene",
+);
+assert.ok(
+  hybridDialoguePrompt.length < 1600,
+  `Hybrid 8s multi-shot Flow prompt must stay lean (<1600 chars), got ${hybridDialoguePrompt.length}`,
+);
+
+const hybridInsertPrompt = buildFlowIngredientsPrompt({
+  sb: { ...v2Proj.storyboard!, editStyle: "hybrid", genre: "umum", assets: [livingHostAsset] },
+  segment: hybridDirParsed![2],
+  totalSegments: 4,
+  durationSec: 4,
+  ingredients: [{ name: "Bola Basket", category: "prop", desc: "worn orange leather basketball" }],
+});
+assert.equal(
+  hybridInsertPrompt.includes("multi-shot mini-scene"),
+  false,
+  "Hybrid 4s insert must remain a single unbroken take",
+);
+assert.ok(hybridInsertPrompt.includes("NO face in frame"));
+
+const hybridProj: NmcProject = {
+  ...continuityProj,
+  storyboard: {
+    ...continuityProj.storyboard!,
+    editStyle: "hybrid",
+    segments: hybridDirParsed!,
+  },
+};
+const hybridPlans = buildOmniClipPlans(hybridProj, { mode: "ingredients", resolution: "720p" });
+assert.equal(hybridPlans[0].durationSec, 8, "Hybrid dialogue plan must send 8s to Google Flow");
+assert.equal(hybridPlans[0].multiShotBeats, true, "Hybrid dialogue plan must flag multiShotBeats");
+assert.ok(hybridPlans[0].summary.includes("8s Multi-Shot"), "Hybrid dialogue plan summary must show 8s Multi-Shot");
+assert.equal(hybridPlans[0].targetTrimSec, 7.6);
+assert.equal(hybridPlans[1].durationSec, 4, "Hybrid visual-only reaction plan must send 4s to Google Flow");
+assert.equal(hybridPlans[1].multiShotBeats, false);
+assert.equal(hybridPlans[2].durationSec, 4, "Hybrid insert-macro plan must send 4s to Google Flow");
+assert.equal(hybridPlans[2].targetTrimSec, 2.2);
+assert.equal(
+  hybridPlans[2].images.some((im) => im.label.startsWith("Karakter:")),
+  false,
+  "Hybrid face-free insert-macro must prioritize Location/Prop over Character portraits",
+);
+assert.equal(hybridPlans[3].durationSec, 6, "Hybrid end-hook plan must send 6s to Google Flow");
+assert.equal(hybridPlans[3].multiShotBeats, false);
+
+const hybridTimeline = planMicrodramaMergeTimeline(
+  hybridDirParsed!.map((s, i) => ({
+    id: `hclip-${i + 1}`,
+    segment: s,
+    sourceDurationSec: s.flowClipSec ?? 4,
+    isLocationChangeAfter: i === 1,
+  })),
+  { editStyle: "hybrid", dipDurationSec: 0.25 },
+);
+assert.equal(hybridTimeline.clips.length, 4);
+assert.equal(hybridTimeline.clips[0].playDurationSec, 7.6, "Hybrid timeline must preserve 7.6s for 8s multi-shot dialogue clip");
+assert.equal(hybridTimeline.clips[2].playDurationSec, 2.2, "Hybrid timeline must trim 4s insert clip to 2.2s");
+assert.ok(hybridTimeline.clips[0].lCutAudioOverhangSec >= 0.35, "Hybrid dialogue clip must carry L-cut audio overhang");
+assert.equal(hybridTimeline.clips[0].dipBlackOutSec, 0, "Same-location hybrid cut must never dip to black");
+assert.equal(hybridTimeline.clips[1].dipBlackOutSec, 0.25, "Location-change hybrid cut must dip to black for 0.25s");
+assert.equal(hybridTimeline.subtitles[0].carriesOverCut, true, "Hybrid L-cut subtitle must carry over cut boundary");
+assert.ok(hybridTimeline.duckPoints.some((p) => p.gainMultiplier < 0.45));
+assert.ok(hybridTimeline.duckPoints.some((p) => p.gainMultiplier === 1.0));
+assert.ok(hybridTimeline.duckPoints.some((p) => p.gainMultiplier <= 0.2));
+
 console.log("nmcGen pipeline tests: all passed");

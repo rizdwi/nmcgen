@@ -66,6 +66,7 @@ export default function VoStep({
   const [showScriptSnippet, setShowScriptSnippet] = useState(true);
 
   const segments = useMemo(() => getStoryboardSegments(sb), [sb]);
+  const isHybrid = sb.editStyle === "hybrid";
   const isMicrodrama = sb.editStyle === "microdrama";
   const defaultClipBudgetSec = isMicrodrama ? 4 : TARGET_FLOW_CLIP_SEC;
   const genreRule = getGenreRulebook(sb.genre);
@@ -87,7 +88,7 @@ export default function VoStep({
 
   const totalVoLines = segments.reduce((sum, s) => sum + (s.voLines?.length ?? 0), 0);
   const overBudgetCount = segments.filter(
-    (s) => !s.visualOnly && voBudgetStatus(s.voLines, s.durationSec ?? defaultClipBudgetSec).over,
+    (s) => !s.visualOnly && voBudgetStatus(s.voLines, s.flowClipSec ?? s.durationSec ?? defaultClipBudgetSec).over,
   ).length;
   const visualOnlyCount = segments.filter((s) => Boolean(s.visualOnly)).length;
 
@@ -422,9 +423,11 @@ export default function VoStep({
         <div className="panelHead">
           <h3>2. Daftar VO &amp; Dialog Per-Segmen ({segments.length} {isMicrodrama ? "Shot" : "Klip"} Flow)</h3>
           <span className="fieldHint" style={{ margin: 0 }}>
-            {isMicrodrama
-              ? `Mode Microdrama · ${visualOnlyCount}/${segments.length} shot Visual Only (montase/reaksi diam agar cerita bernapas)`
-              : "1 Segmen = 1 Klip Flow Ingredients (8 detik · maksimal ideal ~15 kata)"}
+            {isHybrid
+              ? `Mode Hybrid Adaptive · dialog 8s multi-shot (maks ~16 kata) + ${visualOnlyCount}/${segments.length} shot Visual Only (4s fast-cut)`
+              : isMicrodrama
+                ? `Mode Microdrama · ${visualOnlyCount}/${segments.length} shot Visual Only (montase/reaksi diam agar cerita bernapas)`
+                : "1 Segmen = 1 Klip Flow Ingredients (8 detik · maksimal ideal ~15 kata)"}
           </span>
         </div>
 
@@ -433,7 +436,7 @@ export default function VoStep({
             const prevSeg = idx > 0 ? segments[idx - 1] : undefined;
             const sameLoc = isSameLocation(prevSeg, seg);
             const lines = seg.visualOnly ? [] : seg.voLines ?? [];
-            const clipBudgetSec = seg.durationSec ?? defaultClipBudgetSec;
+            const clipBudgetSec = seg.flowClipSec ?? seg.durationSec ?? defaultClipBudgetSec;
             const stats = voBudgetStatus(lines, clipBudgetSec);
             const actLabel =
               seg.index === 1

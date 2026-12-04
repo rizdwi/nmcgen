@@ -141,7 +141,7 @@ export type ShotType =
 
 export type ShotTransition = "cut" | "dip-black" | "l-cut";
 
-export type EditStyle = "classic" | "microdrama";
+export type EditStyle = "classic" | "microdrama" | "hybrid";
 
 export interface StorySegment {
   id: string;
@@ -153,6 +153,8 @@ export interface StorySegment {
   voLines?: SegmentVoLine[];
   flowShot?: FlowShotSpec;
   shotType?: ShotType; // microdrama editing: camera grammar of this shot
+  flowClipSec?: 4 | 6 | 8; // per-segment Google Flow source clip duration (Hybrid Adaptive: 8s dialogue multi-shot, 4s insert/action)
+  multiShotBeats?: boolean; // true = 8s clip contains 2-3 internal shot-reverse-shot cuts in ONE Veo pass
   durationSec?: number; // seconds of this shot kept in the final edit (1.3..8.0s; omit = classic full clip)
   trimStartSec?: number; // start offset in seconds when trimming generated Flow clip during merge
   lCutTailSec?: number; // audio overhang in seconds carried onto the next shot's reaction face (L-cut)
@@ -194,7 +196,7 @@ export interface StoryFrame {
 export interface StoryboardData {
   step: StoryboardStep;
   genre?: StoryGenre;
-  editStyle?: EditStyle; // classic = 8s scenes, microdrama = 2-4.8s shots (12-24 shots/min)
+  editStyle?: EditStyle; // hybrid = 8s dialogue multi-shot + 4s fast inserts; microdrama = 2-4.8s shots; classic = 8s scenes
   targetSegments?: number; // Flexible story length (4-24 segments)
   burnSubtitles?: boolean; // burn-in bottom-third italic subtitles on merged export
   episodeBadge?: string; // optional subtle episode stamp (e.g. "EP 01")
