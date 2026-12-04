@@ -4,6 +4,7 @@ import type {
   AssetCategory,
   AssetNodeData,
   CameraAngle,
+  EditStyle,
   ImageAspect,
   NmcProject,
   ScriptNodeData,
@@ -285,6 +286,82 @@ function cleanPromptSnippet(text: string): string {
     .trim();
 }
 
+export const DEFAULT_TARGET_SEGMENTS = 8;
+export const DEFAULT_MICRODRAMA_SEGMENTS = 16;
+export const MIN_TARGET_SEGMENTS = 4;
+export const MAX_TARGET_SEGMENTS = 24;
+
+export function clampTargetSegments(n?: number): number {
+  if (n === undefined || n === null || !Number.isFinite(Number(n))) return DEFAULT_TARGET_SEGMENTS;
+  return Math.max(MIN_TARGET_SEGMENTS, Math.min(MAX_TARGET_SEGMENTS, Math.round(Number(n))));
+}
+
+/**
+ * Distributes any segment count (4..20) smoothly across the 5 dramatic phases so longer microdramas
+ * unfold organically beat-by-beat instead of cramming everything into 5 jumpy segments.
+ */
+export function buildDynamicActPlan(
+  totalSegments: number,
+  actTitles: [string, string, string, string, string],
+): {
+  summary: string;
+  climaxRange: string;
+  endingRange: string;
+  ranges: Array<{ label: string; start: number; end: number; title: string }>;
+} {
+  const n = clampTargetSegments(totalSegments);
+  // Proportional weights: Setup 15%, Rising 25%, Escalation 25%, Climax 20%, Resolution/Twist 15%
+  const rawCounts =
+    n <= 4
+      ? [1, 1, 1, 0, 1]
+      : n === 5
+        ? [1, 1, 1, 1, 1]
+        : (() => {
+            const c1 = Math.max(1, Math.round(n * 0.15));
+            const c5 = Math.max(1, Math.round(n * 0.15));
+            const c4 = Math.max(1, Math.round(n * 0.2));
+            const rem = Math.max(2, n - c1 - c4 - c5);
+            const c2 = Math.ceil(rem / 2);
+            const c3 = Math.max(1, rem - c2);
+            // Rebalance if sum drifted from n
+            const arr = [c1, c2, c3, c4, c5];
+            let diff = n - arr.reduce((a, b) => a + b, 0);
+            let idx = 1;
+            while (diff !== 0) {
+              if (diff > 0) {
+                arr[idx % 4] += 1;
+                diff -= 1;
+              } else if (arr[idx % 4] > 1) {
+                arr[idx % 4] -= 1;
+                diff += 1;
+              }
+              idx += 1;
+              if (idx > 40) break;
+            }
+            return arr;
+          })();
+
+  const ranges: Array<{ label: string; start: number; end: number; title: string }> = [];
+  let cursor = 1;
+  rawCounts.forEach((cnt, idx) => {
+    if (cnt <= 0) return;
+    const start = cursor;
+    const end = cursor + cnt - 1;
+    cursor = end + 1;
+    const label = start === end ? `SEGMEN ${start}` : `SEGMEN ${start}–${end}`;
+    ranges.push({ label, start, end, title: actTitles[idx] });
+  });
+
+  const climaxEntry = ranges[Math.max(0, ranges.length - 2)] ?? ranges[0];
+  const endingEntry = ranges[ranges.length - 1] ?? ranges[0];
+  return {
+    summary: ranges.map((r) => `${r.label} (${r.title})`).join(" -> "),
+    climaxRange: climaxEntry.label,
+    endingRange: endingEntry.label,
+    ranges,
+  };
+}
+
 export function clampTargetPanels(n: number | undefined): number {
   const v = Math.round(Number(n) || 2);
   return Math.max(1, Math.min(7, v));
@@ -415,11 +492,16 @@ function inspectLastSegmentEnding(segs: StorySegment[]): { incomplete: boolean; 
  */
 export function isScriptIncompleteOrTruncated(
   segments: StorySegment[],
+  expectedSegments?: number,
 ): { incomplete: boolean; reason: string } {
-  if (segments.length < 4) {
+  const target = expectedSegments ? clampTargetSegments(expectedSegments) : 0;
+  const minRequired = target > 0 ? Math.max(4, Math.min(target, Math.ceil(target * 0.75))) : 4;
+  if (segments.length < minRequired) {
     return {
       incomplete: true,
-      reason: `Naskah baru memiliki ${segments.length} segmen (butuh 4–5 segmen agar punya klimaks puncak dan ending tuntas).`,
+      reason: target > 0
+        ? `Naskah baru memiliki ${segments.length} dari target ${target} segmen (terpotong sebelum cerita rapi & tuntas).`
+        : `Naskah baru memiliki ${segments.length} segmen (minimal 4 segmen agar punya klimaks puncak dan ending tuntas).`,
     };
   }
   return inspectLastSegmentEnding(segments);
@@ -430,7 +512,7 @@ export function isScriptIncompleteOrTruncated(
  */
 export function auditStoryCoherence(
   sb: Pick<StoryboardData, "scriptText" | "segments" | "storySpine" | "frames"> &
-    Partial<Pick<StoryboardData, "genre" | "assets">>,
+    Partial<Pick<StoryboardData, "genre" | "assets" | "editStyle">>,
 ): StoryCoherenceAudit {
   const warnings: string[] = [];
   const tips: string[] = [];
@@ -463,17 +545,18 @@ export function auditStoryCoherence(
   }
 
   // Flow continuity check: missing locations or extreme location-hopping destroys benang merah & Estafet!
+  const maxIdealLocations = segs.length >= 10 ? 3 : 2;
   if (segs.length >= 3 && locStats.missingCount >= 2) {
     warnings.push(
       `${locStats.missingCount} segmen belum memiliki label Lokasi/Waktu — isi Lokasi agar Estafet Frame Akhir antar klip bisa menyambung otomatis.`,
     );
-  } else if (segs.length >= 5 && locStats.count >= 4) {
+  } else if (segs.length >= 5 && locStats.count >= maxIdealLocations + 2) {
     warnings.push(
-      `Terlalu banyak pindah tempat (${locStats.count} lokasi berbeda dalam ${segs.length} klip 8 detik) — video rawan loncat-loncat! Padatkan ke 1–2 lokasi utama agar alur & Estafet mulus.`,
+      `Terlalu banyak pindah tempat (${locStats.count} lokasi berbeda dalam ${segs.length} klip 8 detik) — video rawan loncat-loncat! Padatkan ke 1–${maxIdealLocations} lokasi utama agar alur & Estafet mulus.`,
     );
-  } else if (segs.length >= 4 && locStats.count >= 3) {
+  } else if (segs.length >= 4 && locStats.count > maxIdealLocations) {
     tips.push(
-      `Ada ${locStats.count} lokasi berbeda. Untuk hasil Google Flow paling menyatu, idealnya fokus di 1–2 lokasi utama agar Estafet Frame Akhir aktif maksimal.`,
+      `Ada ${locStats.count} lokasi berbeda. Untuk hasil Google Flow paling menyatu, idealnya fokus di 1–${maxIdealLocations} lokasi utama agar Estafet Frame Akhir aktif maksimal.`,
     );
   }
 
@@ -485,16 +568,22 @@ export function auditStoryCoherence(
     );
   }
 
-  // Genre-aware voice/dialogue audit: narrator-heavy genres (science/history) do not require dense dialogue quotes
+  // Genre-aware voice/dialogue audit: narrator-heavy genres & microdrama visual-only montage shots do not require speech on every shot
   const quoteMatches = text.match(/["“][^"”\n]{4,}["”]/g) ?? [];
   const narratorHits = text.match(/\b(narator|voice\s*over|\bvo\b)\s*:/gi) ?? [];
-  if (rule.requireDialogueQuotes && quoteMatches.length < Math.max(2, Math.floor(segs.length * 0.75))) {
+  const minDialogueRatio = sb.editStyle === "microdrama" ? 0.35 : 0.75;
+  if (rule.requireDialogueQuotes && quoteMatches.length < Math.max(2, Math.floor(segs.length * minDialogueRatio))) {
     warnings.push(
-      `Untuk tema ${rule.label}, dialog tokoh masih terlalu sedikit. Tambahkan dialog tektokan atau ucapan bermakna di tiap segmen.`,
+      `Untuk tema ${rule.label}, dialog tokoh masih terlalu sedikit. Tambahkan dialog tektokan atau ucapan bermakna di segmen percakapan.`,
     );
   } else if (!rule.requireDialogueQuotes && quoteMatches.length === 0 && narratorHits.length === 0) {
     warnings.push(
       `Belum terlihat garis Narator/VO atau dialog yang jelas untuk tema ${rule.label}.`,
+    );
+  }
+  if (rule.voiceBalance !== "narrator-heavy" && narratorHits.length > 0 && quoteMatches.length > narratorHits.length) {
+    tips.push(
+      "Terdeteksi campuran Narator dan dialog tokoh di tengah microdrama — sebaiknya pilih 1 POV suara konsisten agar Veo tidak gonta-ganti suara narator acak antar klip.",
     );
   }
 
@@ -736,49 +825,73 @@ export function reindexStoryboardFrames(frames: StoryFrame[], segments: StorySeg
 }
 
 // ============================================================================
-// STEP 1: WRITERS' ROOM (Fresh Idea Spark -> Continuity & Twist Blueprint -> 5-Act Chained Script)
+// STEP 1: WRITERS' ROOM (Fresh Idea Spark -> Continuity Blueprint -> Flexible 4-20 Segment Microdrama)
 // ============================================================================
 
 const ANTI_CLICHE_SPECTACLE_RULES = [
-  "ANTI-KLISE WAJIB: DILARANG memakai twist basi pasaran AI ('ternyata semua cuma mimpi', 'terbangun di rumah sakit', 'ternyata tokoh utamanya sudah mati / nama di nisan', 'lampu padam lalu gelap', atau 'bersambung') KECUALI diminta eksplisit oleh pengguna.",
+  "ANTI-KLISE WAJIB: DILARANG memakai twist basi pasaran AI ('ternyata semua cuma mimpi', 'terbangun di rumah sakit', 'ternyata tokoh utamanya sudah mati / nama di nisan', 'lampu padam lalu gelap', 'bersambung', atau monolog motivasi klise seperti 'musuh terbesarku adalah diriku sendiri') KECUALI diminta eksplisit oleh pengguna.",
   "NAMA SEGAR: Jika tidak ada Karakter Anchor atau nama pilihan pengguna, hindari nama klise AI (Aris, Bima, Raka, Nadia, Sari) — gunakan nama Indonesia yang segar & berkarakter (mis. Damar, Kirana, Genta, Laras, Mahesa, Sekar, Tala, Cakra, Wening, Jaka, Runa, Naufal).",
-  "CHEKHOV'S GUN / BENDA BENANG MERAH (WAJIB): Tanam 1 benda fisik/detail konkret yang tampak polos di SEGMEN 1, terus dipakai/berpindah di SEGMEN 2–4, lalu di SEGMEN 5 meledak maknanya menjadi ABSOLUT PLOT TWIST 180 derajat!",
-  "SPEKTAKEL & GELORA: Setiap segmen wajib terasa seperti film pendek kelas festival — visual memukau penuh aksi fisik kinetik, kontras cahaya dramatis, taruhan tinggi, dan dialog tajam penuh subteks.",
+  "CHEKHOV'S GUN / BENDA BENANG MERAH (WAJIB): Tanam 1 benda fisik/detail konkret yang tampak biasa di SEGMEN 1, terus dipakai/berpindah tangan di segmen tengah, lalu meledak maknanya menjadi ABSOLUT PLOT TWIST 180 derajat di babak akhir!",
+  "MICRODRAMA KONKRET (SHOW, DON'T TELL): Setiap segmen WAJIB penuh aksi fisik nyata, ekspresi, dan interaksi 2 arah antar tokoh atau lingkungan; DILARANG menulis kalimat puitis abstrak yang tidak bisa difilmkan kamera (seperti 'keraguan meremas dadanya' atau 'jiwanya bergejolak').",
 ];
 
-const FLOW_CONTINUOUS_STORY_RULES = [
-  "KESATUAN LOKASI & WAKTU (WAJIB UNTUK VIDEO FLOW): Seluruh 5 segmen (~40 detik = 5 klip × 8 dtk) WAJIB berlangsung di 1 LOKASI UTAMA (atau maksimal 2 lokasi bersebelahan) dalam 1 garis waktu beruntun (real-time) dengan cuaca & pencahayaan konsisten. DILARANG loncat ke 4–5 tempat/hari berbeda!",
-  "HEADER LOKASI PERSIS IDENTIK: Untuk segmen yang masih berada di ruangan/tempat sama, WAJIB tulis teks `EXT./INT. LOKASI - WAKTU` PERSIS SAMA huruf-per-huruf (jangan ubah-ubah ejaan/sub-area di header) agar mode Estafet Frame Akhir antar klip menyambung mulus tanpa loncatan!",
-  "ESTAFET SEBAB-AKIBAT (AKHIR N -> AWAL N+1): Kalimat pertama SEGMEN 2, 3, 4, dan 5 WAJIB melanjutkan langsung secara fisik dari posisi tubuh, benda di tangan, dan reaksi terakhir segmen sebelumnya — DILARANG time-skip acak atau memulai adegan berdiri sendiri!",
-  "TOKOH INTI TETAP (2–3 TOKOH MAKS): Pertahankan 2–3 tokoh inti yang sama dari SEGMEN 1 sampai SEGMEN 5; jangan memunculkan tokoh figuran acak yang tiba-tiba hilang.",
-  "100% FILMABLE & DIALOG PAS 8 DETIK: Maksimal 12–15 kata ucapan total (dialog/narasi) per segmen agar tidak terpotong di klip Veo 8 detik. DILARANG menulis latar belakang abstrak yang tak terlihat kamera atau teks mikro/inisial kecil yang tak terbaca video — terjemahkan semua konflik & twist ke gerak fisik, ekspresi, benda, cahaya, dan dialog singkat!",
-];
+function buildFlowContinuousStoryRules(
+  segCount: number,
+  isNarratorLed: boolean,
+  editStyle: EditStyle = "classic",
+): string[] {
+  const isMicrodrama = editStyle === "microdrama";
+  const secPerSeg = isMicrodrama ? 3 : 8;
+  const totalSec = segCount * secPerSeg;
+  const maxLocs = isMicrodrama ? "1–2 lokasi saja" : segCount >= 10 ? "1–3 lokasi utama" : "1–2 lokasi utama";
+  const rules = [
+    `KESATUAN LOKASI & WAKTU (WAJIB UNTUK MICRODRAMA FLOW): Seluruh ${segCount} segmen (~${totalSec} detik = ${segCount} shot × ~${secPerSeg} dtk) WAJIB berlangsung di ${maxLocs} dengan 1 waktu & pencahayaan seragam (tahan beberapa shot beruntun di ruangan yang sama sebelum berpindah). DILARANG loncat acak ke banyak tempat/hari berbeda!`,
+    "HEADER LOKASI PERSIS IDENTIK: Untuk segmen yang masih berada di ruangan/tempat sama, WAJIB tulis teks `EXT./INT. LOKASI - WAKTU` PERSIS SAMA huruf-per-huruf agar transisi & Estafet menyambung mulus tanpa reset wajah atau baju!",
+    `ESTAFET SEBAB-AKIBAT (AKHIR N -> AWAL N+1): Kalimat pertama SEGMEN 2 sampai SEGMEN ${segCount} WAJIB melanjutkan LANGSUNG secara fisik atau emosional dari shot sebelumnya (aksi -> reaksi wajah pendengar -> counter-aksi) — DILARANG time-skip acak!`,
+    `TOKOH INTI TETAP & KOSTUM IKONIK (2–3 TOKOH MAKS): Pertahankan 2–3 tokoh inti dengan 1 kostum ikonik ber-2 warna aksen kuat (mis. kemeja putih + dasi/vest marun, atau jaket zaitun + syal kuning) agar identitas selalu terbaca sepanjang SEGMEN 1 sampai SEGMEN ${segCount}.`,
+    isNarratorLed
+      ? `SATU POV SUARA KONSISTEN: Gunakan 1 suara Narator (\`Narator: "..."\`) secara konsisten sepanjang cerita (total ucapan maksimal ${isMicrodrama ? "8–12" : "12–15"} kata per shot berdialog).`
+      : `SATU POV SUARA MICRODRAMA (TANPA NARATOR ACAK): Gunakan 100% dialog lisan antar tokoh (\`NamaTokoh: "..."\`, maksimal ${isMicrodrama ? "6–12" : "12–15"} kata per shot berdialog). DILARANG menyelipkan baris \`Narator:\` di tengah cerita agar Veo tidak gonta-ganti suara narator wanita/pria secara acak!`,
+  ];
+  if (isMicrodrama) {
+    rules.push(
+      "RITME FAST-CUT MICRODRAMA (1 SEGMEN = 1 SHOT 2–4,5 DTK): Sertakan ~25–35% segmen bertanda `[VISUAL ONLY]` (montase aksi, insert tangan/benda/langkah kaki tanpa wajah, aerial jembatan pindah lokasi, atau reaksi wajah diam) tanpa dialog paksaan agar cerita bernapas dan tidak terasa sesak!",
+      "SHOT-REVERSE-SHOT, L-CUT & END HOOK: Pecah dialog panjang menjadi shot pembicara -> shot reaksi wajah pendengar. Di 2 segmen terakhir, lempar 1 pertanyaan/kalimat pemancing singkat, lalu tutup segmen terakhir dengan `[VISUAL ONLY]` reaksi wajah diam 4,5 detik yang menggantung emosi!",
+    );
+  }
+  return rules;
+}
 
 /**
- * Generates a fresh, high-concept, mind-blowing short-film title + premise with a built-in twist seed.
+ * Generates a fresh, high-concept microdrama title + premise with a built-in twist seed.
  */
 export function buildFreshIdeaSparkPrompt(params: {
   genre?: StoryGenre;
   seedTopic?: string;
   lockedCharacters?: StoryAsset[];
+  targetSegments?: number;
+  editStyle?: EditStyle;
 }): { system: string; prompt: string } {
   const rule = getGenreRulebook(params.genre);
+  const segCount = clampTargetSegments(params.targetSegments);
+  const isMicrodrama = params.editStyle === "microdrama";
+  const totalSec = segCount * (isMicrodrama ? 3 : 8);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const seed = (params.seedTopic ?? "").trim();
   return {
-    system: `${rule.scriptSystemRole} Kamu adalah Showrunner film pendek pemenang festival yang ahli meracik premis SUPER FRESH, terfokus di 1–2 lokasi real-time yang intens, punya 1 benda benang merah kuat, visual memukau, dan ABSOLUT PLOT TWIST tak tertebak.`,
+    system: `${rule.scriptSystemRole} Kamu adalah Showrunner microdrama pemenang festival yang ahli meracik premis SUPER FRESH, terfokus di 1–2 lokasi real-time yang intens, melibatkan konflik 2 arah antar tokoh nyata, 1 benda benang merah kuat, dan ABSOLUT PLOT TWIST atau cliffhanger tajam.`,
     prompt: [
-      `Ciptakan 1 konsep film pendek (40 detik · 5 klip × 8 dtk) yang SEGAR, RUNUT, SPEKTAKULER, dan BER-PLOT TWIST ABSOLUT untuk tema: ${rule.label}.`,
+      `Ciptakan 1 konsep microdrama (~${totalSec} detik · ${segCount} ${isMicrodrama ? "shot cepat 2–4,5 dtk" : "klip × 8 dtk"}) yang SEGAR, RUNUT, RAPI, dan BER-PLOT TWIST/HOOK KUAT untuk tema: ${rule.label}.`,
       seed ? `Gunakan/kembangkan secara tajam dari kata kunci pengguna ini: "${seed}"` : "",
       castBlock ? `Wajib libatkan Karakter Tetap (Anchor) berikut:\n${castBlock}` : "",
       "",
       "Syarat WAJIB:",
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r, i) => `${i + 1}. ${r}`),
-      `5. FOKUS 1 LOKASI UTAMA (atau maks 2 lokasi berdekatan), 2–3 tokoh inti, dan 1 benda benang merah konkret yang tampil dari detik ke-1 sampai twist detik ke-40 agar cerita 100% menyambung tanpa loncat-loncat.`,
+      `5. FOKUS ${!isMicrodrama && segCount >= 10 ? "1–3 LOKASI BERDEKATAN" : "1–2 LOKASI UTAMA"}, 2–3 tokoh inti berkonflik nyata dengan kostum ikonik, dan 1 benda benang merah konkret yang tampil dari SEGMEN 1 sampai SEGMEN ${segCount} agar cerita 100% menyambung tanpa loncat-loncat.`,
       "",
       "Balas HANYA dalam format persis 2 bagian ini tanpa pengantar:",
       "JUDUL: [Judul keren, kuat, 2-4 kata]",
-      "IDE: [2-3 kalimat padat bahasa Indonesia berisi 2-3 tokoh inti, 1 lokasi utama & waktu/cuaca tunggal, 1 benda benang merah, konflik beruntun real-time, dan inti plot twist dahsyat di akhir]",
+      "IDE: [2-3 kalimat padat bahasa Indonesia berisi 2-3 tokoh inti berkonflik, 1-2 lokasi utama & waktu/cuaca tunggal, 1 benda benang merah, konflik beruntun real-time, dan inti plot twist/cliffhanger dahsyat di akhir]",
     ]
       .filter(Boolean)
       .join("\n"),
@@ -805,8 +918,8 @@ export function parseFreshIdeaSparkResponse(raw: string): { title: string; idea:
 }
 
 /**
- * Pass 1 (Writers' Room Continuity & Twist Architect): Locks spatial/temporal unity (1-2 locations max),
- * core cast, recurring thread prop, exact 5-step causal chain, and an Absolute Plot Twist BEFORE writing Segment 1.
+ * Pass 1 (Writers' Room Continuity & Twist Architect): Locks spatial/temporal unity,
+ * core cast, recurring thread prop, exact N-segment causal chain, and an Absolute Plot Twist BEFORE writing Segment 1.
  */
 export function buildStoryBlueprintPrompt(params: {
   projectName: string;
@@ -814,31 +927,40 @@ export function buildStoryBlueprintPrompt(params: {
   genre?: StoryGenre;
   lockedCharacters?: StoryAsset[];
   existingScript?: string;
+  targetSegments?: number;
+  editStyle?: EditStyle;
 }): { system: string; prompt: string } {
   const rule = getGenreRulebook(params.genre);
+  const segCount = clampTargetSegments(params.targetSegments);
+  const editStyle: EditStyle = params.editStyle ?? "classic";
+  const isMicrodrama = editStyle === "microdrama";
+  const totalSec = segCount * (isMicrodrama ? 3 : 8);
+  const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
+  const isNarratorLed = rule.voiceBalance === "narrator-heavy";
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
+  const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle);
   return {
-    system: `${rule.scriptSystemRole} Kamu berperan sebagai SHOWRUNNER, CONTINUITY ARCHITECT & PLOT TWIST DIRECTOR (gaya Black Mirror, Christopher Nolan, Joko Anwar). Tugasmu BUKAN menulis naskah dulu, melainkan mengunci LOKASI TUNGGAL/TERBATAS, TOKOH INTI, BENDA BENANG MERAH, RANTAI SEBAB-AKIBAT 5 BABAK REAL-TIME, dan ABSOLUT PLOT TWIST VISUAL sebelum penulis skenario bekerja.`,
+    system: `${rule.scriptSystemRole} Kamu berperan sebagai SHOWRUNNER, CONTINUITY ARCHITECT & MICRODRAMA DIRECTOR. Tugasmu BUKAN menulis naskah dulu, melainkan mengunci LOKASI TERBATAS, TOKOH INTI BERKONFLIK + KOSTUM IKONIK, BENDA BENANG MERAH, RANTAI SEBAB-AKIBAT ${segCount} ${isMicrodrama ? "SHOT CEPAT (2–4,5 DTK)" : "SEGMEN REAL-TIME"}, dan klimaks/twist visual sebelum penulis skenario bekerja.`,
     prompt: [
-      `Rancang Cetak Biru Benang Merah & Absolut Plot Twist untuk film pendek 40 detik "${params.projectName}" (Tema: ${rule.label}).`,
+      `Rancang Cetak Biru Benang Merah & Absolut Plot Twist untuk microdrama ~${totalSec} detik (${segCount} ${isMicrodrama ? "shot × ~3 dtk" : "segmen × 8 dtk"}) "${params.projectName}" (Tema: ${rule.label}).`,
       `Ide / premis pengguna:\n${params.idea.trim()}`,
       params.existingScript?.trim()
-        ? `\nDraf lama yang masih terasa loncat/kurang menyatu (ROMBAK TOTAL jadi 1 rantai sebab-akibat ketat di 1–2 lokasi saja!):\n${params.existingScript.trim().slice(0, 1400)}`
+        ? `\nDraf lama yang masih terasa loncat/kurang rapi (ROMBAK TOTAL jadi 1 rantai sebab-akibat ketat ${segCount} segmen!):\n${params.existingScript.trim().slice(0, 1400)}`
         : "",
       castBlock ? `\nKARAKTER TETAP (ANCHOR) YANG WAJIB DIPAKAI:\n${castBlock}` : "",
       "",
       "Prinsip Wajib Continuity & Showrunner:",
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r, i) => `${i + 1}. ${r}`),
-      ...FLOW_CONTINUOUS_STORY_RULES.slice(0, 3).map((r, i) => `${i + 5}. ${r}`),
-      `8. Sesuaikan penuh dengan struktur tema ${rule.label}: ${rule.actTitles.join(" -> ")}.`,
+      ...continuousRules.slice(0, isMicrodrama ? 5 : 3).map((r, i) => `${i + 5}. ${r}`),
+      `Pembagian ${segCount} segmen tema ${rule.label}: ${actPlan.summary}.`,
       "",
-      "Balas RINGKAS & TAJAM (maksimal 220 kata) dengan persis 6 label ini:",
+      "Balas RINGKAS & TAJAM (maksimal 280 kata) dengan persis 6 label ini:",
       "KLISE YANG DIBUANG: [2 arah cerita/twist basi yang langsung kita buang]",
-      "LOKASI & WAKTU TUNGGAL: [Tepat 1 lokasi utama (atau maks 2 bersebelahan) + 1 waktu/cuaca konsisten, mis. INT. RUANG KONTROL STASIUN - HUJAN MALAM]",
-      "TOKOH INTI & BENIH PETUNJUK (BENDA BENANG MERAH): [2–3 tokoh inti + 1 objek fisik kunci yang tampil terus dari Segmen 1 sampai Segmen 5]",
-      "RANTAI ESTAFET 5 BABAK: [S1: aksi awal & tanam benda -> S2: akibat langsung S1 -> S3: krisis memuncak dari S2 -> S4: klimaks konfrontasi fisik -> S5: pembalikan visual benda S1]",
-      "KLIMAKS PUNCAK (SEGMEN 4): [1 aksi fisik & emosional paling menggetarkan yang 100% terlihat kamera]",
-      "ABSOLUT PLOT TWIST VISUAL (SEGMEN 5): [Pembalikan 180 derajat yang terlihat jelas lewat gerak & benda S1 + 1 kalimat penutup maut (tanpa teks mikro/backstory abstrak)]",
+      `LOKASI & WAKTU TUNGGAL: [Tepat ${!isMicrodrama && segCount >= 10 ? "1–3 lokasi berdekatan" : "1–2 lokasi bersebelahan"} + 1 waktu/cuaca konsisten, mis. INT. RUANG KELAS - SIANG CERAH & EXT. LAPANGAN BASKET - SIANG CERAH]`,
+      `TOKOH INTI & BENIH PETUNJUK (BENDA BENANG MERAH): [2–3 tokoh inti berkonflik (dengan kostum ikonik 2 warna aksen) + 1 objek fisik kunci yang tampil terus dari S1 sampai S${segCount}]`,
+      `RANTAI ESTAFET ${segCount} SEGMEN: [Tuliskan rantai estafet singkat S1 -> S2 -> ... -> S${segCount}${isMicrodrama ? " termasuk tandai 25–35% shot [VISUAL ONLY] (insert tangan/benda, aerial, reaksi diam)" : ""} di mana setiap segmen memicu langsung segmen berikutnya]`,
+      `KLIMAKS PUNCAK (${actPlan.climaxRange}): [Aksi konfrontasi fisik & emosional paling menggetarkan yang 100% terlihat kamera]`,
+      `ABSOLUT PLOT TWIST VISUAL (${actPlan.endingRange}): [Pembalikan 180 derajat atau cliffhanger tajam yang terlihat jelas lewat gerak & benda S1 + 1 kalimat penutup tajam (tanpa quote motivasi klise)]`,
     ]
       .filter(Boolean)
       .join("\n"),
@@ -853,15 +975,26 @@ export function buildGenerateScriptPrompt(params: {
   aspectRatio: AspectRatio;
   lockedCharacters?: StoryAsset[];
   storyBlueprint?: string;
+  targetSegments?: number;
+  editStyle?: EditStyle;
 }): { system: string; prompt: string } {
   const rule = getGenreRulebook(params.genre);
+  const segCount = clampTargetSegments(params.targetSegments);
+  const editStyle: EditStyle = params.editStyle ?? "classic";
+  const isMicrodrama = editStyle === "microdrama";
+  const totalSec = segCount * (isMicrodrama ? 3 : 8);
+  const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
+  const isNarratorLed = rule.voiceBalance === "narrator-heavy";
+  const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const blueprint = (params.storyBlueprint ?? "").trim();
   return {
-    system: `${rule.scriptSystemRole} Fokus menulis naskah film pendek 40 detik (5 klip × 8 dtk) yang 100% RUNUT, punya SATU BENANG MERAH KOKOH dari detik ke-1 sampai detik ke-40, berlangsung beruntun (real-time) di 1–2 lokasi saja agar video Google Flow menyambung mulus tanpa loncat-loncat, dan ditutup ABSOLUT PLOT TWIST visual yang tuntas. DILARANG menulis instruksi kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') di dalam naskah.`,
+    system: `${rule.scriptSystemRole} Fokus menulis naskah microdrama ~${totalSec} detik (${segCount} ${isMicrodrama ? "shot cepat 2–4,5 dtk" : "klip × 8 dtk"}) yang 100% RUNUT, RAPI, punya SATU BENANG MERAH KOKOH dari SEGMEN 1 sampai SEGMEN ${segCount}, berlangsung beruntun real-time agar video Google Flow menyambung mulus tanpa loncat-loncat. DILARANG menulis instruksi kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') di dalam naskah.`,
     prompt: [
-      `Tulis naskah film pendek lengkap berbahasa Indonesia untuk proyek berjudul "${params.projectName}".`,
+      `Tulis naskah microdrama lengkap berbahasa Indonesia untuk proyek berjudul "${params.projectName}".`,
       `Tema / Genre Video: ${rule.label} (${rule.voiceBalanceLabel})`,
+      `Mode Editing: ${isMicrodrama ? `MICRODRAMA FAST-CUT (1 segmen = 1 shot tajam 2–4,5 dtk · ${segCount} shot ≈ ${totalSec} dtk, ~30% shot [VISUAL ONLY] montase/insert/reaksi diam)` : `SINEMATIK KLASIK (${segCount} klip × 8 dtk ≈ ${totalSec} dtk)`}`,
+      `Target Panjang: TEPAT ${segCount} SEGMEN (~${totalSec} detik)`,
       `Ide cerita pengguna:\n${params.idea.trim()}`,
       `Gaya visual rencana: ${params.visualStyle}`,
       `Rasio frame: ${params.aspectRatio}`,
@@ -872,26 +1005,30 @@ export function buildGenerateScriptPrompt(params: {
         ? `\nCETAK BIRU SPEKTAKEL & ABSOLUT PLOT TWIST (WAJIB DIEKSEKUSI PERSIS — JANGAN UBAH LOKASI, TOKOH, ATAU RANTAI ESTAFETNYA):\n${blueprint}`
         : "",
       "",
-      `Aturan WAJIB Film Pendek Runut & Anti-Loncat Tema ${rule.label} (5 Babak Utuh + Estafet Real-Time):`,
+      `Aturan WAJIB Microdrama Runut & Anti-Loncat Tema ${rule.label} (${segCount} Segmen Utuh + Estafet Real-Time):`,
       `1. DUA BARIS PALING ATAS (sebelum SEGMEN 1) WAJIB ditulis persis dalam format ini:`,
-      `   BENANG MERAH: [Tokoh & Benda Kunci] -> [Pemicu S1] -> [Eskalasi S2-S3] -> [Klimaks Puncak S4] -> [Absolut Plot Twist Tuntas S5 yang Membalik S1].`,
-      `   CONTINUITY: [1 kalimat Inggris padat mengunci cuaca, arah cahaya, warna ruang, kostum tokoh utama, dan benda kunci yang sama di seluruh 5 klip].`,
-      `2. Bagi naskah menjadi TEPAT 5 SEGMEN berurutan (total ~40 detik, 8 detik/segmen) dengan format header persis:`,
+      `   BENANG MERAH: [Tokoh & Benda Kunci] -> [Pemicu S1] -> [Eskalasi Tengah] -> [Klimaks ${actPlan.climaxRange}] -> [Absolut Plot Twist / End Hook ${actPlan.endingRange}].`,
+      `   CONTINUITY: [1 kalimat Inggris padat mengunci cuaca, arah cahaya, warna ruang, rambut/kostum ikonik exact tiap tokoh utama, dan benda kunci yang sama di seluruh ${segCount} shot].`,
+      `2. Bagi naskah menjadi TEPAT ${segCount} SEGMEN berurutan dengan format header persis:`,
       `   SEGMEN 1 — Judul Singkat | EXT./INT. LOKASI SPESIFIK - WAKTU/ERA`,
-      `   Alur 5 babak wajib: ${rule.actTitles.join(" -> ")}`,
+      `   Peta 5 Babak ke ${segCount} Segmen: ${actPlan.summary}`,
       ...rule.scriptRules.map((r) => `   - ${r}`),
       `3. ATURAN ANTI-LONCAT & ESTAFET REAL-TIME (WAJIB DIPATUHI):`,
-      ...FLOW_CONTINUOUS_STORY_RULES.map((r) => `   - ${r}`),
-      `4. Kaidah Pacing Per Segmen:`,
-      `   - Tulis isi setiap segmen dalam 2 sampai 3 kalimat PADAT berisi aksi fisik langsung yang menyambung dari akhir segmen sebelumnya + 1 dialog/narasi singkat tajam (total ucapan ≤ 15 kata per segmen).`,
-      `   - Pisahkan jelas suara Narator (` + "`Narator: \"...\"`" + `) dan dialog lisan tokoh (` + "`NamaTokoh: \"...\"`" + `).`,
-      `   - DILARANG menulis istilah kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus')!`,
+      ...continuousRules.map((r) => `   - ${r}`),
+      `4. Kaidah Pacing & Aksi Per Segmen:`,
+      isMicrodrama
+        ? `   - 1 SEGMEN = 1 AKSI ATAU 1 REAKSI TUNGGAL (1–2 kalimat tajam, JANGAN menumpuk 3 kejadian dalam 1 segmen!). Pada shot [VISUAL ONLY] (sekitar 30% dari total segmen: insert tangan/benda, aerial jembatan pindah lokasi, atau reaksi wajah diam), tulis label [VISUAL ONLY] tanpa kutipan dialog.`
+        : `   - Tulis isi setiap segmen dalam 2 sampai 3 kalimat PADAT berisi aksi fisik langsung (bukan diam melamun!) yang menyambung dari akhir segmen sebelumnya + ucapan singkat tajam (total ucapan ≤ 15 kata per segmen).`,
+      isNarratorLed
+        ? "   - Gunakan format `Narator: \"...\"` secara konsisten, dan `NamaTokoh: \"...\"` hanya bila tokoh benar-benar berucap."
+        : "   - Gunakan format `NamaTokoh: \"...\"` untuk semua dialog tokoh; DILARANG menyelipkan `Narator:` acak di tengah adegan!",
+      `   - DILARANG menulis istilah kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') dan DILARANG menulis kalimat puitis abstrak tak terfilmkan!`,
       `5. Standar Orisinalitas & Anti-Klise:`,
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r) => `   - ${r}`),
       `6. Larangan keras untuk tema ${rule.label}:`,
       ...rule.forbiddenRules.map((f) => `   - ${f}`),
-      `7. Saat tokoh, lokasi, atau benda kunci pertama kali muncul di SEGMEN 1, selipkan ciri visual konkretnya secara singkat (umur, pakaian & warna, bentuk benda, waktu/cuaca) lalu JAGA KONSISTEN hingga SEGMEN 5.`,
-      `8. Balas langsung mulai dari baris BENANG MERAH: dilanjutkan CONTINUITY: lalu SEGMEN 1 sampai SEGMEN 5 lengkap sampai titik terakhir tanpa pengantar.`,
+      `7. Saat tokoh, lokasi, atau benda kunci pertama kali muncul di SEGMEN 1, selipkan ciri visual konkretnya secara singkat (umur, rambut, kostum ikonik & 2 warna aksen, bentuk benda, waktu/cuaca) lalu JAGA KONSISTEN hingga SEGMEN ${segCount}.`,
+      `8. Balas langsung mulai dari baris BENANG MERAH: dilanjutkan CONTINUITY: lalu SEGMEN 1 sampai SEGMEN ${segCount} lengkap sampai titik terakhir tanpa pengantar.`,
     ]
       .filter(Boolean)
       .join("\n"),
@@ -907,15 +1044,25 @@ export function buildReviseScriptPrompt(params: {
   instruction: string;
   lockedCharacters?: StoryAsset[];
   storyBlueprint?: string;
+  targetSegments?: number;
+  editStyle?: EditStyle;
 }): { system: string; prompt: string } {
   const rule = getGenreRulebook(params.genre);
+  const segCount = clampTargetSegments(params.targetSegments);
+  const editStyle: EditStyle = params.editStyle ?? "classic";
+  const isMicrodrama = editStyle === "microdrama";
+  const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
+  const isNarratorLed = rule.voiceBalance === "narrator-heavy";
+  const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const blueprint = (params.storyBlueprint ?? "").trim();
   return {
-    system: `${rule.scriptSystemRole} Kamu bertugas sebagai Story Doctor, Continuity Supervisor & Plot-Twist Specialist yang merombak naskah sesuai instruksi pengguna agar 100% RUNUT, punya SATU BENANG MERAH KOKOH di 1–2 lokasi real-time (tanpa loncat-loncat), dengan estafet sebab-akibat ketat (Akhir N -> Awal N+1), KLIMAKS PUNCAK di Segmen 4, dan ABSOLUT PLOT TWIST visual tuntas di Segmen 5 sesuai tema ${rule.label}.`,
+    system: `${rule.scriptSystemRole} Kamu bertugas sebagai Story Doctor, Continuity Supervisor & Plot-Twist Specialist yang merombak naskah sesuai instruksi pengguna agar 100% RUNUT dan RAPI dalam TEPAT ${segCount} SEGMEN beruntun real-time (tanpa loncat-loncat), dengan estafet sebab-akibat ketat (Akhir N -> Awal N+1), KLIMAKS PUNCAK di ${actPlan.climaxRange}, dan ABSOLUT PLOT TWIST / END HOOK di ${actPlan.endingRange} sesuai tema ${rule.label}.`,
     prompt: [
       `Judul proyek: ${params.projectName}`,
       `Tema / Genre: ${rule.label} (${rule.voiceBalanceLabel})`,
+      `Mode Editing: ${isMicrodrama ? `MICRODRAMA FAST-CUT (${segCount} shot × 2–4,5 dtk ≈ ${segCount * 3} dtk)` : `SINEMATIK KLASIK (${segCount} klip × 8 dtk ≈ ${segCount * 8} dtk)`}`,
+      `Target Panjang: TEPAT ${segCount} SEGMEN`,
       params.idea.trim() ? `Ide awal: ${params.idea.trim()}` : "",
       params.storySpine?.trim() ? `Benang merah saat ini: ${params.storySpine.trim()}` : "",
       castBlock ? `Karakter Tetap (Anchor) yang WAJIB dipertahankan:\n${castBlock}` : "",
@@ -926,13 +1073,13 @@ export function buildReviseScriptPrompt(params: {
       `Naskah saat ini:\n${params.currentScript.trim()}`,
       "",
       `Aturan revisi wajib tema ${rule.label}:`,
-      `1. Awali dengan DUA baris header persis:\n   BENANG MERAH: [Tokoh & Benda Kunci] -> [Pemicu S1] -> [Eskalasi S2-S3] -> [Klimaks Puncak S4] -> [Absolut Plot Twist Tuntas S5]\n   CONTINUITY: [1 kalimat Inggris padat mengunci cuaca, cahaya, warna ruang, kostum & benda kunci untuk semua 5 klip]`,
-      "2. Gunakan struktur TEPAT 5 SEGMEN (`SEGMEN 1` sampai `SEGMEN 5`) dengan header persis `SEGMEN N — Judul | EXT./INT. LOKASI - WAKTU/ERA` (2–3 kalimat padat aksi fisik + dialog tajam ≤ 15 kata per segmen).",
-      ...FLOW_CONTINUOUS_STORY_RULES.map((r, i) => `${i + 3}. ${r}`),
-      "8. Hapus istilah teknis kamera ('Wide shot', 'Close-up', 'Kamera fokus') dan pisahkan jelas `Narator: \"...\"` vs `NamaTokoh: \"...\"`.",
-      ...ANTI_CLICHE_SPECTACLE_RULES.slice(0, 2).map((r, i) => `${i + 9}. ${r}`),
-      ...rule.forbiddenRules.map((f, i) => `${i + 11}. ${f}`),
-      "Balas langsung mulai dari `BENANG MERAH:` lalu `CONTINUITY:` lalu `SEGMEN 1` sampai `SEGMEN 5` lengkap tanpa kata pengantar.",
+      `1. Awali dengan DUA baris header persis:\n   BENANG MERAH: [Tokoh & Benda Kunci] -> [Pemicu S1] -> [Eskalasi Tengah] -> [Klimaks ${actPlan.climaxRange}] -> [Absolut Plot Twist / End Hook ${actPlan.endingRange}]\n   CONTINUITY: [1 kalimat Inggris padat mengunci cuaca, cahaya, warna ruang, kostum exact tiap tokoh & benda kunci untuk semua ${segCount} shot]`,
+      `2. Gunakan struktur TEPAT ${segCount} SEGMEN (\`SEGMEN 1\` sampai \`SEGMEN ${segCount}\`) mengikuti peta babak: ${actPlan.summary}, dengan header persis \`SEGMEN N — Judul | EXT./INT. LOKASI - WAKTU/ERA\` (${isMicrodrama ? "1–2 kalimat padat, 1 shot = 1 aksi/reaksi, sertakan ~30% shot [VISUAL ONLY]" : "2–3 kalimat padat aksi fisik + ucapan tajam ≤ 15 kata per segmen"}).`,
+      ...continuousRules.map((r, i) => `${i + 3}. ${r}`),
+      "Hapus istilah teknis kamera ('Wide shot', 'Close-up', 'Kamera fokus') dan buang metafora puitis abstrak yang tak bisa difilmkan.",
+      ...ANTI_CLICHE_SPECTACLE_RULES.slice(0, 2).map((r) => `- ${r}`),
+      ...rule.forbiddenRules.map((f) => `- ${f}`),
+      `Balas langsung mulai dari \`BENANG MERAH:\` lalu \`CONTINUITY:\` lalu \`SEGMEN 1\` sampai \`SEGMEN ${segCount}\` lengkap tanpa kata pengantar.`,
     ]
       .filter(Boolean)
       .join("\n\n"),
@@ -946,25 +1093,30 @@ export function buildCompleteScriptEndingPrompt(params: {
   storySpine?: string;
   incompleteScript: string;
   lockedCharacters?: StoryAsset[];
+  targetSegments?: number;
+  editStyle?: EditStyle;
 }): { system: string; prompt: string } {
   const rule = getGenreRulebook(params.genre);
+  const segCount = clampTargetSegments(params.targetSegments);
+  const isMicrodrama = params.editStyle === "microdrama";
+  const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   return {
-    system: `${rule.scriptSystemRole} Kamu adalah Story Doctor & Continuity Supervisor yang melengkapi naskah film pendek yang terpotong/menggantung agar menjadi 5 babak beruntun real-time di 1–2 lokasi saja dengan KLIMAKS PUNCAK dan ABSOLUT PLOT TWIST 100% TUNTAS.`,
+    system: `${rule.scriptSystemRole} Kamu adalah Story Doctor & Continuity Supervisor yang melengkapi naskah microdrama yang terpotong/menggantung agar menjadi TEPAT ${segCount} SEGMEN beruntun real-time dengan KLIMAKS PUNCAK dan PENUTUP 100% TUNTAS.`,
     prompt: [
-      `Naskah film pendek "${params.projectName}" (Tema: ${rule.label}) berikut ini TERPOTONG, BELUM SELESAI, atau ENDING-NYA MENGGANTUNG.`,
+      `Naskah microdrama "${params.projectName}" (Tema: ${rule.label}) berikut ini TERPOTONG, KURANG SEGMEN, atau ENDING-NYA MENGGANTUNG.`,
       params.idea.trim() ? `Ide awal pengguna:\n${params.idea.trim()}` : "",
       params.storySpine?.trim() ? `Benang merah sebelumnya: ${params.storySpine.trim()}` : "",
       castBlock ? `Karakter Tetap (Anchor) yang WAJIB dipertahankan:\n${castBlock}` : "",
       `Draf naskah yang belum tuntas:\n${params.incompleteScript.trim()}`,
       "",
       `Tugasmu SEKARANG:`,
-      `1. Pertahankan tokoh inti, lokasi utama, waktu, dan benda kunci terbaik dari draf di atas (maks 1–2 lokasi saja dengan header lokasi PERSIS IDENTIK untuk segmen yang satu tempat).`,
-      `2. Tulis ulang & LENGKAPI menjadi naskah film pendek utuh TEPAT 5 SEGMEN beruntun real-time (${rule.actTitles.join(" -> ")}):`,
+      `1. Pertahankan tokoh inti, kostum ikonik, lokasi utama, waktu, dan benda kunci terbaik dari draf di atas (dengan header lokasi PERSIS IDENTIK untuk segmen satu tempat).`,
+      `2. Tulis ulang & LENGKAPI menjadi naskah microdrama utuh TEPAT ${segCount} SEGMEN beruntun real-time (${actPlan.summary}):`,
       ...rule.scriptRules.map((r) => `   - ${r}`),
-      `3. Pastikan akhir Segmen N langsung memicu kalimat pertama Segmen N+1 (estafet sebab-akibat ketat), SEGMEN 4 adalah KLIMAKS PUNCAK, dan SEGMEN 5 adalah ABSOLUT PLOT TWIST TUNTAS (tanpa '...', tanpa 'bersambung', tanpa ending klise/gelap/mimpi).`,
-      `4. Awali dengan baris \`BENANG MERAH:\` dan \`CONTINUITY:\`, lalu \`SEGMEN 1\` sampai \`SEGMEN 5\` masing-masing 2–3 kalimat padat + dialog ≤ 15 kata.`,
-      `5. Balas langsung mulai dari \`BENANG MERAH:\` sampai akhir \`SEGMEN 5\` tanpa kata pengantar.`,
+      `3. Pastikan akhir Segmen N langsung memicu Segmen N+1, ${actPlan.climaxRange} adalah KLIMAKS PUNCAK, dan ${actPlan.endingRange} adalah PENUTUP / END HOOK TUNTAS${isMicrodrama ? " (termasuk ~30% shot [VISUAL ONLY] insert/reaksi agar ritme 2–4,5 dtk mengalir)" : ""}.`,
+      `4. Awali dengan baris \`BENANG MERAH:\` dan \`CONTINUITY:\`, lalu \`SEGMEN 1\` sampai \`SEGMEN ${segCount}\`.`,
+      `5. Balas langsung mulai dari \`BENANG MERAH:\` sampai akhir \`SEGMEN ${segCount}\` tanpa kata pengantar.`,
     ]
       .filter(Boolean)
       .join("\n\n"),

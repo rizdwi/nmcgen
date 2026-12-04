@@ -66,6 +66,8 @@ export default function VoStep({
   const [showScriptSnippet, setShowScriptSnippet] = useState(true);
 
   const segments = useMemo(() => getStoryboardSegments(sb), [sb]);
+  const isMicrodrama = sb.editStyle === "microdrama";
+  const defaultClipBudgetSec = isMicrodrama ? 4 : TARGET_FLOW_CLIP_SEC;
   const genreRule = getGenreRulebook(sb.genre);
   const voiceCast = useMemo(
     () => reconcileVoiceCast(segments, sb.assets, sb.voiceCast ?? []),
@@ -85,8 +87,9 @@ export default function VoStep({
 
   const totalVoLines = segments.reduce((sum, s) => sum + (s.voLines?.length ?? 0), 0);
   const overBudgetCount = segments.filter(
-    (s) => voBudgetStatus(s.voLines, TARGET_FLOW_CLIP_SEC).over,
+    (s) => !s.visualOnly && voBudgetStatus(s.voLines, s.durationSec ?? defaultClipBudgetSec).over,
   ).length;
+  const visualOnlyCount = segments.filter((s) => Boolean(s.visualOnly)).length;
 
   const isBusy = Boolean(busy || externalBusy);
 
@@ -126,9 +129,11 @@ export default function VoStep({
         projectName,
         segments,
         assets: sb.assets,
-        durationSec: TARGET_FLOW_CLIP_SEC,
+        durationSec: defaultClipBudgetSec,
         storySpine: sb.storySpine,
+        genre: sb.genre,
         genreLabel: genreRule.label,
+        editStyle: sb.editStyle,
       });
       const res = await callAi(textProfile, "text", built);
       if (res.discovered) onSyncDiscoveredModels(textProfile.id, res.discovered);
@@ -415,9 +420,11 @@ export default function VoStep({
       {/* Per-Segment VO Editor */}
       <section className="panelCard" aria-label="Daftar VO dan dialog per segmen">
         <div className="panelHead">
-          <h3>2. Daftar VO &amp; Dialog Per-Segmen ({segments.length} Klip Flow)</h3>
+          <h3>2. Daftar VO &amp; Dialog Per-Segmen ({segments.length} {isMicrodrama ? "Shot" : "Klip"} Flow)</h3>
           <span className="fieldHint" style={{ margin: 0 }}>
-            1 Segmen = 1 Klip Flow Ingredients (8 detik · maksimal ideal ~15 kata)
+            {isMicrodrama
+              ? `Mode Microdrama · ${visualOnlyCount}/${segments.length} shot Visual Only (montase/reaksi diam agar cerita bernapas)`
+              : "1 Segmen = 1 Klip Flow Ingredients (8 detik · maksimal ideal ~15 kata)"}
           </span>
         </div>
 
@@ -425,8 +432,9 @@ export default function VoStep({
           {segments.map((seg, idx) => {
             const prevSeg = idx > 0 ? segments[idx - 1] : undefined;
             const sameLoc = isSameLocation(prevSeg, seg);
-            const lines = seg.voLines ?? [];
-            const stats = voBudgetStatus(lines, TARGET_FLOW_CLIP_SEC);
+            const lines = seg.visualOnly ? [] : seg.voLines ?? [];
+            const clipBudgetSec = seg.durationSec ?? defaultClipBudgetSec;
+            const stats = voBudgetStatus(lines, clipBudgetSec);
             const actLabel =
               seg.index === 1
                 ? genreRule.actTitles[0]
@@ -454,13 +462,35 @@ export default function VoStep({
                     )}
                   </div>
 
-                  <span
-                    className="statusBadge mono"
-                    data-tone={stats.over ? "warn" : stats.words > 0 ? "ok" : undefined}
-                    title={`Perkiraan durasi baca ~${stats.estSeconds} detik dari budget ${TARGET_FLOW_CLIP_SEC} detik`}
-                  >
-                    {stats.words}/{stats.budget} kata {stats.words > 0 ? `(~${stats.estSeconds}s)` : "(Hening/Visual)"}
-                  </span>
+                  <div className="actionGroup">
+                    <button
+                      type="button"
+                      className={`btn btnSm ${seg.visualOnly ? "btnOk" : "btnGhost"}`}
+                      disabled={isBusy}
+                      onClick={() => {
+                        const nextVisualOnly = !seg.visualOnly;
+                        commitSegments(
+                          segments.map((s) =>
+                            s.id === seg.id
+                              ? { ...s, visualOnly: nextVisualOnly, ...(nextVisualOnly ? { voLines: [] } : {}) }
+                              : s,
+                          ),
+                        );
+                      }}
+                      title="Tandai shot ini sebagai Visual Only (montase, insert benda, atau reaksi diam tanpa dialog)"
+                    >
+                      {seg.visualOnly ? "Visual Only (Aktif)" : "Jadikan Visual Only"}
+                    </button>
+                    <span
+                      className="statusBadge mono"
+                      data-tone={seg.visualOnly ? "ok" : stats.over ? "warn" : stats.words > 0 ? "ok" : undefined}
+                      title={`Perkiraan durasi baca ~${stats.estSeconds} detik dari budget ${clipBudgetSec} detik`}
+                    >
+                      {seg.visualOnly
+                        ? `Visual Only (${clipBudgetSec}s)`
+                        : `${stats.words}/${stats.budget} kata ${stats.words > 0 ? `(~${stats.estSeconds}s)` : "(Hening/Visual)"}`}
+                    </span>
+                  </div>
                 </div>
 
                 {seg.locationHint ? (

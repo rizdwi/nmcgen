@@ -130,6 +130,19 @@ export interface FlowShotSpec {
   sfx?: string; // Concrete ambient & foley sound effects
 }
 
+export type ShotType =
+  | "dialogue-ots"
+  | "reaction-cu"
+  | "insert-macro"
+  | "establishing-aerial"
+  | "tracking-action"
+  | "two-shot"
+  | "end-hook";
+
+export type ShotTransition = "cut" | "dip-black" | "l-cut";
+
+export type EditStyle = "classic" | "microdrama";
+
 export interface StorySegment {
   id: string;
   index: number;
@@ -139,6 +152,12 @@ export interface StorySegment {
   targetPanels: number; // legacy storyboard field (kept for old projects)
   voLines?: SegmentVoLine[];
   flowShot?: FlowShotSpec;
+  shotType?: ShotType; // microdrama editing: camera grammar of this shot
+  durationSec?: number; // seconds of this shot kept in the final edit (1.3..8.0s; omit = classic full clip)
+  trimStartSec?: number; // start offset in seconds when trimming generated Flow clip during merge
+  lCutTailSec?: number; // audio overhang in seconds carried onto the next shot's reaction face (L-cut)
+  transitionOut?: ShotTransition; // how this shot hands off to the next one in the merge
+  visualOnly?: boolean; // montage / insert / reaction shot with intentionally zero dialogue
 }
 
 export interface StoryFrameCandidate {
@@ -175,6 +194,11 @@ export interface StoryFrame {
 export interface StoryboardData {
   step: StoryboardStep;
   genre?: StoryGenre;
+  editStyle?: EditStyle; // classic = 8s scenes, microdrama = 2-4.8s shots (12-24 shots/min)
+  targetSegments?: number; // Flexible story length (4-24 segments)
+  burnSubtitles?: boolean; // burn-in bottom-third italic subtitles on merged export
+  episodeBadge?: string; // optional subtle episode stamp (e.g. "EP 01")
+  endCardText?: string; // optional end-card CTA text overlaid on the final hook shot
   idea: string;
   storySpine?: string; // Benang merah 1 kesatuan cerita (Tokoh & Tujuan -> Konflik -> Titik Balik -> Resolusi)
   aspectRatio: AspectRatio;
@@ -423,7 +447,6 @@ export interface RuntimeStatus {
   localFfprobe: boolean;
   localPython: boolean;
   localPyCapCut: boolean;
-  localChrome?: boolean;
   ffmpegVersion?: string;
   defaultCapCutDir?: string;
   supabaseConnected?: boolean;

@@ -2,16 +2,420 @@
 // Goal: every clip looks like the SAME film (same faces, outfits, palette, lighting, lens, voices)
 // and each clip continues exactly where the previous one ended (no jumps, no random re-staging).
 import type {
+  EditStyle,
   FlowShotSpec,
   SegmentVoLine,
+  ShotTransition,
+  ShotType,
   StoryAsset,
   StoryboardData,
+  StoryGenre,
   StorySegment,
   VoiceCastEntry,
 } from "./types.ts";
+import { getGenreRulebook } from "./genreRules.ts";
 import { uid } from "./presets.ts";
 
-/** Indonesian speech pace for natural (not rushed) delivery in Veo audio. */
+export interface ShotTypeMeta {
+  id: ShotType;
+  label: string;
+  shortLabel: string;
+  defaultDurationSec: number;
+  minDurationSec: number;
+  maxDurationSec: number;
+  faceVisible: boolean;
+  cameraDirective: string;
+}
+
+export const SHOT_TYPE_CATALOG: Record<ShotType, ShotTypeMeta> = {
+  "dialogue-ots": {
+    id: "dialogue-ots",
+    label: "Dialog OTS (Over-The-Shoulder)",
+    shortLabel: "Dialog OTS",
+    defaultDurationSec: 3.4,
+    minDurationSec: 2.0,
+    maxDurationSec: 4.6,
+    faceVisible: true,
+    cameraDirective: "over-the-shoulder close-up on the speaking character, soft foreground shoulder blur, shallow depth of field",
+  },
+  "reaction-cu": {
+    id: "reaction-cu",
+    label: "Reaksi Close-Up (Wajah Pendengar)",
+    shortLabel: "Reaksi CU",
+    defaultDurationSec: 2.8,
+    minDurationSec: 1.8,
+    maxDurationSec: 4.5,
+    faceVisible: true,
+    cameraDirective: "intimate close-up on the listener's face capturing subtle micro-expression, eye flick, and breathing, shallow depth of field",
+  },
+  "insert-macro": {
+    id: "insert-macro",
+    label: "Insert Makro (Tangan / Benda · Tanpa Wajah)",
+    shortLabel: "Insert Makro",
+    defaultDurationSec: 2.1,
+    minDurationSec: 1.4,
+    maxDurationSec: 3.2,
+    faceVisible: false,
+    cameraDirective: "tight macro close-up focusing strictly on hands, prop, or physical object in motion (NO face in frame), crisp tactile focus",
+  },
+  "establishing-aerial": {
+    id: "establishing-aerial",
+    label: "Establishing / Aerial (Jembatan Lokasi)",
+    shortLabel: "Aerial / Wide",
+    defaultDurationSec: 1.8,
+    minDurationSec: 1.3,
+    maxDurationSec: 3.0,
+    faceVisible: false,
+    cameraDirective: "wide establishing or high top-down location view introducing the space cleanly with small figures (NO close face)",
+  },
+  "tracking-action": {
+    id: "tracking-action",
+    label: "Tracking Aksi (Gerak Cepat / Kaki)",
+    shortLabel: "Tracking Aksi",
+    defaultDurationSec: 2.4,
+    minDurationSec: 1.6,
+    maxDurationSec: 3.6,
+    faceVisible: false,
+    cameraDirective: "dynamic side-tracking camera following brisk body movement, footsteps, or action with natural directional motion blur",
+  },
+  "two-shot": {
+    id: "two-shot",
+    label: "Two-Shot (Interaksi 2 Tokoh)",
+    shortLabel: "Two-Shot",
+    defaultDurationSec: 3.2,
+    minDurationSec: 2.0,
+    maxDurationSec: 4.6,
+    faceVisible: true,
+    cameraDirective: "balanced medium two-shot framing both characters in the same room so posture, distance, and prop exchange read clearly",
+  },
+  "end-hook": {
+    id: "end-hook",
+    label: "End Hook (Reaksi Akhir Cliffhanger)",
+    shortLabel: "End Hook",
+    defaultDurationSec: 4.5,
+    minDurationSec: 3.0,
+    maxDurationSec: 5.0,
+    faceVisible: true,
+    cameraDirective: "lingering close-up reaction shot with ultra-slow push-in holding unspoken emotional tension after the final hook line",
+  },
+};
+
+export const SHOT_TYPE_LIST: ShotTypeMeta[] = [
+  SHOT_TYPE_CATALOG["two-shot"],
+  SHOT_TYPE_CATALOG["dialogue-ots"],
+  SHOT_TYPE_CATALOG["reaction-cu"],
+  SHOT_TYPE_CATALOG["insert-macro"],
+  SHOT_TYPE_CATALOG["establishing-aerial"],
+  SHOT_TYPE_CATALOG["tracking-action"],
+  SHOT_TYPE_CATALOG["end-hook"],
+];
+
+const VALID_SHOT_TYPES = new Set<string>(Object.keys(SHOT_TYPE_CATALOG));
+const VALID_TRANSITIONS = new Set<string>(["cut", "dip-black", "l-cut"]);
+
+export function isValidShotType(v: unknown): v is ShotType {
+  return typeof v === "string" && VALID_SHOT_TYPES.has(v);
+}
+
+export function isValidShotTransition(v: unknown): v is ShotTransition {
+  return typeof v === "string" && VALID_TRANSITIONS.has(v);
+}
+
+export function clampShotDuration(sec: number | undefined, editStyle: EditStyle = "microdrama", fallback = 3.0): number {
+  const n = Number(sec);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  const max = editStyle === "microdrama" ? 5.0 : 10.0;
+  return Math.round(Math.max(1.3, Math.min(max, n)) * 10) / 10;
+}
+
+const VISUAL_ONLY_HINT_RE = /\[(?:visual\s*only|montase|insert|tanpa\s*dialog|silent)\]|\((?:tanpa\s*dialog|hening|visual\s*only)\)/i;
+const AERIAL_HINT_RE = /\b(aerial|top-down|drone|tampak\s+atas|lapangan\s+luas|gedung|halaman\s+luar|establishing)\b/i;
+const MACRO_HINT_RE = /\b(tangan|jari|bola|botol|pulpen|jam\s+saku|kunci|surat|cincin|sepatu|langkah\s+kaki|insert|makro|close-up\s+benda)\b/i;
+const TRACKING_HINT_RE = /\b(berlari|jogging|dribel|melompat|mengejar|melangkah\s+cepat|tracking|berjalan\s+cepat)\b/i;
+
+/** Infers intelligent microdrama shotType, trimmed durationSec, visualOnly, and transitionOut for a segment list. */
+export function inferMicrodramaShotDefaults(
+  segments: StorySegment[],
+  editStyle: EditStyle = "microdrama",
+): StorySegment[] {
+  if (editStyle !== "microdrama") return segments;
+  return segments.map((seg, idx) => {
+    const prev = idx > 0 ? segments[idx - 1] : undefined;
+    const next = idx < segments.length - 1 ? segments[idx + 1] : undefined;
+    const isLast = idx === segments.length - 1;
+    const locChangedFromPrev = Boolean(prev && !isSameLocation(prev, seg));
+    const locChangesToNext = Boolean(next && !isSameLocation(seg, next));
+    const rawBlob = `${seg.title} ${seg.scriptContent}`;
+    const hasSpoken =
+      (seg.voLines && seg.voLines.some((l) => clean(l.text))) ||
+      /["“][^"”\n]{3,}["”]/.test(seg.scriptContent);
+    const explicitVisualOnly = seg.visualOnly ?? (VISUAL_ONLY_HINT_RE.test(rawBlob) || !hasSpoken);
+
+    let shotType: ShotType = seg.shotType && isValidShotType(seg.shotType)
+      ? seg.shotType
+      : isLast
+        ? "end-hook"
+        : locChangedFromPrev && explicitVisualOnly
+          ? "establishing-aerial"
+          : explicitVisualOnly
+            ? AERIAL_HINT_RE.test(rawBlob)
+              ? "establishing-aerial"
+              : TRACKING_HINT_RE.test(rawBlob)
+                ? "tracking-action"
+                : MACRO_HINT_RE.test(rawBlob)
+                  ? "insert-macro"
+                  : "reaction-cu"
+            : idx === 0
+              ? "two-shot"
+              : idx % 3 === 1
+                ? "dialogue-ots"
+                : idx % 3 === 2
+                  ? "reaction-cu"
+                  : "two-shot";
+
+    // Avoid consecutive identical face scales unless intentional opening/ending
+    if (!seg.shotType && prev?.shotType && prev.shotType === shotType && !isLast) {
+      shotType = shotType === "dialogue-ots" ? "reaction-cu" : shotType === "two-shot" ? "dialogue-ots" : "two-shot";
+    }
+
+    const meta = SHOT_TYPE_CATALOG[shotType];
+    const durationSec = clampShotDuration(seg.durationSec, "microdrama", meta.defaultDurationSec);
+    const transitionOut: ShotTransition =
+      seg.transitionOut && isValidShotTransition(seg.transitionOut)
+        ? seg.transitionOut
+        : isLast
+          ? "cut"
+          : locChangesToNext
+            ? "dip-black"
+            : hasSpoken && !explicitVisualOnly
+              ? "l-cut"
+              : "cut";
+
+    const lCutTailSec =
+      transitionOut === "l-cut"
+        ? Math.max(0.3, Math.min(1.2, Number(seg.lCutTailSec) || 0.65))
+        : 0;
+
+    return {
+      ...seg,
+      shotType,
+      durationSec,
+      transitionOut,
+      lCutTailSec,
+      visualOnly: explicitVisualOnly,
+    };
+  });
+}
+
+/** Wraps subtitle text cleanly into at most 2 balanced lines for crisp bottom-third burn-in rendering. */
+export function wrapSubtitleLines(text: string, maxCharsPerLine = 38): string[] {
+  const normalized = clean(text);
+  if (!normalized) return [];
+  if (normalized.length <= maxCharsPerLine) return [normalized];
+  const words = normalized.split(" ");
+  if (words.length <= 1) return [normalized.slice(0, maxCharsPerLine)];
+
+  // Split near the middle word boundary so both lines look visually balanced
+  const idealMid = Math.min(maxCharsPerLine, Math.ceil(normalized.length / 2));
+  let bestSplit = 1;
+  let bestScore = Infinity;
+  for (let i = 1; i < words.length; i++) {
+    const l1 = words.slice(0, i).join(" ");
+    const l2 = words.slice(i).join(" ");
+    const overflow = Math.max(0, l1.length - maxCharsPerLine) * 10 + Math.max(0, l2.length - maxCharsPerLine) * 10;
+    const balance = Math.abs(l1.length - idealMid) + Math.abs(l1.length - l2.length) * 0.4;
+    const score = overflow + balance;
+    if (score < bestScore) {
+      bestScore = score;
+      bestSplit = i;
+    }
+  }
+  const line1 = words.slice(0, bestSplit).join(" ");
+  const line2 = words.slice(bestSplit).join(" ");
+  return [line1, line2.length > maxCharsPerLine + 6 ? `${line2.slice(0, maxCharsPerLine + 3).trim()}...` : line2];
+}
+
+export interface MicrodramaMergeInputClip {
+  id: string;
+  segment: StorySegment;
+  sourceDurationSec: number;
+  isLocationChangeAfter?: boolean;
+}
+
+export interface MicrodramaTimelineClip {
+  id: string;
+  index: number;
+  timelineStartSec: number;
+  timelineEndSec: number;
+  trimStartSec: number;
+  playDurationSec: number;
+  transitionOut: ShotTransition;
+  dipBlackOutSec: number;
+  lCutAudioOverhangSec: number;
+  hasDialogue: boolean;
+  shotType?: ShotType;
+}
+
+export interface MicrodramaSubtitleCue {
+  clipId: string;
+  startSec: number;
+  endSec: number;
+  lines: string[];
+  rawText: string;
+  speaker?: string;
+  carriesOverCut: boolean;
+}
+
+export interface MicrodramaDuckPoint {
+  timeSec: number;
+  gainMultiplier: number; // 1.0 = full bed (montage), 0.38 = ducked under dialogue (-8.4 dB), 0.18 = dip-black (-15 dB)
+}
+
+export interface MicrodramaMergeTimeline {
+  clips: MicrodramaTimelineClip[];
+  subtitles: MicrodramaSubtitleCue[];
+  duckPoints: MicrodramaDuckPoint[];
+  totalDurationSec: number;
+}
+
+/**
+ * Pure cinema edit planner used by Step 4's Pro Cinema Merger (and unit-tested directly without DOM/WebAudio):
+ * - Trims each Flow clip to its exact microdrama shot duration (1.3-5.0s in microdrama mode, or full clip in classic mode)
+ * - Places 0.25s dip-to-black ONLY on location switches (transitionOut === "dip-black")
+ * - Computes real L-cut audio + subtitle carryover (0.4-1.0s) onto the listener's reaction shot
+ * - Computes continuous music-bed auto-ducking curve + 2.5s ending fade-out
+ */
+export function planMicrodramaMergeTimeline(
+  inputs: MicrodramaMergeInputClip[],
+  opts?: { editStyle?: EditStyle; dipDurationSec?: number },
+): MicrodramaMergeTimeline {
+  const editStyle: EditStyle = opts?.editStyle ?? "microdrama";
+  const dipDur = Math.max(0.15, Math.min(0.5, Number(opts?.dipDurationSec) || 0.25));
+  const clips: MicrodramaTimelineClip[] = [];
+  const subtitles: MicrodramaSubtitleCue[] = [];
+  const duckPoints: MicrodramaDuckPoint[] = [];
+
+  let cursor = 0;
+  for (let i = 0; i < inputs.length; i++) {
+    const item = inputs[i];
+    const seg = item.segment;
+    const next = i < inputs.length - 1 ? inputs[i + 1] : undefined;
+    const srcDur = Math.max(1.0, Number(item.sourceDurationSec) || (editStyle === "microdrama" ? 4.0 : 8.0));
+    const trimStartSec = Math.max(0, Math.min(Math.max(0, srcDur - 1.2), Number(seg.trimStartSec) || 0));
+    const maxAvail = Math.max(1.0, srcDur - trimStartSec);
+
+    const requestedDur =
+      editStyle === "microdrama"
+        ? clampShotDuration(
+            seg.durationSec,
+            "microdrama",
+            seg.shotType && isValidShotType(seg.shotType) ? SHOT_TYPE_CATALOG[seg.shotType].defaultDurationSec : 3.0,
+          )
+        : Number(seg.durationSec) > 0
+          ? Math.min(maxAvail, Number(seg.durationSec))
+          : maxAvail;
+
+    const playDurationSec = Math.round(Math.max(1.0, Math.min(maxAvail, requestedDur)) * 100) / 100;
+    const isLast = i === inputs.length - 1;
+    const spokenLines = seg.visualOnly ? [] : (seg.voLines ?? []).filter((l) => clean(l.text));
+    const hasDialogue = spokenLines.length > 0;
+
+    const transitionOut: ShotTransition = isLast
+      ? "cut"
+      : seg.transitionOut && isValidShotTransition(seg.transitionOut)
+        ? seg.transitionOut
+        : item.isLocationChangeAfter
+          ? "dip-black"
+          : hasDialogue
+            ? "l-cut"
+            : "cut";
+
+    const dipBlackOutSec = !isLast && transitionOut === "dip-black" ? dipDur : 0;
+
+    // L-cut overhang carries this clip's dialogue tail smoothly onto the next shot's reaction face
+    // capped by remaining source audio AND 45% of the next clip's play duration so voices never collide
+    const nextSrcMax = next ? Math.max(1.0, Number(next.sourceDurationSec) || 4.0) : 0;
+    const nextTargetDur = next
+      ? editStyle === "microdrama"
+        ? clampShotDuration(next.segment.durationSec, "microdrama", 2.8)
+        : nextSrcMax
+      : 0;
+    const remainingSrcTail = Math.max(0, srcDur - (trimStartSec + playDurationSec));
+    const desiredLCut = transitionOut === "l-cut" && !isLast ? Math.max(0.35, Math.min(1.2, Number(seg.lCutTailSec) || 0.65)) : 0;
+    const lCutAudioOverhangSec =
+      desiredLCut > 0 && next
+        ? Math.round(Math.min(desiredLCut, Math.max(0.35, remainingSrcTail > 0 ? remainingSrcTail : desiredLCut), nextTargetDur * 0.45) * 100) / 100
+        : 0;
+
+    const startSec = Math.round(cursor * 100) / 100;
+    const endSec = Math.round((startSec + playDurationSec) * 100) / 100;
+
+    clips.push({
+      id: item.id,
+      index: i + 1,
+      timelineStartSec: startSec,
+      timelineEndSec: endSec,
+      trimStartSec,
+      playDurationSec,
+      transitionOut,
+      dipBlackOutSec,
+      lCutAudioOverhangSec,
+      hasDialogue,
+      shotType: seg.shotType,
+    });
+
+    // Music-bed auto-ducking target for this clip
+    duckPoints.push({
+      timeSec: startSec,
+      gainMultiplier: hasDialogue ? 0.38 : 1.0,
+    });
+    if (dipBlackOutSec > 0) {
+      duckPoints.push({
+        timeSec: Math.max(startSec, Math.round((endSec - dipBlackOutSec * 0.5) * 100) / 100),
+        gainMultiplier: 0.18,
+      });
+    }
+
+    // Burn-in subtitle cues (with real L-cut carryover across cut boundary!)
+    if (spokenLines.length > 0) {
+      const subStart = Math.round((startSec + 0.12) * 100) / 100;
+      const subEnd = Math.round((endSec + lCutAudioOverhangSec - (lCutAudioOverhangSec > 0 ? 0.05 : 0.1)) * 100) / 100;
+      const totalWords = spokenLines.reduce((acc, l) => acc + Math.max(1, countWords(l.text)), 0);
+      const span = Math.max(0.6, subEnd - subStart);
+      let sCursor = subStart;
+      spokenLines.forEach((ln, li) => {
+        const share = Math.max(1, countWords(ln.text)) / Math.max(1, totalWords);
+        const cueEnd =
+          li === spokenLines.length - 1
+            ? subEnd
+            : Math.round((sCursor + Math.max(0.6, span * share)) * 100) / 100;
+        const cleanText = clean(ln.text);
+        subtitles.push({
+          clipId: item.id,
+          startSec: Math.round(sCursor * 100) / 100,
+          endSec: Math.max(Math.round((sCursor + 0.4) * 100) / 100, cueEnd),
+          lines: wrapSubtitleLines(cleanText, 38),
+          rawText: cleanText,
+          speaker: ln.kind === "dialogue" ? ln.speaker : undefined,
+          carriesOverCut: li === spokenLines.length - 1 && lCutAudioOverhangSec > 0.05,
+        });
+        sCursor = cueEnd + 0.04;
+      });
+    }
+
+    cursor = endSec;
+  }
+
+  const totalDurationSec = Math.round(cursor * 100) / 100;
+  if (totalDurationSec > 0) {
+    duckPoints.push({ timeSec: Math.max(0, Math.round((totalDurationSec - 2.2) * 100) / 100), gainMultiplier: 0.65 });
+    duckPoints.push({ timeSec: totalDurationSec, gainMultiplier: 0.001 });
+  }
+
+  return { clips, subtitles, duckPoints, totalDurationSec };
+}
+
+/** Korean/Indonesian/English microdrama pacing: natural speech pace (~2.4 words/sec). */
 export const VO_WORDS_PER_SECOND = 2.4;
 /** Seconds reserved for breathing room / action without speech inside one clip. */
 const VO_SILENCE_MARGIN_SEC = 1.5;
@@ -178,37 +582,52 @@ export function buildVoExtractionPrompt(params: {
   assets: StoryAsset[];
   durationSec?: number;
   storySpine?: string;
+  genre?: StoryGenre;
   genreLabel?: string;
+  editStyle?: EditStyle;
 }): { system: string; prompt: string } {
-  const budget = voWordBudget(params.durationSec ?? 8);
+  const isMicrodrama = params.editStyle === "microdrama";
+  const budget = voWordBudget(params.durationSec ?? (isMicrodrama ? 4 : 8));
+  const genreRule = getGenreRulebook(params.genre);
+  const isNarratorLed = genreRule.voiceBalance === "narrator-heavy";
+  const totalSegs = Math.max(1, params.segments.length);
   const chars = params.assets
     .filter((a) => a.category === "character")
     .map((a) => `- ${a.name}: ${clip(a.visualDesc || a.roleInScript, 120)}`)
     .join("\n");
   const segText = params.segments
-    .map((s) => `SEGMEN ${s.index} — ${s.title}${s.locationHint ? ` | ${s.locationHint}` : ""}\n${s.scriptContent.trim()}`)
+    .map(
+      (s) =>
+        `SEGMEN ${s.index}${s.visualOnly ? " [VISUAL ONLY - TANPA DIALOG]" : ""} — ${s.title}${s.locationHint ? ` | ${s.locationHint}` : ""}\n${s.scriptContent.trim()}`,
+    )
     .join("\n\n");
   return {
     system:
-      "Kamu adalah Dialogue, Narrative Continuity & Voice-Over Director untuk film pendek AI (Google Flow / Veo). Tugasmu memastikan dialog & narasi VO di seluruh segmen membentuk SATU BENANG MERAH CERITA yang runut sebab-akibat, emosional, singkat, dan muat di setiap klip video. Jawab HANYA JSON valid tanpa penjelasan.",
+      "Kamu adalah Dialogue, Narrative Continuity & Voice-Over Director untuk microdrama AI (Google Flow / Veo). Tugasmu menjaga 1 POV suara yang KONSISTEN di seluruh segmen (jangan gonta-ganti narator acak!), membentuk SATU BENANG MERAH CERITA sebab-akibat yang tajam, singkat, dan pas di tiap klip video. Jawab HANYA JSON valid tanpa penjelasan.",
     prompt: [
       `Proyek: ${params.projectName}${params.genreLabel ? ` (Tema: ${params.genreLabel})` : ""}`,
-      params.storySpine?.trim() ? `BENANG MERAH CERITA UTUH (WAJIB TERASA DARI KLIP 1 SAMPAI AKHIR):\n${params.storySpine.trim()}` : "",
+      params.storySpine?.trim() ? `BENANG MERAH CERITA UTUH (WAJIB TERASA DARI KLIP 1 SAMPAI KLIP ${totalSegs}):\n${params.storySpine.trim()}` : "",
       chars ? `Karakter:\n${chars}` : "",
-      `Naskah per segmen:\n${segText}`,
+      `Naskah per segmen (${totalSegs} segmen):\n${segText}`,
       "",
       "ATURAN KETAT RANTAI CERITA & VO:",
-      `1. Setiap segmen = 1 klip ${params.durationSec ?? 8} detik. TOTAL kata yang diucapkan per segmen MAKSIMAL ${budget} kata agar tidak terpotong oleh Veo.`,
-      "2. RANTAI SEBAB-AKIBAT: Kalimat di Segmen 2 harus merespons/melanjutkan Segmen 1, Segmen 3 memperuncing konflik, Segmen 4 menghantam klimaks, dan Segmen 5 meledakkan payoff/twist yang menyahut balik detail Segmen 1!",
-      "3. Pertahankan dialog inti dari naskah (padatkan bila terlalu panjang) dalam bahasa Indonesia lisan yang hidup dan tajam.",
-      "4. Tambahkan 1 baris narasi singkat (kind \"narration\", 5–10 kata) jika membantu menjembatani benang merah agar penonton langsung paham alurnya.",
+      `1. Setiap segmen = 1 klip ${params.durationSec ?? (isMicrodrama ? 4 : 8)} detik. TOTAL kata yang diucapkan per segmen berdialog MAKSIMAL ${isMicrodrama ? Math.min(12, Math.max(8, budget)) : budget} kata agar tidak terpotong oleh Veo.`,
+      `2. RANTAI SEBAB-AKIBAT (${totalSegs} SEGMEN): Ucapan di Segmen N+1 wajib merespons/melanjutkan langsung Segmen N hingga klimaks dan payoff/hook di Segmen ${totalSegs}!`,
+      isMicrodrama
+        ? "3. HORMATI SHOT VISUAL-ONLY (JANGAN PAKSA DIALOG DI SEMUA SHOT!): Untuk segmen bertanda `[VISUAL ONLY]` atau segmen montase/insert/reaksi diam tanpa dialog di naskah, kembalikan `lines: []` kosong agar cerita punya ruang bernapas (~30% durasi tanpa bicara)!"
+        : "3. Pertahankan dialog inti dari naskah (padatkan bila terlalu panjang) dalam bahasa Indonesia lisan yang hidup, konkret, dan alami (buang kalimat puitis abstrak).",
+      isNarratorLed
+        ? "4. KONSISTENSI SUARA DOKUMENTER: Gunakan 1 suara Narator (`kind: \"narration\"`) yang konsisten sepanjang seluruh klip (pakai `kind: \"dialogue\"` hanya saat tokoh benar-benar berucap di naskah)."
+        : "4. SATU POV SUARA MICRODRAMA (DILARANG NARATOR ACAK!): Gunakan HANYA dialog langsung antar tokoh (`kind: \"dialogue\"`). DILARANG KERAS menyelipkan baris `kind: \"narration\"` di tengah adegan kecuali naskah pengguna secara eksplisit menulis label `Narator:` — mencampur narator acak membuat Veo gonta-ganti suara wanita/pria tiap klip!",
       "5. Nama speaker WAJIB persis sama dengan nama karakter di atas. Jangan menambah tokoh baru.",
       "6. delivery = cara bicara singkat & spesifik (mis. \"berbisik panik\", \"tegas menekan\", \"terengah kaget\").",
-      "7. Kunci suara unik tiap karakter (usia, gender, warna suara) dan suara narator dalam bahasa Inggris singkat untuk SEMUA klip.",
-      "8. Isi juga `continuityNotes` (1 kalimat bahasa Inggris padat, maks 25 kata) mengunci cuaca, pencahayaan, warna ruang, kostum utama & benda benang merah agar semua klip seragam.",
+      "7. Kunci warna suara unik tiap karakter (usia, gender, pitch, tempo) dalam bahasa Inggris singkat agar IDENTIK di SEMUA klip.",
+      "8. Isi juga `continuityNotes` (1 kalimat bahasa Inggris padat, maks 28 kata) mengunci cuaca, pencahayaan, warna ruang, rambut/kostum ikonik utama tiap tokoh, dan benda benang merah agar semua klip seragam.",
       "",
       "FORMAT JSON:",
-      '{"narratorVoice":"...","continuityNotes":"Steady night rain outside window, dark moody room with warm desk lamp, protagonist keeps exact jacket and key prop","voices":[{"name":"Nama","voice":"adult male Indonesian voice, deep, calm"}],"segments":[{"index":1,"lines":[{"kind":"dialogue","speaker":"Nama","delivery":"pelan","text":"..."},{"kind":"narration","text":"..."}]}]}',
+      isNarratorLed
+        ? '{"narratorVoice":"warm authoritative adult Indonesian narrator voice","continuityNotes":"Steady warm light, consistent outfit and key prop across all clips","voices":[{"name":"Nama","voice":"adult male Indonesian voice, deep, calm"}],"segments":[{"index":1,"lines":[{"kind":"narration","delivery":"tegas","text":"..."}]}]}'
+        : '{"narratorVoice":"adult Indonesian voice matching protagonist tone","continuityNotes":"Steady warm daylight, iconic white shirt and maroon tie uniform across all clips","voices":[{"name":"Nama","voice":"young adult male Indonesian voice, tense, clear"}],"segments":[{"index":1,"lines":[{"kind":"dialogue","speaker":"Nama","delivery":"pelan menekan","text":"..."}]},{"index":2,"lines":[]}]}',
     ]
       .filter(Boolean)
       .join("\n"),
@@ -492,14 +911,23 @@ export function buildContinuityCast(assets: StoryAsset[]): ContinuityCastMember[
     .map((a) => ({ name: a.name.trim(), look: clipClean(a.visualDesc || a.roleInScript || "", 60) }));
 }
 
+const ILLUSTRATED_STYLE_RE =
+  /\b(anime|cel[- ]?shad|comic|webtoon|editorial|illustration|watercolor|gouache|2d|lineart|hand[- ]?painted)\b/i;
+
 /** Compact global film bible repeated verbatim across clips without crowding out scene action. */
 export function buildContinuityBible(sb: StoryboardData): string {
   const cast = buildContinuityCast(sb.assets ?? []);
   const castText = cast.length
     ? cast.map((c) => `${c.name}${c.look ? ` (${c.look})` : ""}`).join("; ")
     : "";
+  const styleText = clipClean(sb.visualStyle || "cinematic", 90);
+  const isIllustrated = ILLUSTRATED_STYLE_RE.test(styleText);
+  const mediumLock = isIllustrated
+    ? "consistent linework, shading, color palette & lighting"
+    : "35mm lens, identical lighting & color grade";
   const parts = [
-    `CONTINUITY LOCK: ${clipClean(sb.visualStyle || "cinematic", 90)}, ${sb.aspectRatio === "9:16" ? "9:16 vertical" : "16:9 widescreen"}, 35mm lens, identical lighting & grade.`,
+    `CONTINUITY LOCK: ${styleText}, ${sb.aspectRatio === "9:16" ? "9:16 vertical" : "16:9 widescreen"}, ${mediumLock}.`,
+    sb.genre === "history" ? "Strict historical period accuracy, zero modern anachronisms." : "",
     castText ? `Cast: ${castText}.` : "",
     clean(sb.continuityNotes) ? `Rules: ${clipClean(sb.continuityNotes ?? "", 140)}.` : "",
   ];
@@ -530,20 +958,36 @@ export function buildVoAudioDirections(
     });
 }
 
-export function arcRoleForSegment(index: number, total: number): string {
+export function arcRoleForSegment(index: number, total: number, genre?: StoryGenre): string {
+  const roles = getGenreRulebook(genre).flowArcRoles;
   if (total >= 4 && index === total) {
-    return "Final Resolution & Absolute Plot Twist";
+    return roles[4];
   }
   if (total >= 4 && index === total - 1) {
-    return "Peak Dramatic Climax";
+    return roles[3];
   }
   if (total >= 5 && index === total - 2) {
-    return "Breathless Crisis & Visual Spectacle";
+    return roles[2];
   }
   if (index === 1) {
-    return "Opening Hook & Hidden Clue";
+    return roles[0];
   }
-  return "Rising Action";
+  return roles[1];
+}
+
+const CLIP_SHOT_PROGRESSION = [
+  "Dynamic Medium-Wide Opening (establish action & space immediately)",
+  "Active Tracking / Over-the-Shoulder Medium (escalate motion & prop interaction)",
+  "Tight Medium Close-Up (heighten tension, reaction, or proof detail)",
+  "Dramatic Low/High Angle or Intense Close-Up Climax (peak energy)",
+  "Expressive Close-Up / Revealing Pull-Back Payoff (lock twist & final emotion)",
+] as const;
+
+export function shotProgressionHint(index: number, total: number): string {
+  if (total <= 1) return CLIP_SHOT_PROGRESSION[0];
+  if (index === total) return CLIP_SHOT_PROGRESSION[4];
+  const slot = Math.min(3, Math.max(0, index - 1));
+  return CLIP_SHOT_PROGRESSION[slot];
 }
 
 export interface FlowIngredientRef {
@@ -588,42 +1032,62 @@ export function buildFlowIngredientsPrompt(params: {
   const shot = segment.flowShot;
   const hasDirectedShot = Boolean(shot && clean(shot.actionPrompt));
 
-  // 1. Short visual anchor line (keep concise so Veo's top attention hits the scene choreography!)
+  // 1. Short visual anchor line + compact Character Appearance/Wardrobe lock (skipped for face-free macro/aerial inserts!)
+  const shotMeta = segment.shotType && isValidShotType(segment.shotType) ? SHOT_TYPE_CATALOG[segment.shotType] : undefined;
+  const faceFreeInsert = Boolean(shotMeta && !shotMeta.faceVisible);
+  const charIngredients = ingredients.filter((ing) => ing.category === "character");
+  const castLookLocks = faceFreeInsert
+    ? ""
+    : (
+        charIngredients.length > 0
+          ? charIngredients.slice(0, 2).map((c) => ({ name: c.name, look: clipClean(c.desc, 42) }))
+          : buildContinuityCast(sb.assets ?? [])
+              .slice(0, 2)
+              .map((c) => ({ name: c.name, look: clipClean(c.look, 42) }))
+      )
+        .filter((c) => c.name && c.look)
+        .map((c) => `${c.name} (${c.look})`)
+        .join("; ");
+
+  const shotFramingPrefix = shotMeta ? `Shot grammar (${shotMeta.id}): ${shotMeta.cameraDirective}. ` : "";
+
   if (deliveryMode === "relay-frame") {
     const startCue = hasDirectedShot && clean(shot?.startPose)
       ? ` (${clean(shot!.startPose).replace(/\.$/, "")})`
       : "";
     lines.push(
-      `Continue seamlessly in one unbroken ${durationSec}-second cinematic shot directly from the attached starting frame${startCue}, keeping identical faces, outfits, room, and lighting.`,
+      `Continue seamlessly in one unbroken ${durationSec}-second shot from the attached starting frame${startCue}, identical faces, outfits, room, lighting & style.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
     );
   } else if (ingredients.length > 0) {
     const refNames = ingredients
       .map((ing) => `${CATEGORY_EN[ing.category] || "Ref"}: ${ing.name}`)
       .join(", ");
     lines.push(
-      `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${refNames}) in one unbroken ${durationSec}-second cinematic shot.`,
+      `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${refNames}) in one unbroken ${durationSec}-second shot.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
     );
   } else {
-    lines.push(`Render one unbroken ${durationSec}-second cinematic shot with consistent character faces, outfits, and lighting.`);
+    lines.push(
+      `Render one unbroken ${durationSec}-second shot with identical faces, outfits, and lighting.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
+    );
   }
 
-  // 2. Scene bridge + Front-loaded single-take physical choreography
+  // 2. Scene bridge + Front-loaded single-take physical choreography (continuous living motion, zero frozen posing!)
   if (hasDirectedShot && shot) {
     if (prevSegment && !isSameLocation(prevSegment, segment)) {
       lines.push(
-        `Continuity from previous clip: keep identical faces and outfits as the story moves into ${location || segment.title}.`,
+        `Continuity from previous clip: identical faces, outfits, and art style entering ${location || segment.title}.`,
       );
     }
     const startPart =
       deliveryMode !== "relay-frame" && clean(shot.startPose)
-        ? `Starts on: ${clean(shot.startPose).replace(/\.$/, "")}.`
+        ? `Starts mid-motion: ${clean(shot.startPose).replace(/\.$/, "")}.`
         : "";
     const actionPart = clean(shot.actionPrompt).replace(/\.?$/, ".");
     const endPart = clean(shot.endPose)
-      ? `Ends holding on: ${clean(shot.endPose).replace(/\.$/, "")}.`
+      ? `Continuous motion ending on: ${clean(shot.endPose).replace(/\.$/, "")}.`
       : params.nextSegment
-        ? "Hold the final frame steadily for seamless handoff."
-        : "Hold a lingering, conclusive final shot.";
+        ? `Continuous motion through second ${durationSec} for seamless handoff.`
+        : "Finish on a crisp emotional payoff beat.";
     lines.push([startPart, actionPart, endPart].filter(Boolean).join(" "));
   } else {
     if (prevSegment) {
@@ -632,8 +1096,8 @@ export function buildFlowIngredientsPrompt(params: {
         : clipClean(buildVisualBeats(prevSegment, 2).slice(-1)[0] || prevSegment.title, 100);
       lines.push(
         isSameLocation(prevSegment, segment)
-          ? `Direct continuation: this clip starts at the exact moment the previous clip ended (${prevAnchor}) — same room, lighting, positions, and outfits.`
-          : `Continuity from previous clip: keep identical faces and outfits as the story moves into ${location || segment.title}.`,
+          ? `Direct continuation: this clip starts at the exact moment the previous clip ended (${prevAnchor}), same room, lighting, positions, and outfits.`
+          : `Continuity from previous clip: keep identical faces, outfits, and art style as the story moves into ${location || segment.title}.`,
       );
     }
 
@@ -651,95 +1115,164 @@ export function buildFlowIngredientsPrompt(params: {
       const pureAction = clipClean(stripSpokenText(segment.scriptContent || segment.title), 280);
       const settingCue = [location, timeOfDay].filter(Boolean).join(", ");
       lines.push(
-        `Single unbroken camera take${settingCue ? ` (${settingCue})` : ""}, smooth motivated push-in, no jump cuts: ${pureAction}.${params.nextSegment ? " Hold the final frame steadily so the next clip continues seamlessly." : " End on a lingering, conclusive final shot."}`,
+        `Single unbroken camera take${settingCue ? ` (${settingCue})` : ""}, continuous active choreography across all ${durationSec} seconds, smooth motivated camera motion, no static posing: ${pureAction}.${params.nextSegment ? " End mid-beat ready to cut straight into the next clip." : " End on a strong conclusive visual beat."}`,
       );
     }
   }
 
-  // 3. Spoken Indonesian VO / Dialogue + concrete SFX
-  const voLines = segment.voLines ?? [];
+  // 3. Spoken Indonesian VO / Dialogue + clean foley ONLY (honor visualOnly montage/insert shots with ZERO forced speech!)
+  const voLines = segment.visualOnly ? [] : (segment.voLines ?? []);
   let directions: string[] = [];
   if (voLines.length > 0) {
     directions = buildVoAudioDirections(voLines, sb.voiceCast ?? [], sb.narratorVoice);
-  } else if (params.legacyBeats?.some((b) => clean(b.dialogue))) {
+  } else if (!segment.visualOnly && params.legacyBeats?.some((b) => clean(b.dialogue))) {
     directions = params.legacyBeats
       .filter((b) => clean(b.dialogue))
       .map((b) => `Spoken Indonesian dialogue with natural lip-sync: "${clean(b.dialogue)}".`);
-  } else {
+  } else if (!segment.visualOnly) {
     const fallback = extractVoLinesFromSegment(segment, sb.assets ?? []);
     directions = buildVoAudioDirections(fallback, sb.voiceCast ?? [], sb.narratorVoice);
   }
   lines.push(...directions);
 
+  const genreRule = getGenreRulebook(sb.genre);
   const sfxCue = clean(shot?.sfx);
   lines.push(
     directions.length > 0
-      ? `Audio: speak only the Indonesian lines above with clear lip-sync${sfxCue ? `; SFX: ${sfxCue}` : "; realistic room ambience"}.`
-      : `Audio: no spoken dialogue; ${sfxCue ? `SFX: ${sfxCue}` : "realistic atmospheric sound effects and subtle score"}.`,
+      ? `Audio: speak only above Indonesian lines with clear lip-sync${sfxCue ? `; SFX: ${sfxCue}` : `; ${clipClean(genreRule.flowSoundStyle, 95)}`}; NO background music or score.`
+      : `Audio: no spoken dialogue; ${sfxCue ? `SFX: ${sfxCue}` : clipClean(genreRule.flowSoundStyle, 105)}; NO background music or score.`,
   );
 
-  // 4. Compact Continuity Bible + Arc cue + negative guardrails
+  // 4. Compact Continuity Bible + Genre-aware Arc cue + negative guardrails
+  const historyGuard =
+    sb.genre === "history"
+      ? ", modern clothes, smartphones, LED/electric lights, modern vehicles, anachronisms"
+      : "";
   lines.push(
-    `Clip ${segment.index}/${total} (${arcRoleForSegment(segment.index, total)}). ${buildContinuityBible(sb)} Avoid: unrelated location changes, jump cuts, extra characters, outfit/face morphing, on-screen text, subtitles.`,
+    `Clip ${segment.index}/${total} (${arcRoleForSegment(segment.index, total, sb.genre)}). ${buildContinuityBible(sb)} Avoid: unrelated location changes, jump cuts, background music, voice switching, art style shifts, frozen staring, extra characters, outfit/face morphing, on-screen text, subtitles${historyGuard}.`,
   );
 
   return lines.join(" ");
 }
 
 /**
- * Builds ONE Gemini AI Shot-Director prompt that reads ALL segments together and compiles
+ * Builds ONE Gemini AI Shot-Director prompt that reads segments together (or a batch of segments
+ * with seamless cross-batch endPose continuity for 10-20 segment microdramas) and compiles
  * tightly chained, 100% filmable English single-take Veo 3.1 choreography (startPose -> actionPrompt -> endPose)
- * so every clip flows logically in one unbroken story thread without jumps or abstract backstory.
+ * tailored to the project's exact genre rulebook, visual style, and locked living character traits.
  */
 export function buildFlowDirectorPromptsPrompt(params: {
   projectName: string;
   sb: StoryboardData;
   segments: StorySegment[];
   durationSec?: number;
+  totalSegmentsOverride?: number;
+  previousBatchEndPose?: string;
+  previousBatchLocationHint?: string;
 }): { system: string; prompt: string } {
   const dur = params.durationSec ?? 8;
+  const totalSegs = Math.max(params.segments.length, params.totalSegmentsOverride ?? params.segments.length);
+  const genreRule = getGenreRulebook(params.sb.genre);
   const assetsList = (params.sb.assets ?? [])
-    .map((a) => `- [${a.category.toUpperCase()}] ${a.name}: ${clip(a.visualDesc || a.roleInScript, 150)}`)
+    .map((a) => {
+      const p = a.anchorProfile;
+      const traits =
+        a.category === "character" && p
+          ? [
+              p.personality ? `personality: ${p.personality}` : "",
+              p.signatureGestures ? `gestures: ${p.signatureGestures}` : "",
+            ]
+              .filter(Boolean)
+              .join("; ")
+          : "";
+      return `- [${a.category.toUpperCase()}${a.isAnchor ? " ANCHOR" : ""}] ${a.name}: ${clip(a.visualDesc || a.roleInScript, 150)}${traits ? ` | Living traits: ${traits}` : ""}`;
+    })
     .join("\n");
   const segList = params.segments
     .map((s, idx) => {
       const vo = (s.voLines ?? [])
         .map((l) => (l.kind === "narration" ? `VO: "${l.text}"` : `${l.speaker || "Tokoh"}: "${l.text}"`))
         .join(" | ");
+      const sameAsPrevBatch =
+        idx === 0 &&
+        Boolean(params.previousBatchEndPose) &&
+        Boolean(params.previousBatchLocationHint) &&
+        isSameLocationHint(params.previousBatchLocationHint, s.locationHint);
       const relayTag =
         idx === 0
-          ? "OPENING (Ingredients)"
+          ? sameAsPrevBatch
+            ? `SAME LOCATION, DIRECT ESTAFET FROM CLIP ${s.index - 1}'S FINAL FRAME`
+            : s.index === 1
+              ? "OPENING (Ingredients)"
+              : "LOCATION TRANSITION (Ingredients)"
           : isSameLocation(params.segments[idx - 1], s)
-            ? `SAME LOCATION — DIRECT ESTAFET FROM CLIP ${idx}'S FINAL FRAME`
+            ? `SAME LOCATION, DIRECT ESTAFET FROM CLIP ${params.segments[idx - 1].index}'S FINAL FRAME`
             : "LOCATION TRANSITION (Ingredients)";
-      return `CLIP ${s.index}/${params.segments.length} [${relayTag}] — ${s.title}${s.locationHint ? ` | ${s.locationHint}` : ""}\nScript: ${s.scriptContent.trim()}${vo ? `\nSpoken Indonesian: ${vo}` : ""}`;
+      const arcRole = arcRoleForSegment(s.index, totalSegs, params.sb.genre);
+      const framingTarget = shotProgressionHint(s.index, totalSegs);
+      return `CLIP ${s.index}/${totalSegs} [${relayTag}] | Beat: ${arcRole} | Framing Target: ${framingTarget} | ${s.title}${s.locationHint ? ` | ${s.locationHint}` : ""}\nScript: ${s.scriptContent.trim()}${vo ? `\nSpoken Indonesian: ${vo}` : ""}`;
     })
     .join("\n\n");
 
+  const mid1 = Math.max(2, Math.round(dur * 0.35));
+  const mid2 = Math.max(mid1 + 1, Math.round(dur * 0.72));
+  const isMicrodrama = params.sb.editStyle === "microdrama";
+  const shotCatalogHint = isMicrodrama
+    ? [
+        "MICRODRAMA SHOT GRAMMAR (PICK EXACT `shotType`, `durationSec`, `transitionOut`, `visualOnly` PER SHOT):",
+        "- `two-shot` (2.2-4.2s): medium two-shot showing both characters & body language.",
+        "- `dialogue-ots` (2.2-4.2s): over-the-shoulder close-up on speaking character (use `transitionOut: \"l-cut\"` so voice carries onto listener's face!).",
+        "- `reaction-cu` (1.8-4.4s): intimate close-up on listener's face catching micro-expression / emotional turn.",
+        "- `insert-macro` (1.5-2.8s, visualOnly: true): tight macro on hands, prop, footsteps, or physical detail ONLY (NO face in frame — prevents face drift!).",
+        "- `establishing-aerial` (1.5-2.5s, visualOnly: true): wide or top-down shot introducing a new location (use `transitionOut: \"dip-black\"` ONLY on the shot right BEFORE a location change!).",
+        "- `tracking-action` (1.8-3.2s, visualOnly: true): energetic side-tracking shot with natural motion blur.",
+        "- `end-hook` (3.8-4.8s): lingering close-up reaction shot on the final clip after the cliffhanger question/line.",
+        "PACING RULE: Alternate shot scales every cut (never repeat identical framing twice in a row), keep ~25-35% of shots as `visualOnly: true` inserts/reactions/action so the film breathes, and make EVERY single shot focus on ONE clear visual beat (not crammed!).",
+      ].join("\n")
+    : "";
+
   return {
-    system:
-      "You are an elite Film Director & Veo 3.1 Cinematographer specializing in seamless multi-clip AI short films. Your job is to turn a multi-segment Indonesian story into ONE unbroken narrative chain of 100% concrete, filmable ENGLISH single-take shot choreography so Veo executes the exact plot & story thread without jumping, skipping beats, or reverting to static portrait poses. Reply ONLY with valid JSON.",
+    system: `You are an elite Microdrama Film Director & Veo 3.1 Cinematographer specializing in ${genreRule.label} vertical/cinematic short films for Google Flow. Your job is to turn a multi-segment Indonesian script into ONE unbroken narrative chain of 100% concrete, filmable ENGLISH single-take shot choreography${isMicrodrama ? " with crisp 2-4.5s microdrama shot grammar (shot-reverse-shot, L-cuts, face-free inserts, and emotional reaction close-ups)" : " with continuous 3-beat motion per clip"} so Veo NEVER produces frozen statues, random character drift, or choppy jump cuts. Reply ONLY with valid JSON.`,
     prompt: [
       `Film Title: ${params.projectName}`,
-      params.sb.storySpine ? `Master Story Thread (Benang Merah — EVERY clip must visibly advance this exact arc): ${params.sb.storySpine}` : "",
-      `Visual Style: ${params.sb.visualStyle}`,
+      `Editing Mode: ${isMicrodrama ? "MICRODRAMA FAST-CUT (1 segment = 1 crisp 1.8-4.8s shot, 4s Flow clip trimmed in final edit)" : `CLASSIC CONTINUOUS (${dur}s per clip)`}`,
+      `Genre / Theme: ${genreRule.label} (${genreRule.voiceBalanceLabel})`,
+      `Genre Camera Grammar: ${genreRule.flowCameraStyle}`,
+      `Genre Lighting Direction: ${genreRule.flowLightingStyle}`,
+      `Genre Sound Design (ambient & foley ONLY, NEVER background music): ${genreRule.flowSoundStyle}`,
+      params.sb.storySpine ? `Master Story Thread (Benang Merah, EVERY clip must visibly advance this exact arc): ${params.sb.storySpine}` : "",
+      `Visual Style (MUST stay 100% identical across every clip): ${params.sb.visualStyle}`,
       params.sb.continuityNotes ? `Continuity Rules: ${params.sb.continuityNotes}` : "",
       assetsList ? `Locked Reference Assets:\n${assetsList}` : "",
+      params.previousBatchEndPose
+        ? `PREVIOUS BATCH FINAL FRAME (Clip ${(params.segments[0]?.index ?? 2) - 1} ended on): ${params.previousBatchEndPose}`
+        : "",
+      shotCatalogHint ? `\n${shotCatalogHint}` : "",
       "",
-      `ALL ${params.segments.length} CLIPS (${dur}s each — must play as ONE seamless continuous short film):`,
+      `CLIPS TO DIRECT (${params.segments.length} clips in this batch out of ${totalSegs} total, ${dur}s source clip each):`,
       segList,
       "",
-      "CRITICAL VEO 3.1 STORY & CONTINUITY DIRECTING RULES:",
-      `1. Write startPose, actionPrompt, endPose, and sfx in crisp, concrete, filmable CINEMATIC ENGLISH (zero Indonesian prose inside actionPrompt — spoken Indonesian dialogue is added automatically). Write \`storyGoal\` in 1 short Indonesian phrase (6–12 words) stating how this clip advances the Benang Merah.`,
-      `2. NO STATIC ASSET POSING / NO SLIDESHOW: NEVER let characters stand still posing at the camera like their reference sheets! Within the first 1 second of every clip, characters MUST already be mid-motion performing a concrete plot action (lunging, opening/sliding/handing a key prop, reacting intensely, running, turning sharply).`,
-      `3. ONE UNBROKEN SINGLE CAMERA TAKE per ${dur}-second clip. NEVER write cuts, flashbacks, montages, or "cut to" inside one clip. Use one smooth, motivated camera movement (slow dolly push-in, tracking two-shot, steady handheld pan).`,
-      "4. STRICT PHYSICAL BATON-PASS & 180-DEGREE BLOCKING: For every clip marked SAME LOCATION, Clip N's `startPose` MUST visually equal Clip N-1's `endPose` (same exact left/right screen positions, same prop in the same hand, same lighting & room layout!).",
-      "5. SHOW, DON'T TELL (ZERO ABSTRACT BACKSTORY OR TINY TEXT): Never write unfilmable lore or microscopic text/initials Veo cannot render. Convert EVERY plot clue and plot twist into unmistakable visual actions, prop interactions, expressions, and lighting shifts!",
-      "6. KEEP `actionPrompt` TIGHT: 50 to 75 English words ONLY — dense with concrete physical motion, prop interaction, facial emotion, and camera motion so Veo hits every story beat cleanly.",
-      "7. Reference characters ONLY by their exact asset names above. Keep exact same outfits & key thread prop throughout.",
+      "CRITICAL VEO 3.1 MICRODRAMA & CONTINUITY DIRECTING RULES:",
+      `1. Write startPose, actionPrompt, endPose, and sfx in crisp, concrete, filmable CINEMATIC ENGLISH (zero Indonesian prose inside actionPrompt; spoken Indonesian dialogue is added automatically). Write \`storyGoal\` in 1 short Indonesian phrase (6-12 words) stating how this clip advances the Benang Merah.`,
+      isMicrodrama
+        ? `2. CRISP SINGLE-BEAT MICRODRAMA ACTION (ZERO FROZEN STATUES!): Each shot lasts 1.8-4.8s in the final cut (generated as a ${dur}s clip). Fill EVERY second with continuous natural physical motion, eye movement, prop touch, or camera drift from 0s to ${dur}s so there is zero dead air.`
+        : `2. 3-MICRO-BEAT CONTINUOUS MOTION (ZERO FROZEN STATUES!): Structure every ${dur}s \`actionPrompt\` as 3 unbroken physical beats (0-${mid1}s active trigger/continuation -> ${mid1}-${mid2}s clear physical reaction, prop interaction, or lip-synced speaking turn -> ${mid2}-${dur}s forward momentum gesture or movement carrying straight into the next clip). NEVER let a character stop moving and stare blankly for 5 seconds!`,
+      `3. NO STATIC ASSET POSING / NO SLIDESHOW / NO IDENTICAL SHOTS: Follow each clip's Framing Target above and start characters mid-motion within the first 0.5 seconds.`,
+      `4. LIVING CHARACTER ACTING & EXACT ACTION MATCH: Incorporate each anchored character's exact living traits, facial expressions, and signature gestures. If the script/VO mentions an action (e.g. singing, playing piano, grabbing a letter, confronting someone), the character MUST visibly perform that exact physical action on screen!`,
+      `5. ONE UNBROKEN SINGLE CAMERA TAKE per ${dur}-second clip. NEVER write cuts, flashbacks, montages, or "cut to" inside one clip. Use one smooth, motivated camera movement matching the ${genreRule.label} Camera Grammar above.`,
+      "6. STRICT PHYSICAL BATON-PASS & 180-DEGREE BLOCKING: For every clip marked SAME LOCATION, keep consistent screen-left/screen-right positions, lighting, wardrobe, and prop placement.",
+      "7. SHOW, DON'T TELL (ZERO ABSTRACT PROSE OR TINY TEXT): Never write unfilmable metaphors ('doubt squeezes his chest', 'his soul erupts') or microscopic text. Convert EVERY emotion, plot clue, and twist into concrete body motion, prop interaction, facial expression, and lighting shifts.",
+      params.sb.genre === "history"
+        ? "8. STRICT HISTORICAL ANTI-ANACHRONISM: Every garment, tool, light source, and background detail MUST belong strictly to the script's historical era (zero modern clothes, phones, cars, asphalt, or LED lights)."
+        : isMicrodrama
+          ? "8. KEEP `actionPrompt` CRISP: 35 to 60 English words ONLY, focused tightly on ONE visual beat + camera motion for clean fast-cut microdrama editing."
+          : `8. KEEP \`actionPrompt\` TIGHT: 50 to 75 English words ONLY, dense with concrete 3-beat physical choreography, facial emotion, and camera motion so Veo executes the full ${dur}s smoothly.`,
+      "9. Reference characters ONLY by their exact asset names above. Keep exact same outfits, hair, and key thread prop throughout. In `sfx`, write ONLY realistic room ambience & physical foley (NEVER write 'music', 'piano score', or 'soundtrack').",
       "",
       "STRICT JSON OUTPUT FORMAT:",
-      '{"segments":[{"index":1,"storyGoal":"6-12 kata Indonesia: peran klip ini memajukan benang merah cerita","startPose":"10-18 word visual start frame","actionPrompt":"50-75 word single-take concrete physical choreography + camera movement in English","endPose":"10-18 word held final frame handing off to next clip","sfx":"concise ambient & foley sounds"}]}',
+      isMicrodrama
+        ? '{"segments":[{"index":1,"shotType":"two-shot|dialogue-ots|reaction-cu|insert-macro|establishing-aerial|tracking-action|end-hook","durationSec":2.8,"transitionOut":"cut|l-cut|dip-black","visualOnly":false,"storyGoal":"6-12 kata Indonesia","startPose":"10-16 word visual start frame","actionPrompt":"35-60 word single-take concrete physical motion + camera movement in English","endPose":"10-16 word active final frame","sfx":"ambient & foley only (no music)"}]}'
+        : '{"segments":[{"index":1,"storyGoal":"6-12 kata Indonesia: peran klip ini memajukan benang merah cerita","startPose":"10-18 word visual start frame","actionPrompt":"50-75 word single-take 3-beat continuous physical choreography + camera movement in English","endPose":"10-18 word active final frame handing off to next clip","sfx":"concise ambient & foley sounds only (no music)"}]}',
     ]
       .filter(Boolean)
       .join("\n"),
@@ -764,19 +1297,160 @@ export function parseFlowDirectorPromptsResponse(
   const list = Array.isArray((parsed as { segments?: unknown }).segments)
     ? ((parsed as { segments: Array<Record<string, unknown>> }).segments)
     : [];
-  const byIdx = new Map<number, FlowShotSpec>();
+  const byIdx = new Map<
+    number,
+    {
+      flowShot: FlowShotSpec;
+      shotType?: ShotType;
+      durationSec?: number;
+      transitionOut?: ShotTransition;
+      visualOnly?: boolean;
+    }
+  >();
   for (const item of list) {
     const idx = Number(item?.index);
     const actionPrompt = clean(String(item?.actionPrompt ?? ""));
     if (!Number.isFinite(idx) || !actionPrompt) continue;
+    const rawShotType = clean(String(item?.shotType ?? "")).toLowerCase();
+    const rawTrans = clean(String(item?.transitionOut ?? "")).toLowerCase();
+    const rawDur = Number(item?.durationSec);
     byIdx.set(idx, {
-      storyGoal: clean(String(item?.storyGoal ?? "")) || undefined,
-      startPose: clean(String(item?.startPose ?? "")),
-      actionPrompt,
-      endPose: clean(String(item?.endPose ?? "")),
-      sfx: clean(String(item?.sfx ?? "")) || undefined,
+      flowShot: {
+        storyGoal: clean(String(item?.storyGoal ?? "")) || undefined,
+        startPose: clean(String(item?.startPose ?? "")),
+        actionPrompt,
+        endPose: clean(String(item?.endPose ?? "")),
+        sfx: clean(String(item?.sfx ?? "")) || undefined,
+      },
+      shotType: isValidShotType(rawShotType) ? rawShotType : undefined,
+      durationSec: Number.isFinite(rawDur) && rawDur >= 1.2 && rawDur <= 10 ? Math.round(rawDur * 10) / 10 : undefined,
+      transitionOut: isValidShotTransition(rawTrans) ? rawTrans : undefined,
+      visualOnly: typeof item?.visualOnly === "boolean" ? item.visualOnly : undefined,
     });
   }
   if (byIdx.size === 0) return null;
-  return segments.map((seg) => (byIdx.has(seg.index) ? { ...seg, flowShot: byIdx.get(seg.index) } : seg));
+  return segments.map((seg) => {
+    const entry = byIdx.get(seg.index);
+    if (!entry) return seg;
+    return {
+      ...seg,
+      flowShot: entry.flowShot,
+      ...(entry.shotType ? { shotType: entry.shotType } : {}),
+      ...(entry.durationSec !== undefined ? { durationSec: entry.durationSec } : {}),
+      ...(entry.transitionOut ? { transitionOut: entry.transitionOut } : {}),
+      ...(entry.visualOnly !== undefined ? { visualOnly: entry.visualOnly } : {}),
+    };
+  });
+}
+
+export interface FlowClipAudit {
+  ok: boolean;
+  wordCount: number;
+  voWords: number;
+  voBudget: number;
+  warnings: string[];
+}
+
+const INDONESIAN_ACTION_LEAK_RE =
+  /\b(kemudian|berjalan|menatap|sambil|dengan|terlihat|sebuah|ketika|tiba-tiba|langsung|berlari|berteriak|membuka|memegang)\b/i;
+
+const STATIC_POSE_ACTION_RE =
+  /\b(stands?\s+(?:still|frozen|motionless)|freezes?\s+motionless|stares?\s+blankly|remains?\s+frozen)\b/i;
+
+/**
+ * Deterministic pre-render audit for a Google Flow clip so weak, static, over-long, or
+ * Indonesian-leaked prompts are caught before spending a Veo generation.
+ */
+export function auditFlowClipPlan(params: {
+  prompt: string;
+  segment?: StorySegment;
+  durationSec: number;
+  imageCount: number;
+  isRelayTarget?: boolean;
+  hasRelayFrame?: boolean;
+}): FlowClipAudit {
+  const warnings: string[] = [];
+  const wordCount = countWords(params.prompt);
+  const voStat = voBudgetStatus(params.segment?.voLines, params.durationSec);
+
+  if (!params.segment?.flowShot?.actionPrompt?.trim()) {
+    warnings.push("Belum disutradarai AI (EN): klik 'Susun Prompt Sutradara Veo' agar aksi lebih konkret.");
+  } else {
+    const unquotedAction = params.segment.flowShot.actionPrompt.replace(/["“][^"”]*["”]/g, " ");
+    if (INDONESIAN_ACTION_LEAK_RE.test(unquotedAction)) {
+      warnings.push("Terdeteksi kata Indonesia di actionPrompt EN; susun ulang agar Veo tidak salah tafsir gerak.");
+    }
+    if (STATIC_POSE_ACTION_RE.test(unquotedAction)) {
+      warnings.push("Aksi terdeteksi statis/diam membeku; tambahkan gerak fisik berantai 3 micro-beat.");
+    }
+  }
+  if (wordCount > 310) {
+    warnings.push(`Prompt terlalu padat (${wordCount} kata > 310); Veo bisa mengabaikan instruksi akhir.`);
+  } else if (wordCount < 30) {
+    warnings.push(`Prompt terlalu pendek (${wordCount} kata); tambahkan aksi fisik & gerakan kamera.`);
+  }
+  if (voStat.over) {
+    warnings.push(`VO/Dialog kepanjangan (${voStat.words}/${voStat.budget} kata untuk ${params.durationSec} dtk).`);
+  }
+  if (params.isRelayTarget && !params.hasRelayFrame && params.imageCount === 0) {
+    warnings.push("Menunggu Frame Akhir klip sebelumnya (Estafet) atau gambar aset ACC.");
+  } else if (!params.isRelayTarget && params.imageCount === 0) {
+    warnings.push("Belum ada gambar aset ACC terpasang di klip ini.");
+  }
+
+  return {
+    ok: warnings.length === 0,
+    wordCount,
+    voWords: voStat.words,
+    voBudget: voStat.budget,
+    warnings,
+  };
+}
+
+function formatSrtTimestamp(totalSeconds: number): string {
+  const ms = Math.max(0, Math.round(totalSeconds * 1000));
+  const hh = Math.floor(ms / 3_600_000);
+  const mm = Math.floor((ms % 3_600_000) / 60_000);
+  const ss = Math.floor((ms % 60_000) / 1000);
+  const rem = ms % 1000;
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")},${String(rem).padStart(3, "0")}`;
+}
+
+/** Exports clean `.srt` subtitle tracks timed to per-shot durationSec (or uniform durationSecPerClip) with optional L-cut carryover. */
+export function buildFlowSegmentsSrt(segments: StorySegment[], durationSecPerClip: number): string {
+  const fallbackDur = Math.max(2, Number(durationSecPerClip) || 8);
+  const blocks: string[] = [];
+  let cueIndex = 1;
+  let cursorBase = 0;
+
+  segments.forEach((seg, idx) => {
+    const clipDur = Number(seg.durationSec) > 0 ? Math.max(1.2, Number(seg.durationSec)) : fallbackDur;
+    const isLast = idx === segments.length - 1;
+    const lCutExtra = !isLast && seg.transitionOut === "l-cut" ? Math.max(0, Math.min(1.2, Number(seg.lCutTailSec) || 0.6)) : 0;
+    const startBase = cursorBase;
+    cursorBase += clipDur;
+
+    const lines = seg.visualOnly ? [] : (seg.voLines ?? []).filter((l) => clean(l.text));
+    if (lines.length === 0) return;
+
+    const pad = clipDur >= 4 ? 0.25 : 0.12;
+    const endLimit = startBase + clipDur + lCutExtra - (lCutExtra > 0 ? 0.05 : pad);
+    const usable = Math.max(0.6, endLimit - (startBase + pad));
+    const totalWords = lines.reduce((sum, l) => sum + Math.max(1, countWords(l.text)), 0);
+    let cursor = startBase + pad;
+
+    lines.forEach((line, li) => {
+      const share = Math.max(1, countWords(line.text)) / Math.max(1, totalWords);
+      const dur = li === lines.length - 1 ? endLimit - cursor : Math.max(0.6, usable * share);
+      const end = Math.min(endLimit, cursor + Math.max(0.45, dur));
+      const prefix = line.kind === "dialogue" && line.speaker?.trim() ? `${line.speaker.trim()}: ` : "";
+      blocks.push(
+        `${cueIndex}\n${formatSrtTimestamp(cursor)} --> ${formatSrtTimestamp(end)}\n${prefix}${clean(line.text)}`,
+      );
+      cueIndex += 1;
+      cursor = end + 0.05;
+    });
+  });
+
+  return blocks.length > 0 ? `${blocks.join("\n\n")}\n` : "";
 }

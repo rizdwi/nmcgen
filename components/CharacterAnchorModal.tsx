@@ -7,7 +7,6 @@ import type {
   CharacterAnchorGender,
   CharacterAnchorHairStyle,
   CharacterAnchorJacket,
-  CharacterAnchorModelStyle,
   CharacterAnchorProfile,
   CharacterAnchorProp,
   CharacterAnchorRole,
@@ -15,12 +14,14 @@ import type {
   StoryAsset,
 } from "@/lib/types";
 import { uid } from "@/lib/presets";
+import { compressImageForStorage } from "@/lib/imageUtils";
+import { fileToDataUrl } from "@/lib/storage";
+import { getSelectedAssetImage } from "@/lib/storyboard";
 import {
   ANCHOR_ACCESSORY_OPTIONS,
   ANCHOR_BODY_BUILD_OPTIONS,
   ANCHOR_HAIR_OPTIONS,
   ANCHOR_JACKET_OPTIONS,
-  ANCHOR_MODEL_STYLE_OPTIONS,
   ANCHOR_PROP_OPTIONS,
   ANCHOR_SKIN_OPTIONS,
   buildAnchorVisualDescription,
@@ -33,11 +34,7 @@ import {
   saveCharacterAnchorToLibrary,
   type SavedCharacterAnchor,
 } from "@/lib/characterAnchor";
-import {
-  createCharacterPreviewStage,
-  type CharacterPreviewController,
-} from "@/lib/story3dRuntime";
-import { CheckIcon, CloseIcon, RefreshIcon, SparklesIcon, TrashIcon } from "./Icons";
+import { CheckIcon, CloseIcon, RefreshIcon, SparklesIcon, TrashIcon, UploadIcon } from "./Icons";
 
 export interface CharacterAnchorSaveDraft {
   id: string;
@@ -56,32 +53,6 @@ interface CharacterAnchorModalProps {
   onSave: (draft: CharacterAnchorSaveDraft) => void;
 }
 
-const PREVIEW_EMOTIONS = [
-  { id: "neutral", label: "Netral" },
-  { id: "curious", label: "Penasaran" },
-  { id: "shock", label: "Kaget" },
-  { id: "fear", label: "Takut" },
-  { id: "happy", label: "Senyum" },
-  { id: "menace", label: "Tegang" },
-] as const;
-
-const VOICE_PITCH_OPTIONS = [
-  { value: "-22Hz", label: "Sangat Berat (-22Hz)" },
-  { value: "-16Hz", label: "Berat / Sesepuh (-16Hz)" },
-  { value: "-8Hz", label: "Rendah Dewasa (-8Hz)" },
-  { value: "-2Hz", label: "Natural Pria (-2Hz)" },
-  { value: "+0Hz", label: "Natural Standar (0Hz)" },
-  { value: "+3Hz", label: "Ringan / Cerah (+3Hz)" },
-];
-
-const VOICE_RATE_OPTIONS = [
-  { value: "-6%", label: "Pelan (-6%)" },
-  { value: "+0%", label: "Normal (0%)" },
-  { value: "+4%", label: "Sedikit Cepat (+4%)" },
-  { value: "+8%", label: "Lincah (+8%)" },
-  { value: "+12%", label: "Tegas Cepat (+12%)" },
-];
-
 const PRESET_DEFAULT_NAMES = new Set(CHARACTER_ANCHOR_PRESETS.map((p) => p.defaultName.toLowerCase()));
 
 export default function CharacterAnchorModal({
@@ -96,45 +67,15 @@ export default function CharacterAnchorModal({
   const [profile, setProfile] = useState<CharacterAnchorProfile>(() => createBlankAnchorProfile("init"));
   const [isPrimaryAnchor, setIsPrimaryAnchor] = useState<boolean>(true);
   const [customVisualDesc, setCustomVisualDesc] = useState<string>("");
-  const [capturedPreview, setCapturedPreview] = useState<string>("");
+  const [refPhotoDataUrl, setRefPhotoDataUrl] = useState<string>("");
   const [library, setLibrary] = useState<SavedCharacterAnchor[]>([]);
   const [libraryMsg, setLibraryMsg] = useState<string>("");
+  const photoInputRef = useRef<HTMLInputElement>(null);
 
-  const [previewEmotion, setPreviewEmotion] = useState<string>("neutral");
-  const [previewTalking, setPreviewTalking] = useState<boolean>(false);
-  const [autoRotate, setAutoRotate] = useState<boolean>(true);
-  const [manualYaw, setManualYaw] = useState<number>(0.18);
-  const [stageError, setStageError] = useState<string>("");
-  const [stageReady, setStageReady] = useState<boolean>(false);
-
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const previewCtrlRef = useRef<CharacterPreviewController | null>(null);
-  const draggingRef = useRef<{ active: boolean; lastX: number }>({ active: false, lastX: 0 });
-  const previewOptsRef = useRef({
-    emotion: previewEmotion,
-    prop: profile.signatureProp || "none",
-    talking: previewTalking,
-    autoRotate,
-    manualYaw,
-  });
-  previewOptsRef.current = {
-    emotion: previewEmotion,
-    prop: profile.signatureProp || "none",
-    talking: previewTalking,
-    autoRotate,
-    manualYaw,
-  };
-
-  // Hydrate editor whenever modal opens or target asset changes
   useEffect(() => {
     if (!open) return;
     setLibrary(loadSavedCharacterAnchors());
     setLibraryMsg("");
-    setStageError("");
-    setPreviewEmotion("neutral");
-    setPreviewTalking(false);
-    setAutoRotate(true);
-    setManualYaw(0.18);
 
     if (initialAsset) {
       setAssetId(initialAsset.id);
@@ -142,9 +83,8 @@ export default function CharacterAnchorModal({
       setRoleInScript(initialAsset.roleInScript || "");
       setProfile(inferDefaultAnchorProfile(initialAsset));
       setIsPrimaryAnchor(initialAsset.isAnchor !== false);
-      // Always preserve the character's unique script visualDesc instead of wiping it with a hardcoded 3D template
       setCustomVisualDesc(initialAsset.visualDesc || "");
-      setCapturedPreview("");
+      setRefPhotoDataUrl(getSelectedAssetImage(initialAsset) || "");
     } else {
       const freshId = uid();
       setAssetId(freshId);
@@ -153,11 +93,10 @@ export default function CharacterAnchorModal({
       setProfile(createBlankAnchorProfile(freshId));
       setIsPrimaryAnchor(true);
       setCustomVisualDesc("");
-      setCapturedPreview("");
+      setRefPhotoDataUrl("");
     }
   }, [open, initialAsset]);
 
-  // Close on Escape key
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -167,96 +106,8 @@ export default function CharacterAnchorModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  // Build Story3D-compatible preview config object
-  const previewCharCfg = useMemo(
-    () => ({
-      id: assetId || "preview_anchor",
-      name: name.trim() || "Karakter Anchor",
-      role: profile.role,
-      gender: profile.gender,
-      ageGroup: profile.ageGroup,
-      scale: profile.scale,
-      skinTone: profile.skinTone,
-      hairStyle: profile.hairStyle,
-      hairColor: profile.hairColor,
-      shirtColor: profile.shirtColor,
-      pantsColor: profile.pantsColor,
-      jacketStyle: profile.jacketStyle,
-      modelStyle: profile.modelStyle || "stylized",
-      bodyBuild: profile.bodyBuild || "standard",
-      accessory: profile.accessory || "none",
-    }),
-    [assetId, name, profile],
-  );
-
-  // Mount Three.js preview turntable while modal is open
-  useEffect(() => {
-    if (!open) return;
-    let disposed = false;
-    let rafId = 0;
-
-    const mount = async () => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      try {
-        const threeMod = await import("three");
-        if (disposed || !canvasRef.current) return;
-        const ctrl = createCharacterPreviewStage(threeMod, {
-          canvas: canvasRef.current,
-          charCfg: previewCharCfg,
-          emotion: previewOptsRef.current.emotion,
-          prop: previewOptsRef.current.prop,
-          talking: previewOptsRef.current.talking,
-        });
-        previewCtrlRef.current = ctrl;
-        setStageReady(true);
-        setStageError("");
-
-        const t0 = performance.now();
-        const loop = (now: number) => {
-          if (disposed || !previewCtrlRef.current) return;
-          const t = (now - t0) / 1000;
-          const opts = previewOptsRef.current;
-          const yaw = opts.autoRotate ? Math.sin(t * 0.65) * 0.48 : opts.manualYaw;
-          previewCtrlRef.current.renderFrame(t, {
-            emotion: opts.emotion,
-            prop: opts.prop,
-            talking: opts.talking,
-            yaw,
-          });
-          rafId = requestAnimationFrame(loop);
-        };
-        rafId = requestAnimationFrame(loop);
-      } catch (err) {
-        if (!disposed) {
-          setStageError(`Pratinjau WebGL 3D tidak tersedia (${(err as Error).message}). Pengaturan karakter tetap bisa disimpan.`);
-        }
-      }
-    };
-
-    void mount();
-
-    return () => {
-      disposed = true;
-      if (rafId) cancelAnimationFrame(rafId);
-      if (previewCtrlRef.current) {
-        previewCtrlRef.current.dispose();
-        previewCtrlRef.current = null;
-      }
-      setStageReady(false);
-    };
-    // Intentionally mounted once per modal open; mesh updates use ctrl.rebuild() below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-
-  // Rebuild 3D character mesh live whenever appearance settings change
-  useEffect(() => {
-    if (!open || !previewCtrlRef.current) return;
-    previewCtrlRef.current.rebuild(previewCharCfg, profile.signatureProp || "none");
-  }, [open, previewCharCfg, profile.signatureProp]);
-
   const autoVisualDesc = useMemo(
-    () => buildAnchorVisualDescription(name.trim() || "Karakter Anchor", profile),
+    () => buildAnchorVisualDescription(name.trim() || "Karakter Tetap", profile),
     [name, profile],
   );
 
@@ -282,61 +133,67 @@ export default function CharacterAnchorModal({
     setRoleInScript(item.roleInScript);
     setProfile({ ...item.profile });
     setCustomVisualDesc(item.visualDesc || "");
-    if (item.previewDataUrl) setCapturedPreview(item.previewDataUrl);
-    setLibraryMsg(`Memuat "${item.name}" dari Pustaka Anchor.`);
+    if (item.previewDataUrl) setRefPhotoDataUrl(item.previewDataUrl);
+    setLibraryMsg(`Memuat "${item.name}" dari Pustaka Karakter Tetap.`);
   };
 
   const handleDeleteFromLibrary = (anchorId: string) => {
     const next = deleteSavedCharacterAnchor(anchorId);
     setLibrary(next);
-    setLibraryMsg("Karakter dihapus dari Pustaka Anchor.");
+    setLibraryMsg("Karakter dihapus dari Pustaka Karakter Tetap.");
   };
 
-  const handleCapturePortrait = (): string => {
-    if (!previewCtrlRef.current) return capturedPreview;
-    const dataUrl = previewCtrlRef.current.capturePortraitDataUrl();
-    if (dataUrl) {
-      setCapturedPreview(dataUrl);
-      setLibraryMsg("Foto referensi 3D berhasil ditangkap (0 kredit) dan siap dipasang.");
+  const handleUploadPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const raw = await fileToDataUrl(file);
+      const compressed = await compressImageForStorage(raw, { maxSide: 1024, quality: 0.86 });
+      setRefPhotoDataUrl(compressed);
+      setLibraryMsg("Foto referensi wajah & kostum terpasang untuk Google Flow Ingredients.");
+    } catch (err) {
+      setLibraryMsg(`Gagal membaca gambar: ${(err as Error).message}`);
     }
-    return dataUrl;
   };
 
   const handleSaveToLibrary = () => {
-    const cleanName = name.trim() || "Karakter Anchor";
+    const cleanName = name.trim() || "Karakter Tetap";
     const next = saveCharacterAnchorToLibrary({
       id: `lib_${Date.now()}`,
       name: cleanName,
-      roleInScript: roleInScript.trim() || `${cleanName} (Karakter Anchor)`,
+      roleInScript: roleInScript.trim() || `${cleanName} (Karakter Tetap)`,
       profile: { ...profile },
       visualDesc: customVisualDesc.trim() || autoVisualDesc,
-      previewDataUrl: capturedPreview || undefined,
+      previewDataUrl: refPhotoDataUrl || undefined,
       updatedAt: Date.now(),
     });
     setLibrary(next);
-    setLibraryMsg(`"${cleanName}" tersimpan ke Pustaka Anchor dan bisa dipakai ulang di proyek lain.`);
+    setLibraryMsg(`"${cleanName}" tersimpan ke Pustaka Karakter Tetap dan siap dipakai lintas episode.`);
   };
 
   const handleRandomizeAppearance = () => {
     setProfile((prev) => randomizeAnchorProfile(prev));
     setCustomVisualDesc("");
-    setLibraryMsg("Tampilan 3D diacak secara unik (proporsi, warna, rambut, aksesori, & gaya pakaian).");
+    setLibraryMsg("Detail penampilan diacak (usia, warna pakaian, rambut, aksesori, properti).");
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = name.trim() || "Karakter Anchor";
+    const cleanName = name.trim() || "Karakter Tetap";
     onSave({
       id: assetId || uid(),
       name: cleanName,
-      roleInScript: roleInScript.trim() || `${cleanName} (Karakter Anchor)`,
+      roleInScript: roleInScript.trim() || `${cleanName} (Karakter Tetap)`,
       profile: { ...profile },
       isPrimaryAnchor,
-      // Only attach 3D mannequin snapshot if the user explicitly captured it — never overwrite AI character portraits!
-      previewDataUrl: capturedPreview || undefined,
+      previewDataUrl: refPhotoDataUrl || undefined,
       visualDesc: customVisualDesc.trim() || autoVisualDesc,
     });
   };
+
+  const isShadow = profile.role === "shadow" || profile.skinTone === "shadow";
+  const effectiveVisualDesc = customVisualDesc.trim() || autoVisualDesc;
 
   return (
     <div
@@ -352,183 +209,153 @@ export default function CharacterAnchorModal({
         <div className="modalHeader">
           <div>
             <h2 id="anchorModalTitle">
-              {initialAsset ? `Edit Karakter Anchor: ${initialAsset.name}` : "Buat Karakter Anchor (3D & Storyboard)"}
+              {initialAsset ? `Edit Karakter Tetap: ${initialAsset.name}` : "Buat Karakter Tetap (Google Flow)"}
             </h2>
             <p className="fieldHint" style={{ margin: "2px 0 0" }}>
-              Kunci identitas unik, sifat, gaya bicara, pakaian, dan suara tokoh tanpa template kaku agar konsisten di seluruh adegan.
+              Kunci identitas wajah, kostum, sifat, dan gestur tokoh agar tetap konsisten di semua segmen Google Flow.
             </p>
           </div>
           <button
             type="button"
             className="btn btnGhost btnSm btnIcon"
-            aria-label="Tutup pembuat karakter anchor"
+            aria-label="Tutup lembar karakter tetap"
             onClick={onClose}
           >
             <CloseIcon size={15} />
           </button>
         </div>
 
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept="image/*"
+          className="srOnly"
+          onChange={(e) => void handleUploadPhoto(e)}
+        />
+
         <form onSubmit={handleSubmit}>
           <div className="modalBody anchorModalBody">
             <div className="anchorBuilderGrid">
-              {/* LEFT: Live 3D WYSIWYG Preview Stage */}
+              {/* LEFT: Reference Portrait & Live Flow Visual Lock Summary */}
               <div className="anchorPreviewCol">
-                <div className="anchorStageWrap">
-                  <canvas
-                    ref={canvasRef}
-                    width={420}
-                    height={560}
-                    className="anchorStageCanvas"
-                    onPointerDown={(e) => {
-                      draggingRef.current = { active: true, lastX: e.clientX };
-                      setAutoRotate(false);
-                      (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
-                    }}
-                    onPointerMove={(e) => {
-                      if (!draggingRef.current.active) return;
-                      const dx = e.clientX - draggingRef.current.lastX;
-                      draggingRef.current.lastX = e.clientX;
-                      setManualYaw((y) => y + dx * 0.012);
-                    }}
-                    onPointerUp={(e) => {
-                      draggingRef.current.active = false;
-                      try {
-                        (e.currentTarget as HTMLCanvasElement).releasePointerCapture(e.pointerId);
-                      } catch {
-                        // ignore
-                      }
-                    }}
-                  />
-                  <div className="anchorStageBadge mono">
-                    {isPrimaryAnchor ? "ANCHOR" : "TOKOH 3D"} · {(profile.modelStyle || "stylized").toUpperCase()} · {profile.scale.toFixed(2)}x
-                  </div>
-                  {stageError ? <div className="anchorStageFallback">{stageError}</div> : null}
-                </div>
+                <div className="anchorStageWrap" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+                  {refPhotoDataUrl ? (
+                    <img
+                      src={refPhotoDataUrl}
+                      alt={`Referensi ${name || "Karakter Tetap"}`}
+                      style={{
+                        width: "100%",
+                        aspectRatio: "3 / 4",
+                        objectFit: "cover",
+                        borderRadius: 10,
+                        border: "1px solid var(--border)",
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        width: "100%",
+                        aspectRatio: "3 / 4",
+                        borderRadius: 10,
+                        border: "1px dashed var(--border)",
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        textAlign: "center",
+                        padding: 18,
+                        gap: 8,
+                        color: "var(--ink-muted)",
+                        background: "rgba(255,255,255,0.02)",
+                      }}
+                    >
+                      <SparklesIcon size={22} />
+                      <strong style={{ color: "var(--ink)", fontSize: 13 }}>Belum ada foto referensi</strong>
+                      <span style={{ fontSize: 12 }}>
+                        Unggah potret referensi wajah di sini, atau generate langsung lewat Google Flow (Nano Banana) di Tahap 3 Aset ACC.
+                      </span>
+                    </div>
+                  )}
 
-                <div className="anchorStageControls">
                   <div className="actionGroup">
                     <button
                       type="button"
-                      className={`btn btnSm ${autoRotate ? "btnPrimary" : ""}`}
-                      onClick={() => setAutoRotate((v) => !v)}
-                    >
-                      {autoRotate ? "Putar Otomatis: Aktif" : "Putar Otomatis: Mati"}
-                    </button>
-                    <button
-                      type="button"
                       className="btn btnSm"
-                      onClick={() => {
-                        setAutoRotate(false);
-                        setManualYaw(0.14);
-                      }}
+                      onClick={() => photoInputRef.current?.click()}
                     >
-                      <RefreshIcon size={13} />
-                      <span>Hadap Depan</span>
+                      <UploadIcon size={13} />
+                      <span>{refPhotoDataUrl ? "Ganti Foto Referensi" : "Unggah Foto Referensi"}</span>
                     </button>
-                    <button
-                      type="button"
-                      className="btn btnSm"
-                      onClick={handleRandomizeAppearance}
-                      title="Acak kombinasi wajah, proporsi, rambut, baju, warna, dan aksesori 3D agar tidak sama dengan karakter lain"
-                    >
-                      <SparklesIcon size={13} />
-                      <span>Acak Tampilan Unik</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btnSm ${previewTalking ? "btnOk" : ""}`}
-                      onClick={() => setPreviewTalking((v) => !v)}
-                    >
-                      {previewTalking ? "Uji Lip-Sync: Aktif" : "Uji Lip-Sync"}
-                    </button>
-                  </div>
-
-                  <div className="anchorEmotionRow" role="group" aria-label="Uji ekspresi wajah 3D">
-                    {PREVIEW_EMOTIONS.map((em) => (
-                      <button
-                        key={em.id}
-                        type="button"
-                        className={`anchorChipBtn ${previewEmotion === em.id ? "isActive" : ""}`}
-                        onClick={() => setPreviewEmotion(em.id)}
-                      >
-                        {em.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    className="btn btnSm"
-                    disabled={!stageReady}
-                    onClick={handleCapturePortrait}
-                    style={{ width: "100%", justifyContent: "center" }}
-                  >
-                    <SparklesIcon size={13} />
-                    <span>Opsional: Tangkap Foto Pratinjau 3D (0 Kredit)</span>
-                  </button>
-
-                  {capturedPreview ? (
-                    <div className="anchorCaptureStrip">
-                      <img src={capturedPreview} alt="Foto referensi 3D tertangkap" className="anchorCaptureThumb" />
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <strong style={{ fontSize: 12, display: "block" }}>Foto Pratinjau 3D Siap</strong>
-                        <span className="fieldHint">Akan dipasang ke kartu aset saat disimpan.</span>
-                      </div>
+                    {refPhotoDataUrl ? (
                       <button
                         type="button"
                         className="btn btnGhost btnSm"
-                        onClick={() => setCapturedPreview("")}
+                        onClick={() => setRefPhotoDataUrl("")}
                       >
-                        Batal
+                        <TrashIcon size={12} />
+                        <span>Lepas</span>
                       </button>
-                    </div>
-                  ) : (
-                    <p className="fieldHint" style={{ margin: 0 }}>
-                      Biarkan kosong agar potret karakter unik di-generate AI di Tahap 2 sesuai deskripsi naskah (tidak otomatis diganti manekin 3D).
-                    </p>
-                  )}
+                    ) : null}
+                  </div>
                 </div>
+
+                <div className="anchorDescPreview">
+                  <span className="fieldLabel">Kunci Identitas untuk Prompt Flow (EN)</span>
+                  <p className="fieldHint mono" style={{ margin: "4px 0 0", fontSize: 11 }}>
+                    {effectiveVisualDesc}
+                  </p>
+                </div>
+
+                <div className="actionGroup" style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btnGhost btnSm"
+                    onClick={handleRandomizeAppearance}
+                    title="Acak kombinasi warna kostum, rambut, aksesori, dan properti"
+                  >
+                    <RefreshIcon size={13} />
+                    <span>Acak Ciri Visual</span>
+                  </button>
+                  <button type="button" className="btn btnSm" onClick={handleSaveToLibrary}>
+                    <SparklesIcon size={13} />
+                    <span>Simpan ke Pustaka</span>
+                  </button>
+                </div>
+
+                {libraryMsg ? (
+                  <p className="fieldHint" style={{ margin: "6px 0 0", color: "var(--ok)" }}>
+                    {libraryMsg}
+                  </p>
+                ) : null}
               </div>
 
-              {/* RIGHT: Anchor Identity & Customization Form */}
-              <div className="anchorFormCol">
-                {/* Optional Starter Presets (collapsed by default to avoid repetitive clone characters) */}
-                <details className="subtleDetails">
-                  <summary>Template Dasar Opsional (Buka jika butuh referensi cepat)</summary>
-                  <div className="subtleDetailsBody">
-                    <div className="anchorPresetGrid">
-                      {CHARACTER_ANCHOR_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          className="anchorPresetBtn"
-                          onClick={() => handleSelectPreset(preset.id)}
-                          title={preset.summary}
-                        >
-                          <strong>{preset.label}</strong>
-                          <span>{preset.defaultName}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </details>
-
-                {/* Cross-Project Saved Library */}
+              {/* RIGHT: Identity, Living Traits, Wardrobe & Saved Library */}
+              <div className="anchorControlsCol">
                 {library.length > 0 ? (
                   <div className="anchorSection">
-                    <span className="fieldLabel">Pustaka Karakter Anchor Tersimpan ({library.length})</span>
-                    <div className="anchorLibRow">
+                    <div className="anchorSectionHead">
+                      <span className="fieldLabel">Pustaka Karakter Tetap ({library.length})</span>
+                      <span className="fieldHint" style={{ margin: 0 }}>
+                        Klik untuk pakai ulang lintas episode
+                      </span>
+                    </div>
+                    <div className="anchorLibStrip">
                       {library.map((item) => (
                         <div key={item.id} className="anchorLibChip">
                           <button
                             type="button"
                             className="anchorLibLoadBtn"
                             onClick={() => handleLoadFromLibrary(item)}
-                            title={`Muat karakter ${item.name}`}
+                            title={item.roleInScript}
                           >
                             {item.previewDataUrl ? (
                               <img src={item.previewDataUrl} alt={item.name} className="anchorLibThumb" />
-                            ) : null}
+                            ) : (
+                              <span
+                                className="anchorLibSwatch"
+                                style={{ background: item.profile.shirtColor || "#3b82f6" }}
+                              />
+                            )}
                             <span>{item.name}</span>
                           </button>
                           <button
@@ -537,7 +364,7 @@ export default function CharacterAnchorModal({
                             aria-label={`Hapus ${item.name} dari pustaka`}
                             onClick={() => handleDeleteFromLibrary(item.id)}
                           >
-                            <TrashIcon size={12} />
+                            <TrashIcon size={11} />
                           </button>
                         </div>
                       ))}
@@ -545,150 +372,100 @@ export default function CharacterAnchorModal({
                   </div>
                 ) : null}
 
-                {libraryMsg ? (
-                  <div className="alertBox" data-tone="ok" role="status" style={{ padding: "8px 10px", fontSize: 12 }}>
-                    {libraryMsg}
-                  </div>
-                ) : null}
-
-                {/* Core Identity */}
                 <div className="anchorSection">
-                  <span className="fieldLabel">2. Identitas &amp; Kunci Anchor</span>
+                  <span className="fieldLabel">1. Arketipe Cepat (Opsional)</span>
+                  <div className="anchorPresetGrid">
+                    {CHARACTER_ANCHOR_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className="anchorPresetBtn"
+                        onClick={() => handleSelectPreset(preset.id)}
+                        title={preset.summary}
+                      >
+                        <span
+                          className="anchorSwatchDot"
+                          style={{ background: preset.profile.shirtColor }}
+                          aria-hidden="true"
+                        />
+                        <span>{preset.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="anchorSection">
+                  <span className="fieldLabel">2. Identitas &amp; Peran Cerita</span>
                   <div className="anchorFieldGrid2">
-                    <label className="anchorField">
-                      <span className="fieldHint">Nama Karakter</span>
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-name">
+                        Nama Karakter
+                      </label>
                       <input
+                        id="anchor-name"
                         className="input inputSm"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="Mis. Raka, Sari, Pak Tarno"
+                        placeholder="Mis. Raka, Nadia, Budi, Wira..."
                         required
                       />
-                    </label>
-                    <label className="anchorField">
-                      <span className="fieldHint">Peran di Cerita</span>
+                    </div>
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-role">
+                        Peran di Cerita
+                      </label>
                       <select
+                        id="anchor-role"
                         className="select inputSm"
                         value={profile.role}
                         onChange={(e) => {
                           const nextRole = e.target.value as CharacterAnchorRole;
-                          if (nextRole === "shadow") {
-                            patchProfile({
-                              role: "shadow",
-                              gender: "entity",
-                              skinTone: "shadow",
-                              hairStyle: "shadow",
-                              jacketStyle: "cloak",
-                              shirtColor: "#050608",
-                              hairColor: "#050608",
-                              voicePitch: "-22Hz",
-                            });
-                          } else {
-                            patchProfile({
-                              role: nextRole,
-                              gender: profile.gender === "entity" ? "male" : profile.gender,
-                              skinTone: profile.skinTone === "shadow" ? "warm" : profile.skinTone,
-                              hairStyle: profile.hairStyle === "shadow" ? "swept" : profile.hairStyle,
-                              jacketStyle: profile.jacketStyle === "cloak" ? "denim" : profile.jacketStyle,
-                            });
-                          }
+                          patchProfile(
+                            nextRole === "shadow"
+                              ? { role: "shadow", gender: "entity", skinTone: "shadow", hairStyle: "shadow", jacketStyle: "cloak" }
+                              : { role: nextRole, gender: profile.gender === "entity" ? "male" : profile.gender, skinTone: profile.skinTone === "shadow" ? "warm" : profile.skinTone, hairStyle: profile.hairStyle === "shadow" ? "swept" : profile.hairStyle },
+                          );
                         }}
                       >
-                        <option value="protagonist">Protagonis (Tokoh Utama)</option>
+                        <option value="protagonist">Tokoh Utama (Protagonis)</option>
+                        <option value="supporting">Pendamping / Host / Narasumber</option>
                         <option value="antagonist">Antagonis / Lawan</option>
-                        <option value="supporting">Pendukung</option>
-                        <option value="shadow">Entitas Bayangan</option>
+                        <option value="shadow">Entitas Bayangan / Horor</option>
                       </select>
-                    </label>
-                  </div>
-
-                  <label className="anchorField">
-                    <span className="fieldHint">Ringkasan Peran di Naskah (ID)</span>
-                    <input
-                      className="input inputSm"
-                      value={roleInScript}
-                      onChange={(e) => setRoleInScript(e.target.value)}
-                      placeholder="Mis. Tokoh utama pemuda berjaket denim yang masuk kios pangkas"
-                    />
-                  </label>
-
-                  <label className="anchorCheckboxRow">
-                    <input
-                      type="checkbox"
-                      checked={isPrimaryAnchor}
-                      onChange={(e) => setIsPrimaryAnchor(e.target.checked)}
-                    />
-                    <span>
-                      <strong>Kunci sebagai Karakter Anchor Utama</strong> (diprioritaskan di slot referensi #1 Storyboard 2D dan jadi pemeran utama Story3D)
-                    </span>
-                  </label>
-                </div>
-
-                {/* Body, Model Style, Skin, Hair, Outfit */}
-                <div className="anchorSection">
-                  <span className="fieldLabel">3. Gaya Model 3D, Proporsi &amp; Penampilan</span>
-                  <div className="anchorField">
-                    <span className="fieldHint">Gaya Model 3D (Low-Poly, Voxel, Toon, Clay, Noir, Stylized)</span>
-                    <div className="anchorStyleGrid" role="group" aria-label="Pilih gaya model 3D">
-                      {ANCHOR_MODEL_STYLE_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          className={`anchorStyleBtn ${(profile.modelStyle || "stylized") === opt.value ? "isActive" : ""}`}
-                          aria-pressed={(profile.modelStyle || "stylized") === opt.value}
-                          onClick={() => patchProfile({ modelStyle: opt.value as CharacterAnchorModelStyle })}
-                          title={opt.hint}
-                        >
-                          <strong>{opt.label}</strong>
-                          <span>{opt.hint}</span>
-                        </button>
-                      ))}
                     </div>
                   </div>
 
-                  <div className="anchorFieldGrid2">
-                    <label className="anchorField">
-                      <span className="fieldHint">Proporsi Tubuh</span>
-                      <select
-                        className="select inputSm"
-                        value={profile.bodyBuild || "standard"}
-                        onChange={(e) => patchProfile({ bodyBuild: e.target.value as CharacterAnchorBodyBuild })}
-                      >
-                        {ANCHOR_BODY_BUILD_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
+                  <div className="fieldGroup">
+                    <label className="fieldLabel" htmlFor="anchor-role-desc">
+                      Ringkasan Peran di Naskah
                     </label>
-                    <label className="anchorField">
-                      <span className="fieldHint">Aksesori Kepala / Leher 3D</span>
-                      <select
-                        className="select inputSm"
-                        value={profile.accessory || "none"}
-                        onChange={(e) => patchProfile({ accessory: e.target.value as CharacterAnchorAccessory })}
-                      >
-                        {ANCHOR_ACCESSORY_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    <input
+                      id="anchor-role-desc"
+                      className="input inputSm"
+                      value={roleInScript}
+                      onChange={(e) => setRoleInScript(e.target.value)}
+                      placeholder="Mis. Host sains antusias yang menjelaskan eksperimen di laboratorium"
+                    />
                   </div>
+                </div>
 
+                <div className="anchorSection">
+                  <span className="fieldLabel">3. Ciri Fisik &amp; Kostum Terkunci</span>
                   <div className="anchorFieldGrid3">
-                    <label className="anchorField">
-                      <span className="fieldHint">Gender</span>
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-gender">
+                        Gender
+                      </label>
                       <select
+                        id="anchor-gender"
                         className="select inputSm"
                         value={profile.gender}
+                        disabled={isShadow}
                         onChange={(e) => {
                           const g = e.target.value as CharacterAnchorGender;
                           patchProfile({
                             gender: g,
                             voiceId: g === "female" ? "id-ID-GadisNeural" : "id-ID-ArdiNeural",
-                            scale: g === "female" ? 0.95 : g === "entity" ? 1.07 : 1.0,
                           });
                         }}
                       >
@@ -696,263 +473,262 @@ export default function CharacterAnchorModal({
                         <option value="female">Wanita</option>
                         <option value="entity">Entitas</option>
                       </select>
-                    </label>
-                    <label className="anchorField">
-                      <span className="fieldHint">Usia</span>
+                    </div>
+
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-age">
+                        Kelompok Usia
+                      </label>
                       <select
+                        id="anchor-age"
                         className="select inputSm"
                         value={profile.ageGroup}
+                        disabled={isShadow}
                         onChange={(e) => patchProfile({ ageGroup: e.target.value as CharacterAnchorAge })}
                       >
-                        <option value="young">Muda</option>
-                        <option value="adult">Dewasa</option>
-                        <option value="elder">Berusia / Sesepuh</option>
+                        <option value="young">Muda (18-27)</option>
+                        <option value="adult">Dewasa (28-45)</option>
+                        <option value="elder">Tua / Sesepuh (55+)</option>
                       </select>
-                    </label>
-                    <label className="anchorField">
-                      <span className="fieldHint">Skala Tinggi ({profile.scale.toFixed(2)}x)</span>
-                      <input
-                        type="range"
-                        min={0.88}
-                        max={1.14}
-                        step={0.01}
-                        value={profile.scale}
-                        onChange={(e) => patchProfile({ scale: Number(e.target.value) })}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="anchorField">
-                    <span className="fieldHint">Warna Kulit</span>
-                    <div className="anchorSwatchRow" role="group" aria-label="Pilih warna kulit">
-                      {ANCHOR_SKIN_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          className={`anchorSwatchBtn ${profile.skinTone === opt.value ? "isActive" : ""}`}
-                          aria-pressed={profile.skinTone === opt.value}
-                          onClick={() => patchProfile({ skinTone: opt.value as CharacterAnchorSkin })}
-                        >
-                          <span className="anchorSwatchDot" style={{ backgroundColor: opt.swatch }} />
-                          <span>{opt.label}</span>
-                        </button>
-                      ))}
                     </div>
-                  </div>
 
-                  <div className="anchorFieldGrid2">
-                    <label className="anchorField">
-                      <span className="fieldHint">Gaya Rambut</span>
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-build">
+                        Postur Tubuh
+                      </label>
                       <select
+                        id="anchor-build"
                         className="select inputSm"
-                        value={profile.hairStyle}
-                        onChange={(e) => patchProfile({ hairStyle: e.target.value as CharacterAnchorHairStyle })}
+                        value={profile.bodyBuild || "standard"}
+                        onChange={(e) => patchProfile({ bodyBuild: e.target.value as CharacterAnchorBodyBuild })}
                       >
-                        {ANCHOR_HAIR_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
+                        {ANCHOR_BODY_BUILD_OPTIONS.map((b) => (
+                          <option key={b.value} value={b.value}>
+                            {b.label}
                           </option>
                         ))}
                       </select>
-                    </label>
-                    <label className="anchorField">
-                      <span className="fieldHint">Model Pakaian</span>
+                    </div>
+                  </div>
+
+                  <div className="anchorFieldGrid3">
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-skin">
+                        Warna Kulit
+                      </label>
                       <select
+                        id="anchor-skin"
+                        className="select inputSm"
+                        value={profile.skinTone}
+                        onChange={(e) => patchProfile({ skinTone: e.target.value as CharacterAnchorSkin })}
+                      >
+                        {ANCHOR_SKIN_OPTIONS.map((s) => (
+                          <option key={s.value} value={s.value}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-hair">
+                        Gaya Rambut
+                      </label>
+                      <select
+                        id="anchor-hair"
+                        className="select inputSm"
+                        value={profile.hairStyle}
+                        disabled={isShadow}
+                        onChange={(e) => patchProfile({ hairStyle: e.target.value as CharacterAnchorHairStyle })}
+                      >
+                        {ANCHOR_HAIR_OPTIONS.map((h) => (
+                          <option key={h.value} value={h.value}>
+                            {h.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-jacket">
+                        Model Pakaian
+                      </label>
+                      <select
+                        id="anchor-jacket"
                         className="select inputSm"
                         value={profile.jacketStyle}
                         onChange={(e) => patchProfile({ jacketStyle: e.target.value as CharacterAnchorJacket })}
                       >
-                        {ANCHOR_JACKET_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
+                        {ANCHOR_JACKET_OPTIONS.map((j) => (
+                          <option key={j.value} value={j.value}>
+                            {j.label}
                           </option>
                         ))}
                       </select>
-                    </label>
+                    </div>
                   </div>
 
                   <div className="anchorFieldGrid3">
-                    <label className="anchorColorField">
-                      <span className="fieldHint">Warna Rambut</span>
-                      <div className="anchorColorRow">
-                        <input
-                          type="color"
-                          value={profile.hairColor}
-                          onChange={(e) => patchProfile({ hairColor: e.target.value })}
-                          aria-label="Warna rambut"
-                        />
-                        <span className="mono">{profile.hairColor}</span>
-                      </div>
-                    </label>
-                    <label className="anchorColorField">
-                      <span className="fieldHint">Warna Baju / Jaket</span>
-                      <div className="anchorColorRow">
-                        <input
-                          type="color"
-                          value={profile.shirtColor}
-                          onChange={(e) => patchProfile({ shirtColor: e.target.value })}
-                          aria-label="Warna baju"
-                        />
-                        <span className="mono">{profile.shirtColor}</span>
-                      </div>
-                    </label>
-                    <label className="anchorColorField">
-                      <span className="fieldHint">Warna Celana</span>
-                      <div className="anchorColorRow">
-                        <input
-                          type="color"
-                          value={profile.pantsColor}
-                          onChange={(e) => patchProfile({ pantsColor: e.target.value })}
-                          aria-label="Warna celana"
-                        />
-                        <span className="mono">{profile.pantsColor}</span>
-                      </div>
-                    </label>
-                  </div>
-
-                  <div className="anchorFieldGrid2">
-                    <label className="anchorField">
-                      <span className="fieldHint">Properti Khas (opsional)</span>
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-acc">
+                        Aksesori
+                      </label>
                       <select
+                        id="anchor-acc"
+                        className="select inputSm"
+                        value={profile.accessory || "none"}
+                        onChange={(e) => patchProfile({ accessory: e.target.value as CharacterAnchorAccessory })}
+                      >
+                        {ANCHOR_ACCESSORY_OPTIONS.map((a) => (
+                          <option key={a.value} value={a.value}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-prop">
+                        Properti Khas
+                      </label>
+                      <select
+                        id="anchor-prop"
                         className="select inputSm"
                         value={profile.signatureProp || "none"}
                         onChange={(e) => patchProfile({ signatureProp: e.target.value as CharacterAnchorProp })}
                       >
-                        {ANCHOR_PROP_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
+                        {ANCHOR_PROP_OPTIONS.map((p) => (
+                          <option key={p.value} value={p.value}>
+                            {p.label}
                           </option>
                         ))}
                       </select>
-                    </label>
-                    <label className="anchorField">
-                      <span className="fieldHint">Ciri Khas Visual Tambahan</span>
-                      <input
-                        className="input inputSm"
-                        value={profile.distinctiveNotes || ""}
-                        onChange={(e) => patchProfile({ distinctiveNotes: e.target.value })}
-                        placeholder="Mis. bekas luka alis, kacamata tipis"
-                      />
-                    </label>
+                    </div>
+
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-shirt-col">
+                        Warna Baju / Rambut
+                      </label>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <input
+                          id="anchor-shirt-col"
+                          type="color"
+                          value={profile.shirtColor}
+                          onChange={(e) => patchProfile({ shirtColor: e.target.value })}
+                          title="Warna baju / jaket"
+                          style={{ width: 34, height: 30, padding: 2, borderRadius: 6 }}
+                        />
+                        <input
+                          type="color"
+                          value={profile.pantsColor}
+                          onChange={(e) => patchProfile({ pantsColor: e.target.value })}
+                          title="Warna celana"
+                          style={{ width: 34, height: 30, padding: 2, borderRadius: 6 }}
+                        />
+                        <input
+                          type="color"
+                          value={profile.hairColor}
+                          onChange={(e) => patchProfile({ hairColor: e.target.value })}
+                          title="Warna rambut"
+                          style={{ width: 34, height: 30, padding: 2, borderRadius: 6 }}
+                        />
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                {/* Living Character Personality & Acting */}
                 <div className="anchorSection">
-                  <span className="fieldLabel">4. Sifat &amp; Akting (Biar Karakter Hidup)</span>
+                  <span className="fieldLabel">4. Sifat &amp; Akting Hidup (Masuk ke Naskah &amp; Sutradara Veo)</span>
                   <div className="anchorFieldGrid2">
-                    <label className="anchorField">
-                      <span className="fieldHint">Sifat / Pembawaan</span>
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-personality">
+                        Sifat / Kepribadian
+                      </label>
                       <input
+                        id="anchor-personality"
                         className="input inputSm"
                         value={profile.personality || ""}
                         onChange={(e) => patchProfile({ personality: e.target.value })}
-                        placeholder="Mis. penasaran, ekspresif, gampang panik"
+                        placeholder="Mis. penasaran, analitis, gampang kaget, tegas"
                       />
-                    </label>
-                    <label className="anchorField">
-                      <span className="fieldHint">Gaya Bicara Khas</span>
+                    </div>
+                    <div className="fieldGroup">
+                      <label className="fieldLabel" htmlFor="anchor-speech">
+                        Gaya Bicara
+                      </label>
                       <input
+                        id="anchor-speech"
                         className="input inputSm"
                         value={profile.speechStyle || ""}
                         onChange={(e) => patchProfile({ speechStyle: e.target.value })}
-                        placeholder="Mis. ceplas-ceplos, lugas pakai analogi"
+                        placeholder="Mis. cepat ceplas-ceplos, tenang berwibawa"
                       />
-                    </label>
+                    </div>
                   </div>
-                  <label className="anchorField">
-                    <span className="fieldHint">Gestur &amp; Ekspresi Khas</span>
+
+                  <div className="fieldGroup">
+                    <label className="fieldLabel" htmlFor="anchor-gestures">
+                      Gestur &amp; Bahasa Tubuh Khas
+                    </label>
                     <input
+                      id="anchor-gestures"
                       className="input inputSm"
                       value={profile.signatureGestures || ""}
                       onChange={(e) => patchProfile({ signatureGestures: e.target.value })}
-                      placeholder="Mis. sering angkat alis, menunjuk objek, tatapan datar saat kaget"
+                      placeholder="Mis. mengangkat satu alis saat menjelaskan, merapikan kacamata saat gugup"
                     />
-                  </label>
-                </div>
-
-                {/* Indonesian Voice Profile */}
-                <div className="anchorSection">
-                  <span className="fieldLabel">5. Profil Suara Dialog Indonesia (Story3D Lip-Sync)</span>
-                  <div className="anchorFieldGrid3">
-                    <label className="anchorField">
-                      <span className="fieldHint">Suara Neural ID</span>
-                      <select
-                        className="select inputSm"
-                        value={profile.voiceId}
-                        onChange={(e) =>
-                          patchProfile({ voiceId: e.target.value as "id-ID-ArdiNeural" | "id-ID-GadisNeural" })
-                        }
-                      >
-                        <option value="id-ID-ArdiNeural">Ardi (Pria ID)</option>
-                        <option value="id-ID-GadisNeural">Gadis (Wanita ID)</option>
-                      </select>
-                    </label>
-                    <label className="anchorField">
-                      <span className="fieldHint">Nada / Pitch</span>
-                      <select
-                        className="select inputSm"
-                        value={profile.voicePitch}
-                        onChange={(e) => patchProfile({ voicePitch: e.target.value })}
-                      >
-                        {VOICE_PITCH_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="anchorField">
-                      <span className="fieldHint">Kecepatan Bicara</span>
-                      <select
-                        className="select inputSm"
-                        value={profile.voiceRate}
-                        onChange={(e) => patchProfile({ voiceRate: e.target.value })}
-                      >
-                        {VOICE_RATE_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
                   </div>
-                </div>
 
-                <details className="subtleDetails">
-                  <summary>Prompt Deskripsi Visual Storyboard (EN · Otomatis Terkunci)</summary>
-                  <div className="subtleDetailsBody">
+                  <div className="fieldGroup">
+                    <label className="fieldLabel" htmlFor="anchor-notes">
+                      Ciri Visual Pembeda (Opsional, Bahasa Inggris)
+                    </label>
+                    <input
+                      id="anchor-notes"
+                      className="input inputSm"
+                      value={profile.distinctiveNotes || ""}
+                      onChange={(e) => patchProfile({ distinctiveNotes: e.target.value })}
+                      placeholder="Mis. small scar above left eyebrow, silver wristwatch, rolled-up sleeves"
+                    />
+                  </div>
+
+                  <div className="fieldGroup">
+                    <label className="fieldLabel" htmlFor="anchor-custom-visual">
+                      Override Deskripsi Visual Lengkap (Opsional, Kosongkan untuk Otomatis)
+                    </label>
                     <textarea
+                      id="anchor-custom-visual"
                       className="textarea"
-                      style={{ minHeight: 62, fontSize: 12 }}
-                      value={customVisualDesc || autoVisualDesc}
+                      rows={2}
+                      value={customVisualDesc}
                       onChange={(e) => setCustomVisualDesc(e.target.value)}
                       placeholder={autoVisualDesc}
                     />
                   </div>
-                </details>
+
+                  <label className="inlineControl" style={{ cursor: "pointer", marginTop: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={isPrimaryAnchor}
+                      onChange={(e) => setIsPrimaryAnchor(e.target.checked)}
+                    />
+                    <span className="fieldLabel">
+                      Kunci sebagai Karakter Anchor Utama (selalu di slot referensi #1 Google Flow)
+                    </span>
+                  </label>
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="modalFooter anchorModalFooter">
-            <button
-              type="button"
-              className="btn btnSm"
-              onClick={handleSaveToLibrary}
-              title="Simpan karakter ini ke browser agar bisa dipakai ulang di proyek lain"
-            >
-              <span>Simpan ke Pustaka Anchor</span>
+          <div className="modalFooter">
+            <button type="button" className="btn btnGhost btnSm" onClick={onClose}>
+              Batal
             </button>
-            <div className="actionGroup">
-              <button type="button" className="btn btnGhost btnSm" onClick={onClose}>
-                Batal
-              </button>
-              <button type="submit" className="btn btnPrimary btnSm">
-                <CheckIcon size={14} />
-                <span>Simpan &amp; Pakai di Proyek Ini</span>
-              </button>
-            </div>
+            <button type="submit" className="btn btnPrimary btnSm">
+              <CheckIcon size={14} />
+              <span>Simpan Karakter Tetap</span>
+            </button>
           </div>
         </form>
       </div>

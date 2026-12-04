@@ -365,7 +365,7 @@ export default function AssetsStep({
     setError("");
     setNotice(
       draft.isPrimaryAnchor
-        ? `Karakter Anchor "${draft.name}" dikunci dan siap dipakai konsisten di Storyboard 2D serta Animasi 3D.`
+        ? `Karakter Anchor "${draft.name}" dikunci dan siap dipakai konsisten di seluruh klip Google Flow.`
         : `Profil karakter "${draft.name}" berhasil disimpan.`,
     );
   };
@@ -527,7 +527,7 @@ export default function AssetsStep({
               onClick={() => handleOpenEditAnchor(anchorCharacters[0])}
             >
               <EditIcon size={13} />
-              <span>Edit Anchor 3D</span>
+              <span>Edit Anchor</span>
             </button>
             <button type="button" className="btn btnSm" disabled={isBusy} onClick={handleOpenCreateAnchor}>
               <PlusIcon size={13} />
@@ -585,7 +585,7 @@ export default function AssetsStep({
         <div className="emptyPanel">
           <h3>Belum ada aset terekstrak</h3>
           <p>
-            Ekstrak karakter, lokasi, dan properti langsung dari naskah, atau buat Karakter Anchor 3D terlebih dahulu agar wajah dan gaya tokoh utama langsung terkunci.
+            Ekstrak karakter, lokasi, dan properti langsung dari naskah, atau buat Karakter Anchor terlebih dahulu agar wajah, gaya, dan sifat tokoh utama langsung terkunci di Google Flow.
           </p>
           <div className="actionGroup" style={{ justifyContent: "center" }}>
             <button
@@ -604,7 +604,7 @@ export default function AssetsStep({
               onClick={handleOpenCreateAnchor}
             >
               <PlusIcon size={15} />
-              <span>Buat Karakter Anchor 3D</span>
+              <span>Buat Karakter Anchor</span>
             </button>
           </div>
         </div>
@@ -722,7 +722,7 @@ export default function AssetsStep({
                     placeholder="Deskripsi singkat sesuai naskah (bahasa Indonesia)..."
                   />
 
-                  {/* Character Anchor 3D controls + living personality badge */}
+                  {/* Character Anchor controls + living personality badge */}
                   {asset.category === "character" ? (
                     <>
                       {asset.anchorProfile?.personality || asset.anchorProfile?.speechStyle ? (
@@ -749,10 +749,10 @@ export default function AssetsStep({
                           className="btn btnSm"
                           disabled={isBusy}
                           onClick={() => handleOpenEditAnchor(asset)}
-                          title="Buka editor Karakter Anchor 3D untuk atur tampilan, sifat, gestur, dan suara"
+                          title="Buka Lembar Identitas Karakter Anchor untuk atur tampilan, sifat, gestur, dan suara"
                         >
                           <EditIcon size={12} />
-                          <span>Edit Anchor 3D</span>
+                          <span>Edit Anchor</span>
                         </button>
                       </div>
                     </>

@@ -17,9 +17,9 @@ const mono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "nmcGen · AI Storyboard & Video Studio",
+  title: "nmcGen · Google Flow AI Video Studio",
   description:
-    "Studio produksi cerita & video AI 4 langkah: naskah bergenre & karakter anchor 3D, kunci aset ACC, storyboard per-frame (Gemini/Flow Extension), hingga animasi Motion 1080p & Story3D.",
+    "Studio produksi video AI 4 langkah khusus Google Flow: naskah bergenre & karakter tetap, pengunci VO dan suara, aset referensi ACC (Nano Banana), hingga render video Veo Estafet Seamless.",
 };
 
 export const viewport: Viewport = {

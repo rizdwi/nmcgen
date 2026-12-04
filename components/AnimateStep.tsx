@@ -6,12 +6,13 @@ import type {
   OmniResolution,
   ProviderProfile,
   RuntimeStatus,
+  ShotTransition,
+  ShotType,
   StoryAnimationClip,
-  StoryAsset,
   StoryboardData,
+  StorySegment,
 } from "@/lib/types";
 import { getGenreRulebook } from "@/lib/genreRules";
-import { compressImageForStorage } from "@/lib/imageUtils";
 import {
   callAi,
   callFlowExtensionVideo,
@@ -20,6 +21,7 @@ import {
   probeGeminiExtensionBridge,
   type ExtensionBridgePing,
 } from "@/lib/storage";
+import { compressImageForStorage } from "@/lib/imageUtils";
 import {
   ANIMATION_APP_LINKS,
   buildAntigravityGeminiHandoff,
@@ -35,61 +37,26 @@ import {
   type FlowConnectorVideoModel,
   type OmniClipPlan,
 } from "@/lib/omniAnimation";
+import { getStoryboardSegments, reindexStoryboardFrames } from "@/lib/storyboard";
 import {
-  ANIMATIC_ATMOSPHERES,
-  ANIMATIC_SCORES,
-  drawAnimaticAtmosphere,
-  startBuiltInAnimaticScore,
-  type AnimaticAtmosphere,
-  type AnimaticScorePreset,
-  type BuiltInScoreController,
-} from "@/lib/animaticAudio";
-import { getSelectedFrameImage, getStoryboardSegments, reindexStoryboardFrames } from "@/lib/storyboard";
-import {
+  auditFlowClipPlan,
   buildContinuityBible,
   buildContinuityCast,
   buildFlowDirectorPromptsPrompt,
+  buildFlowSegmentsSrt,
+  clampShotDuration,
   parseFlowDirectorPromptsResponse,
+  planMicrodramaMergeTimeline,
+  SHOT_TYPE_CATALOG,
+  SHOT_TYPE_LIST,
 } from "@/lib/flowContinuity";
-import {
-  buildLocalCdpStoryboardSpec,
-  buildLocalMotionRenderPackZip,
-  buildMotionTimeline,
-  CINEMA_LOOK_OPTIONS,
-  drawMotionFrame,
-  MOTION_PRESET_OPTIONS,
-  pickBrowserVideoMime,
-  sampleMotionTimeline,
-  TRANSITION_PRESET_OPTIONS,
-  WebGL2ParallaxRenderer,
-  type CinemaLook,
-  type MotionFitMode,
-  type MotionPreset,
-  type TransitionPreset,
-} from "@/lib/motionEngine";
-import {
-  buildStory3DRenderPackZip,
-  compileProjectToStory3DSpec,
-  STORY3D_MOOD_OPTIONS,
-  STORY3D_NARRATOR_OPTIONS,
-  STORY3D_WEATHER_OPTIONS,
-  type Story3DMood,
-  type Story3DNarratorVoice,
-  type Story3DSpeechOverride,
-  type Story3DWeather,
-} from "@/lib/story3dCompiler";
-import { createStory3DStage, type Story3DStageController } from "@/lib/story3dRuntime";
-import { applyAnchorAssetToList } from "@/lib/characterAnchor";
-import CharacterAnchorModal, { type CharacterAnchorSaveDraft } from "./CharacterAnchorModal";
 import {
   CheckIcon,
   CopyIcon,
   DownloadIcon,
-  EditIcon,
   ExternalLinkIcon,
   FilmIcon,
   PlayIcon,
-  PlusIcon,
   RefreshIcon,
   SparklesIcon,
   TrashIcon,
@@ -114,8 +81,6 @@ interface AnimateStepProps {
   onBackToAssets: () => void;
   onBackToVo: () => void;
 }
-
-type EngineTab = "handoff" | "animatic";
 
 interface RuntimeClipState {
   status: StoryAnimationClip["status"];
@@ -147,7 +112,6 @@ type WindowWithDirPicker = Window & {
   }) => Promise<FsDirHandleLike>;
 };
 
-const ANIM_ENGINE_STORAGE_KEY = "nmcgen.animEngine";
 const FLOW_CONNECTOR_MODEL_STORAGE_KEY = "nmcgen.flowConnectorModel";
 const FLOW_CLI_INSTALL_CMD = "npm install -g flow-connector-cli";
 const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)$/i;
@@ -221,17 +185,6 @@ async function extractVideoLastFrameDataUrl(blob: Blob): Promise<string | null> 
   });
 }
 
-function loadPreferredEngineTab(): EngineTab {
-  if (typeof window === "undefined") return "handoff";
-  try {
-    const saved = window.localStorage.getItem(ANIM_ENGINE_STORAGE_KEY);
-    if (saved === "handoff" || saved === "animatic") return saved;
-  } catch {
-    // ignore storage errors
-  }
-  return "handoff";
-}
-
 function loadPreferredFlowModel(): FlowConnectorVideoModel {
   if (typeof window === "undefined") return "veo-3.1-lite";
   try {
@@ -247,7 +200,6 @@ export default function AnimateStep({
   project,
   sb,
   textProfile,
-  runtime,
   onSyncDiscoveredModels,
   preferredMode,
   onConsumePreferredMode,
@@ -259,18 +211,32 @@ export default function AnimateStep({
   onBackToVo,
 }: AnimateStepProps) {
   const genreRule = getGenreRulebook(sb.genre);
-  const [engineTab, setEngineTab] = useState<EngineTab>(() =>
-    preferredMode === "ingredients" ? "handoff" : loadPreferredEngineTab(),
-  );
+  const isMicrodrama = sb.editStyle === "microdrama";
   const [flowModel, setFlowModel] = useState<FlowConnectorVideoModel>(() => loadPreferredFlowModel());
   const mode: OmniAnimationMode = "ingredients";
-  const [seamlessRelay, setSeamlessRelay] = useState(true);
+  const [relayMode, setRelayMode] = useState<"same-location" | "all-clips" | "off">("same-location");
+  const isClipRelayEligible = (plan: OmniClipPlan, hasPrev: boolean) =>
+    hasPrev && (relayMode === "all-clips" || (relayMode === "same-location" && plan.sameLocationAsPrev));
   const [directingBusy, setDirectingBusy] = useState(false);
   const [clipLastFrames, setClipLastFrames] = useState<Record<string, string>>({});
   const clipLastFramesRef = useRef<Record<string, string>>({});
   clipLastFramesRef.current = clipLastFrames;
-  const [durationSec, setDurationSec] = useState<number>(() => clampOmniDuration(8, "ingredients"));
+  const [durationSec, setDurationSec] = useState<number>(() =>
+    clampOmniDuration(sb.editStyle === "microdrama" ? 4 : 8, "ingredients"),
+  );
   const [resolution, setResolution] = useState<OmniResolution>("720p");
+
+  // Pro Cinema Post-Production Merger controls (Single Music Bed + Auto-Ducking + Burn-in Subtitles + L-Cut + Dip-to-Black)
+  const [bgmMode, setBgmMode] = useState<"ambient-pad" | "upload" | "none">(() =>
+    sb.editStyle === "microdrama" ? "ambient-pad" : "none",
+  );
+  const [bgmFileName, setBgmFileName] = useState("");
+  const bgmArrayBufferRef = useRef<ArrayBuffer | null>(null);
+  const bgmInputRef = useRef<HTMLInputElement | null>(null);
+  const [bgmVolume, setBgmVolume] = useState(0.32);
+  const [enableLCut, setEnableLCut] = useState(true);
+  const [enableDipBlack, setEnableDipBlack] = useState(true);
+  const burnSubtitles = sb.burnSubtitles ?? isMicrodrama;
   const [clipsHydrated, setClipsHydrated] = useState(false);
   const pendingAutoFlowRunRef = useRef<{ segmentId: string | null } | null>(null);
 
@@ -319,97 +285,20 @@ export default function AnimateStep({
   const clipStatesRef = useRef<Record<string, RuntimeClipState>>(clipStates);
   clipStatesRef.current = clipStates;
 
-  // Browser Cinema Animatic + Local Motion MP4 state (auto-seeded from active Genre Rulebook)
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const offFromRef = useRef<HTMLCanvasElement | null>(null);
-  const offToRef = useRef<HTMLCanvasElement | null>(null);
-  const bgmInputRef = useRef<HTMLInputElement>(null);
-  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
-  const bgmFileRef = useRef<File | null>(null);
-  const scoreCtrlRef = useRef<BuiltInScoreController | null>(null);
-  const animAudioCtxRef = useRef<AudioContext | null>(null);
-  const lastSpokenPanelIdxRef = useRef<number>(-1);
-  const [animPlaying, setAnimPlaying] = useState(false);
-  const [animRecording, setAnimRecording] = useState(false);
-  const [motionSegmentId, setMotionSegmentId] = useState<string>("all");
-  const [secPerPanel, setSecPerPanel] = useState(() => genreRule.defaultSecPerPanel);
-  const [motionPreset, setMotionPreset] = useState<MotionPreset>("auto");
-  const [transitionPreset, setTransitionPreset] = useState<TransitionPreset>("auto");
-  const [fitMode, setFitMode] = useState<MotionFitMode>("auto");
-  const [animElapsedSec, setAnimElapsedSec] = useState(0);
-  const [animProgress, setAnimProgress] = useState(0);
-  const [localMp4Busy, setLocalMp4Busy] = useState(false);
-  const [localMp4Url, setLocalMp4Url] = useState("");
-  const [localMp4Blob, setLocalMp4Blob] = useState<Blob | null>(null);
-  const [localMp4Meta, setLocalMp4Meta] = useState("");
-  const [localPackBusy, setLocalPackBusy] = useState(false);
-  const [localRenderMode, setLocalRenderMode] = useState<"story3d" | "panel-motion">("story3d");
-  const [story3dMood, setStory3dMood] = useState<Story3DMood | "auto">("auto");
-  const [story3dWeather, setStory3dWeather] = useState<Story3DWeather>("auto");
-  const [story3dNarrator, setStory3dNarrator] = useState<Story3DNarratorVoice>(() => genreRule.story3dNarratorVoice);
-  const [story3dSpeechOverrides, setStory3dSpeechOverrides] = useState<Record<string, Story3DSpeechOverride>>({});
-  const [anchorModalOpen, setAnchorModalOpen] = useState(false);
-  const [editingAnchorAsset, setEditingAnchorAsset] = useState<StoryAsset | null>(null);
-  const [cinemaLook, setCinemaLook] = useState<CinemaLook>(() => genreRule.motionLook);
-  const [animAtmosphere, setAnimAtmosphere] = useState<AnimaticAtmosphere>(() => genreRule.motionAtmosphere);
-  const [depthParallax, setDepthParallax] = useState(() => genreRule.motionLook !== "showcase");
-  const [animScore, setAnimScore] = useState<AnimaticScorePreset>(() => genreRule.motionScore);
-  const [showHeader, setShowHeader] = useState(true);
-  const [showPins, setShowPins] = useState(true);
-  const [showTitleCard, setShowTitleCard] = useState(false);
-  const [showPanelBadge, setShowPanelBadge] = useState(false);
-  const [showProgressBar, setShowProgressBar] = useState(true);
-  const [speakDialogue, setSpeakDialogue] = useState(false);
-  const [bgmUrl, setBgmUrl] = useState("");
-  const [bgmName, setBgmName] = useState("");
-  const [bgmVolume, setBgmVolume] = useState(0.55);
-  const animRafRef = useRef<number | null>(null);
-  const animImageMapRef = useRef<Map<string, HTMLImageElement | null>>(new Map());
-  const parallaxRef = useRef<WebGL2ParallaxRenderer | null>(null);
-  const story3dStageRef = useRef<Story3DStageController | null>(null);
-  const story3dGlRef = useRef<HTMLCanvasElement | null>(null);
-  const story3dHudRef = useRef<HTMLCanvasElement | null>(null);
-  const story3dSpecKeyRef = useRef<string>("");
-  const localRenderModeRef = useRef<"story3d" | "panel-motion">(localRenderMode);
-  localRenderModeRef.current = localRenderMode;
-
-  const animAtmosphereRef = useRef<AnimaticAtmosphere>(animAtmosphere);
-  animAtmosphereRef.current = animAtmosphere;
-  const cinemaLookRef = useRef<CinemaLook>(cinemaLook);
-  cinemaLookRef.current = cinemaLook;
-  const depthParallaxRef = useRef<boolean>(depthParallax);
-  depthParallaxRef.current = depthParallax;
-  const showHeaderRef = useRef<boolean>(showHeader);
-  showHeaderRef.current = showHeader;
-  const showPinsRef = useRef<boolean>(showPins);
-  showPinsRef.current = showPins;
-  const showTitleCardRef = useRef<boolean>(showTitleCard);
-  showTitleCardRef.current = showTitleCard;
-  const showPanelBadgeRef = useRef<boolean>(showPanelBadge);
-  showPanelBadgeRef.current = showPanelBadge;
-  const showProgressBarRef = useRef<boolean>(showProgressBar);
-  showProgressBarRef.current = showProgressBar;
-  const speakDialogueRef = useRef<boolean>(speakDialogue);
-  speakDialogueRef.current = speakDialogue;
-
   const segments = useMemo(() => getStoryboardSegments(sb), [sb]);
   const orderedFrames = useMemo(() => reindexStoryboardFrames(sb.frames, segments), [sb.frames, segments]);
-  const renderedFrames = useMemo(
-    () => orderedFrames.filter((f) => Boolean(getSelectedFrameImage(f))),
-    [orderedFrames],
-  );
 
   const safeDuration = clampOmniDuration(durationSec, mode);
   const plans = useMemo<OmniClipPlan[]>(() => {
     const raw = buildOmniClipPlans(
       { ...project, storyboard: { ...sb, segments, frames: orderedFrames } },
-      { mode, durationSec: safeDuration, resolution },
+      { mode, durationSec: safeDuration, resolution, forceRelayAll: relayMode === "all-clips" },
     );
     return raw.map((p) => ({
       ...p,
       prompt: promptOverrides[p.id] ?? p.prompt,
     }));
-  }, [project, sb, segments, orderedFrames, mode, safeDuration, resolution, promptOverrides]);
+  }, [project, sb, segments, orderedFrames, mode, safeDuration, resolution, relayMode, promptOverrides]);
 
   const usedRenderedPanelCount = useMemo(() => {
     const usedFiles = new Set<string>();
@@ -447,35 +336,11 @@ export default function AnimateStep({
     }
   };
 
-  // Revoke object URLs and clean up Cinema Animatic audio on unmount
+  // Revoke object URLs on unmount
   useEffect(() => {
     return () => {
       flowBridgeCancelRef.current = true;
       for (const u of blobUrlsRef.current) URL.revokeObjectURL(u);
-      if (animRafRef.current) cancelAnimationFrame(animRafRef.current);
-      if (scoreCtrlRef.current) {
-        scoreCtrlRef.current.stop();
-        scoreCtrlRef.current = null;
-      }
-      if (animAudioCtxRef.current) {
-        void animAudioCtxRef.current.close().catch(() => {});
-        animAudioCtxRef.current = null;
-      }
-      if (parallaxRef.current) {
-        parallaxRef.current.dispose();
-        parallaxRef.current = null;
-      }
-      if (story3dStageRef.current) {
-        story3dStageRef.current.dispose();
-        story3dStageRef.current = null;
-      }
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
     };
   }, []);
 
@@ -538,15 +403,6 @@ export default function AnimateStep({
   // =========================================================================
   // GOOGLE FLOW EXPRESS: PERSISTENT MP4 CACHE + AUTO-WATCH DOWNLOADS + RETURN
   // =========================================================================
-  const selectEngineTab = (tab: EngineTab) => {
-    setEngineTab(tab);
-    try {
-      window.localStorage.setItem(ANIM_ENGINE_STORAGE_KEY, tab);
-    } catch {
-      // ignore
-    }
-  };
-
   useEffect(() => {
     setFolderWatchSupported(typeof window !== "undefined" && "showDirectoryPicker" in window);
   }, []);
@@ -754,10 +610,9 @@ export default function AnimateStep({
   };
 
   useEffect(() => {
-    if (engineTab !== "handoff") return;
     void handleCheckFlowBridge({ silent: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engineTab]);
+  }, []);
 
   const handleCompileFlowDirectorShots = async (): Promise<OmniClipPlan[] | null> => {
     if (!textProfile) {
@@ -768,36 +623,66 @@ export default function AnimateStep({
     if (curSegs.length === 0) return null;
     setDirectingBusy(true);
     setGlobalError("");
+
+    const batchSize = curSegs.length > 8 ? 6 : curSegs.length;
+    const totalBatches = Math.ceil(curSegs.length / batchSize);
     setGlobalNotice(
-      `Sutradara Veo AI sedang merangkai seluruh ${curSegs.length} klip jadi koreografi 1-take bahasa Inggris yang saling menyambung 1 benang merah...`,
+      totalBatches > 1
+        ? `Sutradara Veo AI merangkai ${curSegs.length} klip dalam ${totalBatches} batch berantai agar JSON tidak terpotong...`
+        : `Sutradara Veo AI sedang merangkai seluruh ${curSegs.length} klip jadi koreografi 3-beat bahasa Inggris yang menyambung 1 benang merah...`,
     );
+
     try {
-      const built = buildFlowDirectorPromptsPrompt({
-        projectName: project.name,
-        sb: latestSbRef.current,
-        segments: curSegs,
-        durationSec: safeDuration,
-      });
-      const res = await callAi(textProfile, "text", built);
-      if (res.discovered) onSyncDiscoveredModels?.(textProfile.id, res.discovered);
-      if (!res.ok || !res.text) {
-        throw new Error(res.error || "Gagal menyusun prompt sutradara Veo via AI.");
+      let mergedSegments = [...curSegs];
+      let prevBatchEndPose: string | undefined;
+      let prevBatchLocationHint: string | undefined;
+
+      for (let b = 0; b < totalBatches; b++) {
+        const start = b * batchSize;
+        const batchSegs = mergedSegments.slice(start, start + batchSize);
+        if (totalBatches > 1) {
+          setGlobalNotice(
+            `Sutradara Veo AI · Batch ${b + 1}/${totalBatches} (Klip ${batchSegs[0].index}–${batchSegs[batchSegs.length - 1].index} dari ${curSegs.length})...`,
+          );
+        }
+        const built = buildFlowDirectorPromptsPrompt({
+          projectName: project.name,
+          sb: latestSbRef.current,
+          segments: batchSegs,
+          durationSec: safeDuration,
+          totalSegmentsOverride: curSegs.length,
+          previousBatchEndPose: prevBatchEndPose,
+          previousBatchLocationHint: prevBatchLocationHint,
+        });
+        const res = await callAi(textProfile, "text", built);
+        if (res.discovered) onSyncDiscoveredModels?.(textProfile.id, res.discovered);
+        if (!res.ok || !res.text) {
+          throw new Error(res.error || `Gagal menyusun prompt sutradara Veo pada batch ${b + 1}/${totalBatches}.`);
+        }
+        const parsedBatch = parseFlowDirectorPromptsResponse(res.text, batchSegs);
+        if (!parsedBatch) {
+          throw new Error(
+            `Respons AI pada batch ${b + 1}/${totalBatches} tidak berbentuk JSON sutradara yang valid. Coba klik lagi.`,
+          );
+        }
+        const byIndex = new Map(parsedBatch.map((s) => [s.index, s]));
+        mergedSegments = mergedSegments.map((s) => byIndex.get(s.index) ?? s);
+        const lastInBatch = parsedBatch[parsedBatch.length - 1];
+        prevBatchEndPose = lastInBatch?.flowShot?.endPose || undefined;
+        prevBatchLocationHint = lastInBatch?.locationHint || undefined;
       }
-      const nextSegments = parseFlowDirectorPromptsResponse(res.text, curSegs);
-      if (!nextSegments) {
-        throw new Error("Respons AI tidak berbentuk JSON sutradara yang valid. Coba klik lagi.");
-      }
-      const nextSb: StoryboardData = { ...latestSbRef.current, segments: nextSegments };
+
+      const nextSb: StoryboardData = { ...latestSbRef.current, segments: mergedSegments };
       latestSbRef.current = nextSb;
       const freshPlans = buildOmniClipPlans(
         { ...project, storyboard: { ...nextSb, frames: orderedFrames } },
-        { mode, durationSec: safeDuration, resolution },
+        { mode, durationSec: safeDuration, resolution, forceRelayAll: relayMode === "all-clips" },
       );
       plansRef.current = freshPlans;
       setPromptOverrides({});
-      onPatchSb({ segments: nextSegments });
+      onPatchSb({ segments: mergedSegments });
       setGlobalNotice(
-        `Sutradara Veo AI selesai! Seluruh ${nextSegments.length} klip kini memakai rantai koreografi 1-take (Inggris) yang runut 1 benang merah.`,
+        `Sutradara Veo AI selesai! Seluruh ${mergedSegments.length} klip kini memakai koreografi 3-beat aktif (Inggris) tanpa musik latar acak.`,
       );
       return freshPlans;
     } catch (err) {
@@ -829,9 +714,9 @@ export default function AnimateStep({
     const planIdx = plansRef.current.findIndex((p) => p.id === plan.id);
     const prevPlan = planIdx > 0 ? plansRef.current[planIdx - 1] : null;
 
-    // Estafet Seamless: Clip 2..N in the SAME location automatically start from the pixel-exact LAST FRAME of Clip N-1!
+    // Estafet Seamless: Clip 2..N start from the pixel-exact LAST FRAME of Clip N-1 (same-location or all-clips mode)
     let relayStartFrame: string | null = null;
-    if (seamlessRelay && plan.sameLocationAsPrev && prevPlan) {
+    if (isClipRelayEligible(plan, Boolean(prevPlan)) && prevPlan) {
       relayStartFrame = clipLastFramesRef.current[prevPlan.id] ?? null;
       if (!relayStartFrame && clipStatesRef.current[prevPlan.id]?.blob) {
         relayStartFrame = await extractVideoLastFrameDataUrl(clipStatesRef.current[prevPlan.id].blob!).catch(
@@ -992,7 +877,7 @@ export default function AnimateStep({
     const planIdx = plansRef.current.findIndex((p) => p.id === plan.id);
     const prevPlan = planIdx > 0 ? plansRef.current[planIdx - 1] : null;
     const prevLastFrame =
-      seamlessRelay && plan.sameLocationAsPrev && prevPlan ? clipLastFramesRef.current[prevPlan.id] ?? null : null;
+      isClipRelayEligible(plan, Boolean(prevPlan)) && prevPlan ? clipLastFramesRef.current[prevPlan.id] ?? null : null;
     const useRelayFrame = Boolean(prevLastFrame);
     const activePrompt =
       promptOverrides[plan.id]?.trim() || (useRelayFrame && plan.relayPrompt ? plan.relayPrompt : plan.prompt);
@@ -1192,7 +1077,6 @@ export default function AnimateStep({
 
   // Support Ctrl+V / Cmd+V pasting a video file straight into the active Flow clip
   useEffect(() => {
-    if (engineTab !== "handoff") return;
     const onPaste = (e: ClipboardEvent) => {
       const items = Array.from(e.clipboardData?.items ?? []);
       const vidItem = items.find((it) => it.kind === "file" && it.type.startsWith("video/"));
@@ -1210,7 +1094,7 @@ export default function AnimateStep({
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engineTab]);
+  }, []);
 
   const triggerSingleVideoPicker = (planId: string) => {
     uploadTargetPlanIdRef.current = planId;
@@ -1266,7 +1150,6 @@ export default function AnimateStep({
   useEffect(() => {
     if (!preferredMode) return;
     setDurationSec((d) => clampOmniDuration(d, "ingredients"));
-    selectEngineTab("handoff");
     onConsumePreferredMode?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preferredMode]);
@@ -1275,7 +1158,6 @@ export default function AnimateStep({
   useEffect(() => {
     if (!autoAnimateSegmentId && !autoStartFlowVideo) return;
     if (autoStartFlowVideo) {
-      selectEngineTab("handoff");
       pendingAutoFlowRunRef.current = { segmentId: autoAnimateSegmentId ?? null };
       if (autoAnimateSegmentId) setPendingSegmentId(autoAnimateSegmentId);
     } else if (autoAnimateSegmentId) {
@@ -1289,7 +1171,7 @@ export default function AnimateStep({
   useEffect(() => {
     const req = pendingAutoFlowRunRef.current;
     if (!req) return;
-    if (!clipsHydrated || engineTab !== "handoff" || plans.length === 0) return;
+    if (!clipsHydrated || plans.length === 0) return;
     if (flowBridgeQueueRunning) return;
 
     pendingAutoFlowRunRef.current = null;
@@ -1302,7 +1184,7 @@ export default function AnimateStep({
         flowBridgeCancelRef.current = false;
         setFlowBridgeQueueRunning(true);
         setGlobalNotice(
-          `Panel Nano Banana selesai — langsung merender ${segPlans.length} klip video berurutan otomatis di tab Google Flow...`,
+          `Aset Nano Banana selesai, langsung merender ${segPlans.length} klip video berurutan otomatis di tab Google Flow...`,
         );
         let okCount = 0;
         let firstError = "";
@@ -1322,23 +1204,11 @@ export default function AnimateStep({
       await handleAnimateAllViaFlowBridge();
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clipsHydrated, engineTab, mode, plans, flowBridgeQueueRunning]);
+  }, [clipsHydrated, mode, plans, flowBridgeQueueRunning]);
 
-  // Focus target segment across active tab (Local Motion Engine, Google Flow, or Omni API)
+  // Focus target segment in Google Flow clip list
   useEffect(() => {
     if (!pendingSegmentId) return;
-
-    if (engineTab === "animatic") {
-      setMotionSegmentId(pendingSegmentId);
-      setPendingSegmentId(null);
-      const segObj = segments.find((s) => s.id === pendingSegmentId);
-      setGlobalNotice(
-        segObj
-          ? `Segmen ${String(segObj.index).padStart(2, "0")} (${segObj.title}) dipilih di Mesin Render Lokal. Klik Putar atau Render MP4 1080p.`
-          : "Segmen dipilih di Mesin Render Lokal.",
-      );
-      return;
-    }
 
     const targetPlan = plans.find((p) => p.segmentId === pendingSegmentId);
     if (!targetPlan) return;
@@ -1354,10 +1224,10 @@ export default function AnimateStep({
     setPendingSegmentId(null);
     setWaitingFlowPlanId(targetPlan.id);
     setGlobalNotice(
-      `${targetPlan.label} siap. Klik "Render via Ekstensi" atau "Buka Google Flow" untuk membuat video, lalu pasang MP4 hasilnya.`,
+      `${targetPlan.label} siap. Klik "Render Otomatis (Flow)" atau "Buka Flow Manual" untuk membuat video, lalu pasang MP4 hasilnya.`,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingSegmentId, mode, engineTab, plans]);
+  }, [pendingSegmentId, mode, plans]);
 
   const waitingFlowPlan = useMemo(
     () => plans.find((p) => p.id === waitingFlowPlanId) ?? null,
@@ -1372,7 +1242,28 @@ export default function AnimateStep({
     [plans, clipStates],
   );
 
-  // Merge all ready Omni 1.2 clips sequentially into 1 unified WebM video (with original audio!)
+  const handlePatchSegmentMeta = (segmentId: string, patch: Partial<StorySegment>) => {
+    const nextSegs = segments.map((s) => (s.id === segmentId ? { ...s, ...patch } : s));
+    onPatchSb({ segments: nextSegs });
+  };
+
+  const handleUploadBgm = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      bgmArrayBufferRef.current = buf;
+      setBgmFileName(file.name);
+      setBgmMode("upload");
+      setGlobalError("");
+      setGlobalNotice(`Musik bed "${file.name}" terpasang. Auto-ducking otomatis mengecilkan musik saat dialog.`);
+    } catch (err) {
+      setGlobalError(`Gagal membaca berkas audio: ${(err as Error).message}`);
+    }
+  };
+
+  // Pro Cinema Merger: exact per-shot trimming (2-4.5s microdrama), real L-cut audio overlap,
+  // intentional 0.25s dip-to-black on location switches, single BGM bed with auto-ducking & mastering compressor,
+  // crisp bottom-third italic burn-in subtitles, optional episode stamp & end-card!
   const handleMergeReadyClips = async () => {
     if (readyClips.length < 2) return;
     if (typeof MediaRecorder === "undefined") {
@@ -1382,10 +1273,10 @@ export default function AnimateStep({
 
     setMergingClips(true);
     setGlobalError("");
-    setGlobalNotice(`Menggabungkan ${readyClips.length} klip video menjadi 1 film utuh...`);
+    setGlobalNotice(`Menyiapkan & preload ${readyClips.length} klip Google Flow (1080p Pro Cinema Merger)...`);
 
-    const mergeW = sb.aspectRatio === "9:16" ? 720 : 1280;
-    const mergeH = sb.aspectRatio === "9:16" ? 1280 : 720;
+    const mergeW = sb.aspectRatio === "9:16" ? 1080 : 1920;
+    const mergeH = sb.aspectRatio === "9:16" ? 1920 : 1080;
     const canvas = document.createElement("canvas");
     canvas.width = mergeW;
     canvas.height = mergeH;
@@ -1396,70 +1287,416 @@ export default function AnimateStep({
       return;
     }
 
+    const paintVideoFrame = (video: HTMLVideoElement): boolean => {
+      if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, mergeW, mergeH);
+      const scale = Math.min(mergeW / video.videoWidth, mergeH / video.videoHeight);
+      const dw = video.videoWidth * scale;
+      const dh = video.videoHeight * scale;
+      ctx.drawImage(video, (mergeW - dw) / 2, (mergeH - dh) / 2, dw, dh);
+      return true;
+    };
+
+    const drawCinemaOverlays = (
+      timelineSec: number,
+      subtitles: ReturnType<typeof planMicrodramaMergeTimeline>["subtitles"],
+      dipBlackAlpha: number,
+      isLastClip: boolean,
+      clipElapsedSec: number,
+    ) => {
+      if (dipBlackAlpha > 0.01) {
+        ctx.save();
+        ctx.fillStyle = `rgba(0, 0, 0, ${Math.min(1, dipBlackAlpha).toFixed(3)})`;
+        ctx.fillRect(0, 0, mergeW, mergeH);
+        ctx.restore();
+      }
+
+      // Optional subtle episode badge in top-left corner
+      const epText = (sb.episodeBadge ?? "").trim();
+      if (epText) {
+        ctx.save();
+        const badgeFont = Math.round(mergeW * 0.026);
+        ctx.font = `600 ${badgeFont}px ui-sans-serif, system-ui, sans-serif`;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
+        ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
+        ctx.shadowBlur = 8;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(epText, Math.round(mergeW * 0.045), Math.round(mergeH * 0.032));
+        ctx.restore();
+      }
+
+      // Crisp bottom-third italic white burn-in subtitles (honoring L-cut carryover across cuts!)
+      if (burnSubtitles) {
+        const activeSub = subtitles.find((s) => timelineSec >= s.startSec && timelineSec <= s.endSec);
+        if (activeSub && activeSub.lines.length > 0) {
+          ctx.save();
+          const fontSize = Math.round(mergeW * (sb.aspectRatio === "9:16" ? 0.036 : 0.024));
+          const lineHeight = Math.round(fontSize * 1.32);
+          ctx.font = `italic 600 ${fontSize}px Georgia, "Times New Roman", serif`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = "#ffffff";
+          ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
+          ctx.lineWidth = Math.max(3, Math.round(fontSize * 0.12));
+          ctx.lineJoin = "round";
+          ctx.shadowColor = "rgba(0, 0, 0, 0.82)";
+          ctx.shadowBlur = 10;
+          ctx.shadowOffsetY = 2;
+          const baseY = Math.round(mergeH * 0.8);
+          const startY = baseY - ((activeSub.lines.length - 1) * lineHeight) / 2;
+          activeSub.lines.forEach((line, li) => {
+            const y = startY + li * lineHeight;
+            ctx.strokeText(line, mergeW / 2, y);
+            ctx.fillText(line, mergeW / 2, y);
+          });
+          ctx.restore();
+        }
+      }
+
+      // Optional subtle end-card CTA overlay on the final reaction shot
+      const endCard = (sb.endCardText ?? "").trim();
+      if (isLastClip && endCard && clipElapsedSec >= 0.8) {
+        const alpha = Math.min(0.95, (clipElapsedSec - 0.8) / 0.7);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        const cardFont = Math.round(mergeW * (sb.aspectRatio === "9:16" ? 0.034 : 0.023));
+        ctx.font = `600 ${cardFont}px ui-sans-serif, system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#ffffff";
+        ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+        ctx.shadowBlur = 14;
+        ctx.fillText(endCard, mergeW / 2, Math.round(mergeH * 0.52));
+        ctx.restore();
+      }
+    };
+
+    // 1. Preload ALL ready <video> elements BEFORE starting MediaRecorder (zero black-frame flash!)
+    const preloadedVideos: HTMLVideoElement[] = [];
+    try {
+      for (let i = 0; i < readyClips.length; i++) {
+        const clipUrl = readyClips[i].state.blobUrl!;
+        const vid = document.createElement("video");
+        vid.src = clipUrl;
+        vid.preload = "auto";
+        vid.playsInline = true;
+        vid.crossOrigin = "anonymous";
+        await new Promise<void>((resolve, reject) => {
+          const timer = window.setTimeout(() => reject(new Error(`Timeout memuat Klip ${i + 1} saat preload.`)), 15_000);
+          const done = () => {
+            window.clearTimeout(timer);
+            resolve();
+          };
+          if (vid.readyState >= 2 && vid.videoWidth > 0) {
+            done();
+            return;
+          }
+          vid.onloadeddata = done;
+          vid.onerror = () => {
+            window.clearTimeout(timer);
+            reject(new Error(`Gagal memuat Klip ${i + 1} saat preload.`));
+          };
+          vid.load();
+        });
+        preloadedVideos.push(vid);
+      }
+    } catch (err) {
+      preloadedVideos.forEach((v) => {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      });
+      setGlobalError(`Penggabungan klip gagal: ${(err as Error).message}`);
+      setMergingClips(false);
+      return;
+    }
+
+    // 2. Plan the exact cinema timeline (trims, dip-to-black ONLY on location shifts, L-cut overhangs, subtitles, auto-ducking)
+    const mergeInputs = readyClips.map(({ plan }, idx) => {
+      const segBase = segments.find((s) => s.id === plan.segmentId) ?? {
+        id: plan.id,
+        index: idx + 1,
+        title: plan.label,
+        locationHint: "",
+        scriptContent: "",
+        targetPanels: 1,
+      };
+      const nextPlan = idx < readyClips.length - 1 ? readyClips[idx + 1].plan : undefined;
+      const isLocationChangeAfter = Boolean(nextPlan && nextPlan.sameLocationAsPrev === false);
+      const effectiveTransition: ShotTransition =
+        !enableDipBlack && (segBase.transitionOut === "dip-black" || isLocationChangeAfter)
+          ? "cut"
+          : !enableLCut && segBase.transitionOut === "l-cut"
+            ? "cut"
+            : segBase.transitionOut ?? (isLocationChangeAfter && enableDipBlack ? "dip-black" : enableLCut && (plan.voWords ?? 0) > 0 ? "l-cut" : "cut");
+
+      return {
+        id: plan.id,
+        segment: {
+          ...segBase,
+          shotType: segBase.shotType ?? plan.shotType,
+          durationSec: segBase.durationSec ?? plan.targetTrimSec,
+          transitionOut: effectiveTransition,
+          lCutTailSec: enableLCut ? segBase.lCutTailSec ?? plan.lCutTailSec : 0,
+        },
+        sourceDurationSec: Number.isFinite(preloadedVideos[idx].duration) && preloadedVideos[idx].duration > 0
+          ? preloadedVideos[idx].duration
+          : plan.durationSec,
+        isLocationChangeAfter: enableDipBlack && isLocationChangeAfter,
+      };
+    });
+
+    const timeline = planMicrodramaMergeTimeline(mergeInputs, {
+      editStyle: sb.editStyle ?? "classic",
+      dipDurationSec: 0.25,
+    });
+
+    // Seek Clip 0 to its trimStartSec and paint real first frame before starting recorder
+    if (timeline.clips[0] && timeline.clips[0].trimStartSec > 0.05) {
+      await new Promise<void>((resolve) => {
+        const v0 = preloadedVideos[0];
+        const done = () => resolve();
+        v0.addEventListener("seeked", done, { once: true });
+        v0.currentTime = timeline.clips[0].trimStartSec;
+      });
+    }
+    paintVideoFrame(preloadedVideos[0]);
+    drawCinemaOverlays(0, timeline.subtitles, 0, timeline.clips.length === 1, 0);
+
+    // 3. Build WebAudio Mastering Bus (Compressor + Ceiling Limiter + Auto-Ducked Single Continuous BGM Bed)
     const audioCtx = new AudioContext();
+    await audioCtx.resume().catch(() => {});
     const audioDest = audioCtx.createMediaStreamDestination();
+
+    const masterComp = audioCtx.createDynamicsCompressor();
+    masterComp.threshold.setValueAtTime(-14, audioCtx.currentTime);
+    masterComp.knee.setValueAtTime(10, audioCtx.currentTime);
+    masterComp.ratio.setValueAtTime(3.5, audioCtx.currentTime);
+    masterComp.attack.setValueAtTime(0.005, audioCtx.currentTime);
+    masterComp.release.setValueAtTime(0.12, audioCtx.currentTime);
+    masterComp.connect(audioDest);
+
+    // Optional continuous background music bed with smooth auto-ducking across the whole timeline
+    const bgmStopCallbacks: Array<() => void> = [];
+    const mergeAudioStart = audioCtx.currentTime + 0.05;
+    if (bgmMode !== "none" && bgmVolume > 0.01) {
+      const bgmGain = audioCtx.createGain();
+      const baseVol = Math.max(0.01, Math.min(0.85, bgmVolume));
+      bgmGain.gain.setValueAtTime(0.001, mergeAudioStart);
+      timeline.duckPoints.forEach((pt, idx) => {
+        const t = mergeAudioStart + pt.timeSec;
+        const target = Math.max(0.001, baseVol * pt.gainMultiplier);
+        if (idx === 0) {
+          bgmGain.gain.linearRampToValueAtTime(target, t + 0.25);
+        } else {
+          bgmGain.gain.linearRampToValueAtTime(target, t + 0.18);
+        }
+      });
+      bgmGain.connect(masterComp);
+
+      if (bgmMode === "upload" && bgmArrayBufferRef.current) {
+        try {
+          const decoded = await audioCtx.decodeAudioData(bgmArrayBufferRef.current.slice(0));
+          const bgmSrc = audioCtx.createBufferSource();
+          bgmSrc.buffer = decoded;
+          bgmSrc.loop = true;
+          bgmSrc.connect(bgmGain);
+          bgmSrc.start(mergeAudioStart);
+          bgmStopCallbacks.push(() => {
+            try {
+              bgmSrc.stop();
+              bgmSrc.disconnect();
+              bgmGain.disconnect();
+            } catch {
+              // ignore
+            }
+          });
+        } catch {
+          // Fall back silently if user audio couldn't decode
+        }
+      } else if (bgmMode === "ambient-pad") {
+        // Subtle warm cinema ambient pad (low-passed soft fifth chord, non-intrusive)
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(420, mergeAudioStart);
+        filter.connect(bgmGain);
+        const freqs = sb.genre === "horror" ? [110, 155.56] : [130.81, 196.0, 246.94];
+        const oscs = freqs.map((hz) => {
+          const osc = audioCtx.createOscillator();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(hz, mergeAudioStart);
+          const subGain = audioCtx.createGain();
+          subGain.gain.setValueAtTime(0.22 / freqs.length, mergeAudioStart);
+          osc.connect(subGain);
+          subGain.connect(filter);
+          osc.start(mergeAudioStart);
+          return osc;
+        });
+        bgmStopCallbacks.push(() => {
+          oscs.forEach((o) => {
+            try {
+              o.stop();
+              o.disconnect();
+            } catch {
+              // ignore
+            }
+          });
+          try {
+            filter.disconnect();
+            bgmGain.disconnect();
+          } catch {
+            // ignore
+          }
+        });
+      }
+    }
+
     const videoStream = canvas.captureStream(30);
     const combinedStream = new MediaStream([
       ...videoStream.getVideoTracks(),
       ...audioDest.stream.getAudioTracks(),
     ]);
 
-    const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
-      ? "video/webm;codecs=vp9,opus"
-      : "video/webm";
-    const recorder = new MediaRecorder(combinedStream, { mimeType: mime, videoBitsPerSecond: 5_000_000 });
+    const preferredMimes = [
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4",
+      "video/webm;codecs=vp9,opus",
+      "video/webm",
+    ];
+    const mime = preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) ?? "video/webm";
+    const isMp4 = mime.startsWith("video/mp4");
+    const recorder = new MediaRecorder(combinedStream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
     const chunks: BlobPart[] = [];
     recorder.ondataavailable = (ev) => {
       if (ev.data.size > 0) chunks.push(ev.data);
     };
 
     const donePromise = new Promise<Blob>((resolve) => {
-      recorder.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
+      recorder.onstop = () => resolve(new Blob(chunks, { type: isMp4 ? "video/mp4" : "video/webm" }));
     });
 
     recorder.start();
 
+    const activeLCutTimers: number[] = [];
+
     try {
-      for (let i = 0; i < readyClips.length; i++) {
-        const clipUrl = readyClips[i].state.blobUrl!;
-        setGlobalNotice(`Menggabungkan klip ${i + 1}/${readyClips.length}...`);
+      const fadeSec = 0.055;
+      for (let i = 0; i < timeline.clips.length; i++) {
+        const tClip = timeline.clips[i];
+        const prevClip = i > 0 ? timeline.clips[i - 1] : undefined;
+        const video = preloadedVideos[i];
+        const isLast = i === timeline.clips.length - 1;
+        setGlobalNotice(
+          `Menggabungkan shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${tClip.lCutAudioOverhangSec > 0 ? " · L-Cut" : ""}${tClip.dipBlackOutSec > 0 ? " · Dip Hitam" : ""})...`,
+        );
+
+        if (i > 0 && tClip.trimStartSec > 0.05) {
+          await new Promise<void>((resolve) => {
+            const done = () => resolve();
+            video.addEventListener("seeked", done, { once: true });
+            video.currentTime = tClip.trimStartSec;
+          });
+        }
 
         await new Promise<void>((resolve, reject) => {
-          const video = document.createElement("video");
-          video.src = clipUrl;
-          video.playsInline = true;
-          video.crossOrigin = "anonymous";
           const source = audioCtx.createMediaElementSource(video);
-          source.connect(audioDest);
+          const gain = audioCtx.createGain();
+          source.connect(gain);
+          gain.connect(masterComp);
+
+          const now = audioCtx.currentTime;
+          if (i > 0) {
+            gain.gain.setValueAtTime(0.001, now);
+            gain.gain.linearRampToValueAtTime(1, now + fadeSec);
+          } else {
+            gain.gain.setValueAtTime(1, now);
+          }
 
           let raf = 0;
+          let finished = false;
+          const startedPerf = performance.now();
+          const dipInHalf = prevClip && prevClip.dipBlackOutSec > 0 ? prevClip.dipBlackOutSec / 2 : 0;
+          const dipOutHalf = tClip.dipBlackOutSec > 0 ? tClip.dipBlackOutSec / 2 : 0;
+
+          const finishVisualClip = (keepAudioForLCut: boolean) => {
+            if (finished) return;
+            finished = true;
+            cancelAnimationFrame(raf);
+            if (keepAudioForLCut && tClip.lCutAudioOverhangSec > 0.05 && !isLast) {
+              // REAL L-CUT: visual cuts immediately to next shot while this clip's dialogue tail smoothly finishes underneath!
+              const overhang = tClip.lCutAudioOverhangSec;
+              const tNow = audioCtx.currentTime;
+              gain.gain.setValueAtTime(Math.max(0.01, gain.gain.value), tNow);
+              gain.gain.setValueAtTime(Math.max(0.01, gain.gain.value), tNow + Math.max(0.05, overhang - 0.14));
+              gain.gain.linearRampToValueAtTime(0.001, tNow + overhang);
+              const timer = window.setTimeout(() => {
+                try {
+                  video.pause();
+                  source.disconnect();
+                  gain.disconnect();
+                } catch {
+                  // ignore
+                }
+              }, Math.round((overhang + 0.06) * 1000));
+              activeLCutTimers.push(timer);
+            } else {
+              const tNow = audioCtx.currentTime;
+              gain.gain.cancelScheduledValues(tNow);
+              gain.gain.setValueAtTime(Math.max(0.001, gain.gain.value), tNow);
+              gain.gain.linearRampToValueAtTime(0.001, tNow + 0.04);
+              try {
+                video.pause();
+                source.disconnect();
+                gain.disconnect();
+              } catch {
+                // ignore
+              }
+            }
+            resolve();
+          };
+
           const drawLoop = () => {
-            if (video.paused || video.ended) return;
-            ctx.fillStyle = "#000";
-            ctx.fillRect(0, 0, mergeW, mergeH);
-            const vw = video.videoWidth || mergeW;
-            const vh = video.videoHeight || mergeH;
-            const scale = Math.min(mergeW / vw, mergeH / vh);
-            const dw = vw * scale;
-            const dh = vh * scale;
-            ctx.drawImage(video, (mergeW - dw) / 2, (mergeH - dh) / 2, dw, dh);
+            if (finished) return;
+            const elapsed = (performance.now() - startedPerf) / 1000;
+            const globalTime = tClip.timelineStartSec + Math.min(elapsed, tClip.playDurationSec);
+
+            // Calculate intentional dip-to-black alpha (ONLY on location transitions!)
+            let dipAlpha = 0;
+            if (dipInHalf > 0 && elapsed < dipInHalf) {
+              dipAlpha = Math.max(dipAlpha, 1 - elapsed / dipInHalf);
+            }
+            if (dipOutHalf > 0 && elapsed > tClip.playDurationSec - dipOutHalf) {
+              dipAlpha = Math.max(dipAlpha, (elapsed - (tClip.playDurationSec - dipOutHalf)) / dipOutHalf);
+            }
+
+            paintVideoFrame(video);
+            drawCinemaOverlays(globalTime, timeline.subtitles, dipAlpha, isLast, elapsed);
+
+            if (elapsed >= tClip.playDurationSec || video.ended) {
+              finishVisualClip(!video.ended && tClip.lCutAudioOverhangSec > 0.05);
+              return;
+            }
             raf = requestAnimationFrame(drawLoop);
           };
 
           video.onended = () => {
-            cancelAnimationFrame(raf);
-            source.disconnect();
-            resolve();
+            paintVideoFrame(video);
+            finishVisualClip(false);
           };
           video.onerror = () => {
-            cancelAnimationFrame(raf);
-            source.disconnect();
+            finishVisualClip(false);
             reject(new Error(`Gagal membaca Klip ${i + 1} saat penggabungan.`));
           };
           video.onplay = () => {
+            paintVideoFrame(video);
             raf = requestAnimationFrame(drawLoop);
           };
-          void video.play().catch(reject);
+          void video.play().catch((err) => {
+            finishVisualClip(false);
+            reject(err);
+          });
         });
       }
 
@@ -1467,765 +1704,39 @@ export default function AnimateStep({
       const mergedBlob = await donePromise;
       const slug =
         (project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen") +
-        "-omni-1.2-lengkap.webm";
+        `-microdrama-cinema.${isMp4 ? "mp4" : "webm"}`;
       downloadBlob(mergedBlob, slug);
-      setGlobalNotice(`Video gabungan (${readyClips.length} klip) berhasil diunduh!`);
+      setGlobalNotice(
+        `Video Pro Cinema 1080p (${timeline.clips.length} shot · ${timeline.totalDurationSec.toFixed(1)} dtk · ${isMp4 ? "MP4" : "WebM"}) berhasil diunduh!`,
+      );
     } catch (err) {
       if (recorder.state !== "inactive") recorder.stop();
       setGlobalError(`Penggabungan klip gagal: ${(err as Error).message}`);
     } finally {
+      activeLCutTimers.forEach((t) => window.clearTimeout(t));
+      bgmStopCallbacks.forEach((fn) => fn());
+      preloadedVideos.forEach((v) => {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      });
       void audioCtx.close().catch(() => {});
       setMergingClips(false);
     }
   };
 
-  // =========================================================================
-  // CINEMA ANIMATIC + LOCAL CHROME CDP/FFMPEG MP4 ENGINE (ZERO VEO / FLOW)
-  // =========================================================================
-  const motionOptions = useMemo(
-    () => ({
-      segmentId: motionSegmentId === "all" ? null : motionSegmentId,
-      secPerPanel,
-      transitionSec: Math.min(0.55, secPerPanel * 0.24),
-      motionPreset,
-      motionAmount: 0.11,
-      transitionPreset,
-      fitMode,
-      showBadge: showPanelBadge,
-      showSubtitles: true,
-      showProgress: showProgressBar,
-      showHeader,
-      showPins,
-      showTitleCard,
-      headerEyebrow: "NMCGEN STUDIO · MOTION STORYBOARD",
-      headerTitle: project.name || "nmcGen",
-      cinemaLook,
-      depthParallax,
-      atmosphere: animAtmosphere,
-      scorePreset: animScore,
-      fps: 30,
-      audioMode: bgmName ? ("bgm" as const) : animScore === "none" ? ("none" as const) : ("synth" as const),
-      audioVolume: bgmVolume,
-    }),
-    [
-      motionSegmentId,
-      secPerPanel,
-      motionPreset,
-      transitionPreset,
-      fitMode,
-      showPanelBadge,
-      showProgressBar,
-      showHeader,
-      showPins,
-      showTitleCard,
-      project.name,
-      cinemaLook,
-      depthParallax,
-      animAtmosphere,
-      animScore,
-      bgmName,
-      bgmVolume,
-    ],
-  );
-
-  const motionTimeline = useMemo(
-    () =>
-      buildMotionTimeline(
-        { ...project, storyboard: { ...sb, segments, frames: orderedFrames } },
-        motionOptions,
-      ),
-    [project, sb, segments, orderedFrames, motionOptions],
-  );
-
-  const story3dSpec = useMemo(
-    () =>
-      compileProjectToStory3DSpec(
-        project,
-        { ...sb, segments, frames: orderedFrames },
-        {
-          segmentId: motionSegmentId === "all" ? null : motionSegmentId,
-          secPerShot: secPerPanel,
-          mood: story3dMood,
-          weather: story3dWeather,
-          narratorVoice: story3dNarrator,
-          showHeader,
-          showPins,
-          showProgress: showProgressBar,
-          showSubtitles: true,
-          audioVolume: bgmVolume,
-          customAudioFile: bgmName ? "bgm.mp3" : null,
-          speechOverrides: story3dSpeechOverrides,
-        },
-      ),
-    [
-      project,
-      sb,
-      segments,
-      orderedFrames,
-      motionSegmentId,
-      secPerPanel,
-      story3dMood,
-      story3dWeather,
-      story3dNarrator,
-      showHeader,
-      showPins,
-      showProgressBar,
-      bgmVolume,
-      bgmName,
-      story3dSpeechOverrides,
-    ],
-  );
-  const story3dSpecKey = useMemo(() => JSON.stringify(story3dSpec), [story3dSpec]);
-  const lockedAnchorAssets = useMemo(
-    () => (sb.assets ?? []).filter((a) => a.category === "character" && a.isAnchor),
-    [sb.assets],
-  );
-  const primaryCharAsset = useMemo(
-    () => lockedAnchorAssets[0] ?? (sb.assets ?? []).find((a) => a.category === "character") ?? null,
-    [lockedAnchorAssets, sb.assets],
-  );
-
-  const handleSaveAnchorFromAnimate = (draft: CharacterAnchorSaveDraft) => {
-    const nextAssets = applyAnchorAssetToList(latestSbRef.current.assets ?? [], draft);
-    const allAcc = nextAssets.length > 0 && nextAssets.every((a) => a.approved);
-    onPatchSb({ assets: nextAssets, assetsApproved: allAcc });
-    setAnchorModalOpen(false);
-    setEditingAnchorAsset(null);
-    setGlobalError("");
-    setGlobalNotice(
-      `Karakter Anchor 3D "${draft.name}" diperbarui. Pratinjau 3D langsung menyesuaikan profil baru.`,
-    );
-  };
-  const activeTotalDuration =
-    localRenderMode === "story3d" ? story3dSpec.duration : motionTimeline.totalDuration;
-  const activeCanRender =
-    localRenderMode === "story3d" ? story3dSpec.shots.length > 0 : motionTimeline.slides.length > 0;
-
-  const localCdpReady = Boolean(runtime?.mode === "local-hybrid" && runtime?.localChrome);
-
-  const ensureStory3DStage = async (): Promise<Story3DStageController | null> => {
-    if (typeof document === "undefined") return null;
-    if (story3dStageRef.current && story3dSpecKeyRef.current === story3dSpecKey) {
-      return story3dStageRef.current;
-    }
-    if (story3dStageRef.current) {
-      story3dStageRef.current.dispose();
-      story3dStageRef.current = null;
-    }
-    const THREE = await import("three");
-    if (!story3dGlRef.current) story3dGlRef.current = document.createElement("canvas");
-    if (!story3dHudRef.current) story3dHudRef.current = document.createElement("canvas");
-    story3dGlRef.current.width = story3dSpec.width;
-    story3dGlRef.current.height = story3dSpec.height;
-    story3dHudRef.current.width = story3dSpec.width;
-    story3dHudRef.current.height = story3dSpec.height;
-    const ctrl = createStory3DStage(THREE, {
-      glCanvas: story3dGlRef.current,
-      hudCanvas: story3dHudRef.current,
-      spec: story3dSpec,
-      voiceEnv: null,
-    });
-    story3dStageRef.current = ctrl;
-    story3dSpecKeyRef.current = story3dSpecKey;
-    return ctrl;
-  };
-
-  const drawStory3DFrameToCtx = (ctx: CanvasRenderingContext2D, elapsedSec: number) => {
-    const stage = story3dStageRef.current;
-    const gl = story3dGlRef.current;
-    const hud = story3dHudRef.current;
-    if (!stage || !gl || !hud) return;
-    stage.setTime(elapsedSec);
-    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    ctx.drawImage(gl, 0, 0, ctx.canvas.width, ctx.canvas.height);
-    ctx.drawImage(hud, 0, 0, ctx.canvas.width, ctx.canvas.height);
-  };
-
-  const ensureOffscreenCanvases = () => {
-    if (!offFromRef.current) offFromRef.current = document.createElement("canvas");
-    if (!offToRef.current) offToRef.current = document.createElement("canvas");
-    return { offFrom: offFromRef.current, offTo: offToRef.current };
-  };
-
-  const ensureParallaxRenderer = () => {
-    if (!parallaxRef.current && typeof document !== "undefined") {
-      parallaxRef.current = new WebGL2ParallaxRenderer();
-    }
-    return parallaxRef.current;
-  };
-
-  const handleUploadBgm = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (bgmUrl) URL.revokeObjectURL(bgmUrl);
-    const url = URL.createObjectURL(file);
-    blobUrlsRef.current.push(url);
-    bgmFileRef.current = file;
-    setBgmUrl(url);
-    setBgmName(file.name);
-    setGlobalNotice(`Musik latar "${file.name}" dipasang untuk Mesin Render Lokal.`);
-    e.target.value = "";
-  };
-
-  const handleClearBgm = () => {
-    if (bgmAudioRef.current) {
-      bgmAudioRef.current.pause();
-      bgmAudioRef.current = null;
-    }
-    bgmFileRef.current = null;
-    setBgmUrl("");
-    setBgmName("");
-  };
-
-  const loadAnimaticImages = async () => {
-    const entries = await Promise.all(
-      motionTimeline.slides.map(
-        (slide) =>
-          new Promise<[string, HTMLImageElement | null]>((resolve) => {
-            if (!slide.imageUrl) return resolve([slide.frameId, null]);
-            const img = new Image();
-            img.onload = () => resolve([slide.frameId, img]);
-            img.onerror = () => resolve([slide.frameId, null]);
-            img.src = slide.imageUrl;
-          }),
-      ),
-    );
-    const map = new Map<string, HTMLImageElement | null>(entries);
-    animImageMapRef.current = map;
-    return map;
-  };
-
-  const drawAnimaticFrame = (
-    ctx: CanvasRenderingContext2D,
-    w: number,
-    h: number,
-    elapsedSec: number,
-    imgMap: Map<string, HTMLImageElement | null>,
-  ) => {
-    if (motionTimeline.slides.length === 0) {
-      ctx.fillStyle = "#080a0f";
-      ctx.fillRect(0, 0, w, h);
+  const handleDownloadSrt = () => {
+    const srt = buildFlowSegmentsSrt(segments, safeDuration);
+    if (!srt.trim()) {
+      setGlobalError("Belum ada teks VO/dialog di segmen untuk diekspor menjadi subtitle .srt.");
       return;
     }
-    const { offFrom, offTo } = ensureOffscreenCanvases();
-    drawMotionFrame({
-      ctx,
-      offFrom,
-      offTo,
-      imageMap: imgMap,
-      timeline: motionTimeline,
-      elapsedSec,
-      showBadge: showPanelBadgeRef.current,
-      showSubtitles: true,
-      showProgress: showProgressBarRef.current,
-      showHeader: showHeaderRef.current,
-      showPins: showPinsRef.current,
-      header: showHeaderRef.current
-        ? { eyebrow: "NMCGEN STUDIO · MOTION STORYBOARD", title: project.name || "nmcGen" }
-        : null,
-      cinemaLook: cinemaLookRef.current,
-      depthParallax: depthParallaxRef.current,
-      parallaxRenderer: cinemaLookRef.current === "showcase" ? null : ensureParallaxRenderer(),
-    });
-
-    const totalDur = motionTimeline.totalDuration;
-    const t = Math.max(0, Math.min(elapsedSec, Math.max(0, totalDur - 0.001)));
-    const smoothStep = (p: number) => 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, p)));
-
-    // Live animated atmosphere particles (rain / golden bokeh / twilight mist / snow)
-    drawAnimaticAtmosphere(ctx, w, h, t, animAtmosphereRef.current);
-
-    // Optional Cinema Opening Title Card (first 3.2s)
-    if (showTitleCardRef.current && totalDur >= 3.2 && t < 3.2) {
-      let cardAlpha = 1;
-      if (t < 0.8) cardAlpha = smoothStep(Math.max(0, (t - 0.12) / 0.68));
-      else if (t > 2.4) cardAlpha = 1 - smoothStep((t - 2.4) / 0.8);
-      if (cardAlpha > 0.01) {
-        ctx.save();
-        ctx.globalAlpha = cardAlpha;
-        const bandGrad = ctx.createLinearGradient(0, h * 0.28, 0, h * 0.68);
-        bandGrad.addColorStop(0, "rgba(7, 10, 18, 0)");
-        bandGrad.addColorStop(0.5, "rgba(7, 10, 18, 0.65)");
-        bandGrad.addColorStop(1, "rgba(7, 10, 18, 0)");
-        ctx.fillStyle = bandGrad;
-        ctx.fillRect(0, h * 0.28, w, h * 0.4);
-
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        const kickerSize = Math.max(14, Math.round(Math.min(w, h) * 0.022));
-        ctx.font = `700 ${kickerSize}px "Bahnschrift", "Segoe UI", sans-serif`;
-        ctx.fillStyle = "#f2be6b";
-        ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
-        ctx.shadowBlur = 12;
-        ctx.fillText("NMCGEN CINEMA STORYBOARD", w / 2, h * 0.43);
-
-        const titleSize = Math.max(28, Math.round(Math.min(w, h) * 0.064));
-        ctx.font = `700 ${titleSize}px Georgia, "Times New Roman", serif`;
-        ctx.fillStyle = "#ffffff";
-        const titleWords = (project.name || "Proyek nmcGen").trim().split(/\s+/);
-        const titleLines: string[] = [];
-        let tLine = "";
-        for (const wd of titleWords) {
-          const cand = tLine ? `${tLine} ${wd}` : wd;
-          if (ctx.measureText(cand).width > w * 0.82 && tLine) {
-            titleLines.push(tLine);
-            tLine = wd;
-          } else {
-            tLine = cand;
-          }
-        }
-        if (tLine) titleLines.push(tLine);
-        const lineStep = Math.round(titleSize * 1.18);
-        titleLines.slice(0, 2).forEach((ln, li) => {
-          ctx.fillText(ln, w / 2, h * 0.51 + li * lineStep);
-        });
-        ctx.restore();
-      }
-    }
-
-    // Smooth film fade-in / fade-out (skipped in crisp Showcase mode to match demo_generated.mp4)
-    if (cinemaLookRef.current !== "showcase") {
-      const fadeInDur = Math.min(0.6, totalDur * 0.14);
-      const fadeOutDur = Math.min(0.85, totalDur * 0.18);
-      let blackAlpha = 0;
-      if (t < fadeInDur) blackAlpha = 1 - t / fadeInDur;
-      else if (totalDur - t < fadeOutDur) blackAlpha = 1 - (totalDur - t) / fadeOutDur;
-      if (blackAlpha > 0.005) {
-        ctx.fillStyle = `rgba(4, 6, 10, ${Math.max(0, Math.min(1, blackAlpha)).toFixed(3)})`;
-        ctx.fillRect(0, 0, w, h);
-      }
-    }
+    const slug =
+      (project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen") + "-subtitle.srt";
+    downloadBlob(new Blob([srt], { type: "text/plain;charset=utf-8" }), slug);
+    setGlobalNotice("Subtitle .srt berhasil diunduh dan siap diimpor ke CapCut/Premiere.");
   };
 
-  // Draw static preview whenever entering tab or tweaking settings (supports both Story3D and Panel Motion)
-  useEffect(() => {
-    if (engineTab !== "animatic" || !activeCanRender || animPlaying || animRecording) return;
-    let active = true;
-    if (localRenderMode === "story3d") {
-      void ensureStory3DStage().then((stage) => {
-        if (!active || !stage || !canvasRef.current) return;
-        const ctx = canvasRef.current.getContext("2d");
-        if (!ctx) return;
-        const previewSec =
-          animElapsedSec > 0
-            ? Math.min(animElapsedSec, Math.max(0, story3dSpec.duration - 0.01))
-            : Math.min(story3dSpec.duration * 0.2, 1.4);
-        drawStory3DFrameToCtx(ctx, previewSec);
-      });
-      return () => {
-        active = false;
-      };
-    }
-    void loadAnimaticImages().then((imgMap) => {
-      if (!active || !canvasRef.current) return;
-      const ctx = canvasRef.current.getContext("2d");
-      if (!ctx) return;
-      const previewSec =
-        animElapsedSec > 0
-          ? Math.min(animElapsedSec, Math.max(0, motionTimeline.totalDuration - 0.01))
-          : Math.min(motionTimeline.totalDuration * 0.35, 1.15);
-      drawAnimaticFrame(ctx, canvasRef.current.width, canvasRef.current.height, previewSec, imgMap);
-    });
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engineTab, localRenderMode, story3dSpecKey, motionTimeline, sb.aspectRatio, animAtmosphere, cinemaLook, depthParallax, showHeader, showPins, showTitleCard, showPanelBadge, showProgressBar]);
-
-  const stopAnimatic = () => {
-    if (animRafRef.current) {
-      cancelAnimationFrame(animRafRef.current);
-      animRafRef.current = null;
-    }
-    if (bgmAudioRef.current) {
-      bgmAudioRef.current.pause();
-      bgmAudioRef.current.currentTime = 0;
-    }
-    if (scoreCtrlRef.current) {
-      scoreCtrlRef.current.stop();
-      scoreCtrlRef.current = null;
-    }
-    if (animAudioCtxRef.current) {
-      void animAudioCtxRef.current.close().catch(() => {});
-      animAudioCtxRef.current = null;
-    }
-    lastSpokenPanelIdxRef.current = -1;
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore
-      }
-    }
-    setAnimPlaying(false);
-  };
-
-  const handleScrubPreview = (nextSec: number) => {
-    if (animPlaying || animRecording) stopAnimatic();
-    setAnimElapsedSec(nextSec);
-    setAnimProgress(activeTotalDuration > 0 ? (nextSec / activeTotalDuration) * 100 : 0);
-    if (!canvasRef.current) return;
-    const ctx = canvasRef.current.getContext("2d");
-    if (!ctx) return;
-    if (localRenderMode === "story3d") {
-      drawStory3DFrameToCtx(ctx, nextSec);
-    } else {
-      drawAnimaticFrame(ctx, canvasRef.current.width, canvasRef.current.height, nextSec, animImageMapRef.current);
-    }
-  };
-
-  const runAnimaticPlayback = async (recordVideo: boolean) => {
-    if (!canvasRef.current || !activeCanRender) return;
-    stopAnimatic();
-    setGlobalError("");
-    const is3d = localRenderModeRef.current === "story3d";
-    const imgMap = is3d ? new Map<string, HTMLImageElement | null>() : await loadAnimaticImages();
-    if (is3d) {
-      const stage = await ensureStory3DStage();
-      if (!stage) {
-        setGlobalError("Gagal menginisialisasi WebGL Three.js untuk pratinjau 3D.");
-        return;
-      }
-    }
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const totalDur = is3d ? story3dSpec.duration : motionTimeline.totalDuration;
-    const activeScore: AnimaticScorePreset = is3d
-      ? story3dSpec.mood === "horror"
-        ? "horror_drone"
-        : story3dSpec.mood === "studio"
-          ? "studio_showcase"
-          : "cinematic_pad"
-      : animScore;
-    let recorder: MediaRecorder | null = null;
-    let audioCtx: AudioContext | null = null;
-    const chunks: BlobPart[] = [];
-    const { mimeType, ext } = pickBrowserVideoMime();
-
-    let audioEl: HTMLAudioElement | null = null;
-    if (bgmUrl) {
-      audioEl = new Audio(bgmUrl);
-      audioEl.loop = true;
-      audioEl.volume = bgmVolume;
-      bgmAudioRef.current = audioEl;
-    }
-
-    const useBuiltInScore = !audioEl && activeScore !== "none";
-    let mediaAudioDest: MediaStreamAudioDestinationNode | null = null;
-
-    if (recordVideo) {
-      if (typeof MediaRecorder === "undefined" || typeof canvas.captureStream !== "function") {
-        setGlobalError("Browser ini tidak mendukung perekaman video langsung.");
-        return;
-      }
-      const videoStream = canvas.captureStream(30);
-      let combinedStream: MediaStream = videoStream;
-
-      if (audioEl || useBuiltInScore) {
-        audioCtx = new AudioContext();
-        await audioCtx.resume().catch(() => {});
-        animAudioCtxRef.current = audioCtx;
-        mediaAudioDest = audioCtx.createMediaStreamDestination();
-
-        if (audioEl) {
-          const src = audioCtx.createMediaElementSource(audioEl);
-          const gain = audioCtx.createGain();
-          gain.gain.value = bgmVolume;
-          src.connect(gain);
-          gain.connect(mediaAudioDest);
-          gain.connect(audioCtx.destination);
-        } else if (useBuiltInScore) {
-          scoreCtrlRef.current = startBuiltInAnimaticScore(
-            audioCtx,
-            [mediaAudioDest, audioCtx.destination],
-            activeScore,
-            totalDur,
-            bgmVolume,
-          );
-        }
-
-        combinedStream = new MediaStream([
-          ...videoStream.getVideoTracks(),
-          ...mediaAudioDest.stream.getAudioTracks(),
-        ]);
-      }
-
-      recorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: 8_000_000 });
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunks.push(ev.data);
-      };
-      const scoreMeta = ANIMATIC_SCORES.find((s) => s.value === activeScore);
-      const audioLabel = bgmName ? " + Musik" : useBuiltInScore ? ` + ${scoreMeta?.label.split(" (")[0] || "Musik"}` : "";
-      recorder.onstop = () => {
-        const blob = new Blob(chunks, { type: ext === "mp4" ? "video/mp4" : "video/webm" });
-        const safeName =
-          (project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen") +
-          `-${is3d ? "3d" : "cinema"}-1080p.${ext}`;
-        downloadBlob(blob, safeName);
-        setAnimRecording(false);
-        if (scoreCtrlRef.current) {
-          scoreCtrlRef.current.stop();
-          scoreCtrlRef.current = null;
-        }
-        if (audioCtx) {
-          void audioCtx.close().catch(() => {});
-          if (animAudioCtxRef.current === audioCtx) animAudioCtxRef.current = null;
-        }
-        setGlobalNotice(
-          `Video ${is3d ? "3D " : ""}1080p (${ext.toUpperCase()}, ${totalDur.toFixed(1)} dtk${audioLabel}) berhasil diunduh tanpa Veo/Flow!`,
-        );
-      };
-      setAnimRecording(true);
-      recorder.start();
-    } else if (useBuiltInScore) {
-      audioCtx = new AudioContext();
-      await audioCtx.resume().catch(() => {});
-      animAudioCtxRef.current = audioCtx;
-      scoreCtrlRef.current = startBuiltInAnimaticScore(
-        audioCtx,
-        [audioCtx.destination],
-        activeScore,
-        totalDur,
-        bgmVolume,
-      );
-    }
-
-    if (audioEl) {
-      void audioEl.play().catch(() => {});
-    }
-
-    lastSpokenPanelIdxRef.current = -1;
-    setAnimPlaying(true);
-    const startTs = performance.now();
-
-    const tick = (now: number) => {
-      const elapsed = (now - startTs) / 1000;
-      const clamped = Math.min(totalDur, elapsed);
-      setAnimElapsedSec(clamped);
-      setAnimProgress(totalDur > 0 ? Math.min(100, (clamped / totalDur) * 100) : 0);
-      if (is3d) {
-        drawStory3DFrameToCtx(ctx, clamped);
-      } else {
-        drawAnimaticFrame(ctx, canvas.width, canvas.height, clamped, imgMap);
-      }
-
-      if (!recordVideo && speakDialogueRef.current && typeof window !== "undefined" && "speechSynthesis" in window) {
-        let curIdx = -1;
-        let dlg = "";
-        if (is3d) {
-          const sh = story3dSpec.shots.find((s) => clamped >= s.start && clamped < s.end) ?? story3dSpec.shots[story3dSpec.shots.length - 1];
-          curIdx = sh ? sh.index : -1;
-          dlg = sh?.speech.spokenText || "";
-        } else {
-          const sampled = sampleMotionTimeline(motionTimeline, clamped);
-          curIdx = sampled?.primary.index ?? 0;
-          dlg = sampled?.primary.caption || "";
-        }
-        if (curIdx !== lastSpokenPanelIdxRef.current) {
-          lastSpokenPanelIdxRef.current = curIdx;
-          try {
-            window.speechSynthesis.cancel();
-            if (dlg) {
-              const utter = new SpeechSynthesisUtterance(dlg);
-              utter.lang = "id-ID";
-              utter.rate = 0.96;
-              window.speechSynthesis.speak(utter);
-            }
-          } catch {
-            // ignore SpeechSynthesis errors
-          }
-        }
-      }
-
-      if (elapsed >= totalDur) {
-        setAnimPlaying(false);
-        animRafRef.current = null;
-        if (audioEl) {
-          audioEl.pause();
-          audioEl.currentTime = 0;
-        }
-        if (recorder && recorder.state !== "inactive") {
-          recorder.stop();
-        } else {
-          if (scoreCtrlRef.current) {
-            scoreCtrlRef.current.stop();
-            scoreCtrlRef.current = null;
-          }
-          if (audioCtx) {
-            void audioCtx.close().catch(() => {});
-            if (animAudioCtxRef.current === audioCtx) animAudioCtxRef.current = null;
-          }
-        }
-        return;
-      }
-      animRafRef.current = requestAnimationFrame(tick);
-    };
-    animRafRef.current = requestAnimationFrame(tick);
-  };
-
-  // Render deterministic 1080p H.264/AAC MP4 via local Chrome Headless CDP + FFmpeg API route (Story3D or Panel Motion)
-  const handleRenderLocalCdpMp4 = async () => {
-    if (!activeCanRender) return;
-    stopAnimatic();
-    setLocalMp4Busy(true);
-    setGlobalError("");
-    const is3d = localRenderMode === "story3d";
-    const targetW = is3d ? story3dSpec.width : motionTimeline.width;
-    const targetH = is3d ? story3dSpec.height : motionTimeline.height;
-    const targetDur = is3d ? story3dSpec.duration : motionTimeline.totalDuration;
-    setGlobalNotice(
-      is3d
-        ? `Merender film animasi 3D (${story3dSpec.shots.length} babak · ${targetDur.toFixed(1)} dtk @ 30fps, ${targetW}x${targetH}) + narasi Indonesia + Foley via Three.js Chrome D3D11 + FFmpeg...`
-        : `Merender ${motionTimeline.slides.length} panel (${targetDur.toFixed(1)} dtk @ 30fps, ${targetW}x${targetH}) memakai Chrome D3D11 + FFmpeg lokal...`,
-    );
-
-    try {
-      let audioDataUrl: string | undefined;
-      let audioExt: string | undefined;
-      if (bgmFileRef.current) {
-        const f = bgmFileRef.current;
-        audioExt = f.name.split(".").pop() || "mp3";
-        audioDataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ""));
-          reader.onerror = () => reject(new Error("Gagal membaca file audio kustom."));
-          reader.readAsDataURL(f);
-        });
-      }
-
-      const payload = is3d
-        ? {
-            engine: "story3d" as const,
-            spec: {
-              ...story3dSpec,
-              customAudioFile: audioDataUrl ? `bgm.${audioExt || "mp3"}` : null,
-            },
-            audioDataUrl,
-            audioExt,
-            enableTts: story3dNarrator !== "none" || story3dSpec.shots.some((s) => s.speech.kind === "dialogue"),
-          }
-        : {
-            engine: "motion" as const,
-            spec: buildLocalCdpStoryboardSpec(
-              project,
-              motionTimeline,
-              motionOptions,
-              audioDataUrl ? `bgm.${audioExt || "mp3"}` : null,
-            ),
-            images: motionTimeline.slides.map((s) => ({ fileName: s.fileName, dataUrl: s.imageUrl })),
-            audioDataUrl,
-            audioExt,
-          };
-
-      const res = await fetch("/api/render/local", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-        throw new Error(errJson.error || `Render MP4 lokal gagal (${res.status}).`);
-      }
-
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      blobUrlsRef.current.push(url);
-      setLocalMp4Blob(blob);
-      setLocalMp4Url(url);
-
-      const metaHeader = res.headers.get("X-Nmcgen-Render-Meta");
-      let metaText = `${targetW}x${targetH} · ${targetDur.toFixed(1)} dtk`;
-      if (metaHeader) {
-        try {
-          const m = JSON.parse(metaHeader) as {
-            width?: number;
-            height?: number;
-            fps?: number;
-            durationSec?: number;
-            renderSec?: number;
-          };
-          metaText = `${m.width || targetW}x${m.height || targetH} @ ${m.fps || 30}fps · ${m.durationSec ?? targetDur.toFixed(1)} dtk (selesai ${m.renderSec ?? "?"} dtk)`;
-        } catch {
-          // ignore
-        }
-      }
-      setLocalMp4Meta(metaText);
-      setGlobalNotice(`Render MP4 ${is3d ? "3D " : ""}1080p lokal selesai! (${metaText}).`);
-    } catch (err) {
-      setGlobalError(`Render MP4 lokal gagal: ${(err as Error).message}`);
-    } finally {
-      setLocalMp4Busy(false);
-    }
-  };
-
-  // Download self-contained local Chrome CDP + FFmpeg render pack (.zip) usable even from Cloudflare Web deploy
-  const handleDownloadLocalRenderPackZip = async () => {
-    if (!activeCanRender) return;
-    setLocalPackBusy(true);
-    setGlobalError("");
-    try {
-      const slugBase =
-        project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen";
-      if (localRenderMode === "story3d") {
-        const [pyRes, rtRes, coreRes, modRes] = await Promise.all([
-          fetch("/scripts/render_story3d_cdp.py"),
-          fetch("/scripts/story3d_runtime.mjs"),
-          fetch("/vendor/three/three.core.js"),
-          fetch("/vendor/three/three.module.js"),
-        ]);
-        if (!pyRes.ok || !rtRes.ok || !coreRes.ok || !modRes.ok) {
-          throw new Error("Gagal mengambil aset runtime Story3D (skrip / Three.js offline).");
-        }
-        const [renderPyText, runtimeJsText, coreBuf, modBuf] = await Promise.all([
-          pyRes.text(),
-          rtRes.text(),
-          coreRes.arrayBuffer(),
-          modRes.arrayBuffer(),
-        ]);
-        const bytes = buildStory3DRenderPackZip({
-          spec: story3dSpec,
-          renderPyText,
-          runtimeJsText,
-          threeCoreBytes: new Uint8Array(coreBuf),
-          threeModuleBytes: new Uint8Array(modBuf),
-        });
-        const copy = new Uint8Array(bytes.byteLength);
-        copy.set(bytes);
-        downloadBlob(new Blob([copy], { type: "application/zip" }), `${slugBase}-story3d-pack.zip`);
-        setGlobalNotice(
-          `Paket Render 3D Lokal (${story3dSpec.shots.length} babak + Three.js offline + Neural TTS Indonesia + render_3d_mp4.bat) berhasil diunduh.`,
-        );
-      } else {
-        const scriptRes = await fetch("/scripts/render_motion_cdp.py");
-        if (!scriptRes.ok) {
-          throw new Error("Gagal mengambil skrip render_motion_cdp.py.");
-        }
-        const renderScriptText = await scriptRes.text();
-        const bytes = buildLocalMotionRenderPackZip({
-          project,
-          timeline: motionTimeline,
-          options: motionOptions,
-          renderScriptText,
-        });
-        const copy = new Uint8Array(bytes.byteLength);
-        copy.set(bytes);
-        downloadBlob(new Blob([copy], { type: "application/zip" }), `${slugBase}-render-mp4-pack.zip`);
-        setGlobalNotice(
-          `Paket Render MP4 Lokal (${motionTimeline.slides.length} panel + render_motion_cdp.py + render_mp4.bat) berhasil diunduh.`,
-        );
-      }
-    } catch (err) {
-      setGlobalError(`Gagal membuat paket ZIP render lokal: ${(err as Error).message}`);
-    } finally {
-      setLocalPackBusy(false);
-    }
-  };
-
-  const canvasW = localRenderMode === "story3d" ? story3dSpec.width : motionTimeline.width;
-  const canvasH = localRenderMode === "story3d" ? story3dSpec.height : motionTimeline.height;
   const continuityBible = useMemo(() => buildContinuityBible(sb), [sb]);
   const continuityCast = useMemo(() => buildContinuityCast(sb.assets), [sb.assets]);
 
@@ -2289,194 +1800,156 @@ export default function AnimateStep({
         </div>
       ) : (
         <>
-          {/* Engine Mode Tabs: Google Flow Ingredients first */}
-          <div className="animateEngineBar" role="tablist" aria-label="Pilih mesin render video">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={engineTab === "handoff"}
-              className="animateEngineTab"
-              data-active={engineTab === "handoff"}
-              onClick={() => selectEngineTab("handoff")}
-            >
-              <div className="animateEngineTop">
-                <strong>Google Flow Ingredients (Utama)</strong>
+          {/* Focused Flow Ingredients Config & Continuity Lock Bar */}
+          <section className="panelCard animateConfigBar" aria-label="Pengaturan Google Flow Ingredients">
+            <div className="animateConfigGroup">
+              <span className="statusBadge" data-tone={usedRenderedPanelCount > 0 ? "ok" : "warn"}>
+                Google Flow:{" "}
+                {relayMode === "all-clips"
+                  ? "Estafet Semua Klip"
+                  : relayMode === "same-location"
+                    ? "Estafet Lokasi Sama"
+                    : "Ingredients Murni"}{" "}
+                · {usedRenderedPanelCount} aset ACC · {plans.length} klip
+              </span>
+              <span className="metaTag mono">Tema: {genreRule.badge}</span>
+              <label
+                className="inlineControl"
+                title="Pilih bagaimana Frame Akhir Klip N disambungkan ke Klip N+1 agar wajah, kostum, dan ruangan tidak loncat"
+              >
+                <span className="fieldLabel">Mode Estafet:</span>
+                <select
+                  className="select inputSm"
+                  value={relayMode}
+                  disabled={flowBridgeQueueRunning}
+                  onChange={(e) => setRelayMode(e.target.value as "same-location" | "all-clips" | "off")}
+                >
+                  <option value="same-location">Estafet Lokasi Sama (Otomatis)</option>
+                  <option value="all-clips">Estafet Paksa Semua Klip (1-Take Penuh)</option>
+                  <option value="off">Ingredients Murni (Tiap Klip)</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="actionGroup">
+              <label className="inlineControl">
+                <span className="fieldLabel">Durasi/Klip:</span>
+                <select
+                  className="select inputSm"
+                  value={safeDuration}
+                  disabled={flowBridgeQueueRunning}
+                  onChange={(e) => setDurationSec(Number(e.target.value))}
+                >
+                  {DURATION_OPTIONS_INGREDIENTS.map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec} detik
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="inlineControl">
+                <span className="fieldLabel">Resolusi:</span>
+                <select
+                  className="select inputSm"
+                  value={resolution}
+                  disabled={flowBridgeQueueRunning}
+                  onChange={(e) => setResolution(e.target.value as OmniResolution)}
+                >
+                  {OMNI_RESOLUTIONS.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </section>
+
+          <section className="panelCard" aria-label="Sutradara Veo dan Continuity Bible">
+            <div className="panelHead" style={{ marginBottom: 6 }}>
+              <div className="metaInline">
+                <strong>Sutradara Veo ({genreRule.label}) &amp; Continuity Lock</strong>
                 <span
                   className="metaTag mono"
-                  data-tone={flowBridgePing?.flowTabConnected || watchFolderName ? "ok" : undefined}
+                  data-tone={plans.every((p) => p.hasFlowShot) ? "ok" : "warn"}
                 >
-                  {flowBridgePing?.flowTabConnected
-                    ? "Bridge Aktif"
-                    : watchFolderName
-                      ? "Pantau Aktif"
-                      : `${readyClips.length}/${plans.length} video`}
+                  {plans.filter((p) => p.hasFlowShot).length}/{plans.length} Klip Disutradarai (EN)
+                </span>
+                <span className="metaTag mono">
+                  {continuityCast.length} Karakter · {(sb.voiceCast ?? []).length} Suara
                 </span>
               </div>
-              <span>Render otomatis 1–3 aset ACC + Continuity Bible + VO terkunci via ekstensi Google Flow (tanpa panel).</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={engineTab === "animatic"}
-              className="animateEngineTab"
-              data-active={engineTab === "animatic"}
-              onClick={() => selectEngineTab("animatic")}
-            >
-              <div className="animateEngineTop">
-                <strong>Pratinjau 3D Lokal (Opsional · 0 Kredit)</strong>
-                <span className="metaTag mono" data-tone={localCdpReady ? "ok" : undefined}>
-                  {localCdpReady ? "3D + Narasi ID Siap" : "Tanpa Veo/Flow"}
-                </span>
-              </div>
-              <span>Render pratinjau animasi 3D offline (Three.js + Narasi ID) bila tidak memakai Google Flow.</span>
-            </button>
-          </div>
-
-          {/* Focused Flow Ingredients Config & Continuity Lock Bar */}
-          {engineTab !== "animatic" ? (
-            <>
-              <section className="panelCard animateConfigBar" aria-label="Pengaturan Google Flow Ingredients">
-                <div className="animateConfigGroup">
-                  <span className="statusBadge" data-tone={usedRenderedPanelCount > 0 ? "ok" : "warn"}>
-                    Mode Hemat: {seamlessRelay ? "Estafet Seamless" : "Flow Ingredients"} · {usedRenderedPanelCount} aset ACC · {plans.length} klip (0 panel)
+              <div className="actionGroup">
+                <button
+                  type="button"
+                  className={`btn btnSm ${plans.every((p) => p.hasFlowShot) ? "" : "btnPrimary"}`}
+                  disabled={directingBusy || flowBridgeQueueRunning || segments.length === 0 || !textProfile}
+                  onClick={() => void handleCompileFlowDirectorShots()}
+                  title="Gemini membaca seluruh segmen sekaligus dan menyusun koreografi 1-take bahasa Inggris sesuai aturan tema agar Veo tidak monoton dan tidak loncat"
+                >
+                  <SparklesIcon size={13} />
+                  <span>
+                    {directingBusy
+                      ? "Menyusun Koreografi..."
+                      : plans.every((p) => p.hasFlowShot)
+                        ? "Susun Ulang Prompt Sutradara (AI)"
+                        : "Susun Prompt Sutradara Veo (AI)"}
                   </span>
-                  <label
-                    className="inlineControl"
-                    style={{ cursor: "pointer", userSelect: "none" }}
-                    title="Klip 1 memakai 1–3 aset ACC (Ingredients); Klip 2..N di lokasi sama otomatis memakai Frame Akhir MP4 klip sebelumnya sebagai Start Frame agar 0 lompatan!"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={seamlessRelay}
-                      disabled={flowBridgeQueueRunning}
-                      onChange={(e) => setSeamlessRelay(e.target.checked)}
-                    />
-                    <span className="fieldLabel">Estafet Frame Akhir (Anti-Loncat)</span>
-                  </label>
-                </div>
+                </button>
+              </div>
+            </div>
 
-                <div className="actionGroup">
-                  <label className="inlineControl">
-                    <span className="fieldLabel">Durasi/Klip:</span>
-                    <select
-                      className="select inputSm"
-                      value={safeDuration}
-                      disabled={flowBridgeQueueRunning}
-                      onChange={(e) => setDurationSec(Number(e.target.value))}
-                    >
-                      {DURATION_OPTIONS_INGREDIENTS.map((sec) => (
-                        <option key={sec} value={sec}>
-                          {sec} detik
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+            {sb.storySpine?.trim() ? (
+              <p
+                className="fieldHint"
+                style={{
+                  margin: "0 0 8px",
+                  padding: "7px 10px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "var(--surface-2, rgba(255,255,255,0.03))",
+                }}
+              >
+                <strong>Benang Merah:</strong> {sb.storySpine.trim()}
+              </p>
+            ) : null}
 
-                  <label className="inlineControl">
-                    <span className="fieldLabel">Resolusi:</span>
-                    <select
-                      className="select inputSm"
-                      value={resolution}
-                      disabled={flowBridgeQueueRunning}
-                      onChange={(e) => setResolution(e.target.value as OmniResolution)}
-                    >
-                      {OMNI_RESOLUTIONS.map((r) => (
-                        <option key={r.value} value={r.value}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              </section>
+            <div className="fieldRow" style={{ alignItems: "center", gap: 8 }}>
+              <label className="fieldLabel" htmlFor="flow-continuity-notes" style={{ whiteSpace: "nowrap" }}>
+                Aturan Tambahan:
+              </label>
+              <input
+                id="flow-continuity-notes"
+                className="input inputSm"
+                value={sb.continuityNotes ?? ""}
+                disabled={flowBridgeQueueRunning}
+                onChange={(e) => onPatchSb({ continuityNotes: e.target.value })}
+                placeholder="Mis. Hujan gerimis konsisten, lampu neon biru-oranye, kostum & rambut jangan pernah berubah..."
+              />
+            </div>
 
-              <section className="panelCard" aria-label="Sutradara Veo dan Continuity Bible">
-                <div className="panelHead" style={{ marginBottom: 6 }}>
-                  <div className="metaInline">
-                    <strong>Sutradara Veo &amp; Continuity Lock</strong>
-                    <span
-                      className="metaTag mono"
-                      data-tone={plans.every((p) => p.hasFlowShot) ? "ok" : "warn"}
-                    >
-                      {plans.filter((p) => p.hasFlowShot).length}/{plans.length} Klip Disutradarai (EN)
-                    </span>
-                    <span className="metaTag mono">
-                      {continuityCast.length} Karakter · {(sb.voiceCast ?? []).length} Suara
-                    </span>
-                  </div>
-                  <div className="actionGroup">
-                    <button
-                      type="button"
-                      className={`btn btnSm ${plans.every((p) => p.hasFlowShot) ? "" : "btnPrimary"}`}
-                      disabled={directingBusy || flowBridgeQueueRunning || segments.length === 0 || !textProfile}
-                      onClick={() => void handleCompileFlowDirectorShots()}
-                      title="Gemini membaca seluruh segmen sekaligus dan menyusun prompt 1-take bahasa Inggris ringkas (~130 kata) agar Veo mengikuti alur cerita & benang merah tanpa loncat"
-                    >
-                      <SparklesIcon size={13} />
-                      <span>
-                        {directingBusy
-                          ? "Menyusun Koreografi..."
-                          : plans.every((p) => p.hasFlowShot)
-                            ? "Susun Ulang Prompt Sutradara (AI)"
-                            : "Susun Prompt Sutradara Veo (AI)"}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-
-                {sb.storySpine?.trim() ? (
-                  <p
-                    className="fieldHint"
-                    style={{
-                      margin: "0 0 8px",
-                      padding: "7px 10px",
-                      borderRadius: 8,
-                      border: "1px solid var(--border)",
-                      background: "var(--surface-2, rgba(255,255,255,0.03))",
-                    }}
-                  >
-                    <strong>Benang Merah:</strong> {sb.storySpine.trim()}
-                  </p>
-                ) : null}
-
-                <div className="fieldRow" style={{ alignItems: "center", gap: 8 }}>
-                  <label className="fieldLabel" htmlFor="flow-continuity-notes" style={{ whiteSpace: "nowrap" }}>
-                    Aturan Tambahan:
-                  </label>
-                  <input
-                    id="flow-continuity-notes"
-                    className="input inputSm"
-                    value={sb.continuityNotes ?? ""}
-                    disabled={flowBridgeQueueRunning}
-                    onChange={(e) => onPatchSb({ continuityNotes: e.target.value })}
-                    placeholder="Mis. Hujan gerimis konsisten, lampu neon biru-oranye, kostum & rambut jangan pernah berubah..."
-                  />
-                </div>
-
-                <details style={{ marginTop: 8 }}>
-                  <summary className="fieldHint" style={{ cursor: "pointer", margin: 0 }}>
-                    Lihat teks Continuity Lock global yang disuntikkan identik ke setiap prompt Flow
-                  </summary>
-                  <p
-                    className="fieldHint mono"
-                    style={{
-                      margin: "6px 0 0",
-                      padding: "8px 10px",
-                      borderRadius: 8,
-                      border: "1px solid var(--border)",
-                      whiteSpace: "pre-wrap",
-                    }}
-                  >
-                    {continuityBible}
-                  </p>
-                </details>
-              </section>
-            </>
-          ) : null}
+            <details style={{ marginTop: 8 }}>
+              <summary className="fieldHint" style={{ cursor: "pointer", margin: 0 }}>
+                Lihat teks Continuity Lock global yang disuntikkan identik ke setiap prompt Flow
+              </summary>
+              <p
+                className="fieldHint mono"
+                style={{
+                  margin: "6px 0 0",
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  whiteSpace: "pre-wrap",
+                }}
+              >
+                {continuityBible}
+              </p>
+            </details>
+          </section>
 
           {/* Shared Combined Movie Player when >= 1 clip video is attached or rendered */}
-          {engineTab !== "animatic" && readyClips.length > 0 ? (
+          {readyClips.length > 0 ? (
             <section className="panelCard omniReelCard">
               <div className="panelHead">
                 <div className="metaInline">
@@ -2489,13 +1962,22 @@ export default function AnimateStep({
                   <span className="metaTag mono">
                     Klip {Math.min(playlistIdx + 1, readyClips.length)} / {readyClips.length}
                   </span>
+                  <button
+                    type="button"
+                    className="btn btnSm"
+                    onClick={handleDownloadSrt}
+                    title="Unduh subtitle .srt dari VO & dialog seluruh segmen untuk CapCut/Premiere"
+                  >
+                    <DownloadIcon size={13} />
+                    <span>Unduh Subtitle (.srt)</span>
+                  </button>
                   {readyClips.length >= 2 ? (
                     <button
                       type="button"
                       className="btn btnPrimary btnSm"
                       disabled={mergingClips}
                       onClick={() => void handleMergeReadyClips()}
-                      title="Gabungkan semua klip siap beserta suaranya jadi 1 berkas video WebM"
+                      title="Gabungkan semua klip Google Flow siap beserta suaranya jadi 1 berkas video 1080p"
                     >
                       <DownloadIcon size={13} />
                       <span>
@@ -2521,6 +2003,126 @@ export default function AnimateStep({
                 />
               </div>
 
+              {/* Pro Cinema Post-Production & Export Controls */}
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  border: "1px solid var(--border)",
+                  background: "var(--surface-2, rgba(255,255,255,0.03))",
+                  display: "grid",
+                  gap: 10,
+                }}
+              >
+                <div className="metaInline" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                  <strong>Finishing Cinema Merger (Musik Bed, Auto-Ducking, Subtitle Burn-in, L-Cut)</strong>
+                  <span className="metaTag mono" data-tone="ok">
+                    {isMicrodrama ? "Fast-Cut 2–4,5 dtk/shot" : "Klasik 8 dtk/klip"}
+                  </span>
+                </div>
+
+                <div className="actionGroup" style={{ flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+                  <label className="inlineControl">
+                    <span className="fieldLabel">Musik Bed:</span>
+                    <select
+                      className="select inputSm"
+                      value={bgmMode}
+                      disabled={mergingClips}
+                      onChange={(e) => setBgmMode(e.target.value as "ambient-pad" | "upload" | "none")}
+                    >
+                      <option value="ambient-pad">Ambient Cinema Pad (Bawaan · Auto-Duck)</option>
+                      <option value="upload">
+                        {bgmFileName ? `File: ${bgmFileName}` : "Upload Musik Sendiri (.mp3/.wav)"}
+                      </option>
+                      <option value="none">Tanpa Musik Bed</option>
+                    </select>
+                  </label>
+
+                  <input
+                    ref={bgmInputRef}
+                    type="file"
+                    accept="audio/*"
+                    style={{ display: "none" }}
+                    onChange={(e) => void handleUploadBgm(e.target.files?.[0] ?? null)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btnSm"
+                    disabled={mergingClips}
+                    onClick={() => bgmInputRef.current?.click()}
+                  >
+                    <UploadIcon size={12} />
+                    <span>{bgmFileName ? "Ganti BGM" : "Upload BGM"}</span>
+                  </button>
+
+                  {bgmMode !== "none" ? (
+                    <label className="inlineControl">
+                      <span className="fieldLabel mono">Vol {Math.round(bgmVolume * 100)}%</span>
+                      <input
+                        type="range"
+                        min={5}
+                        max={75}
+                        value={Math.round(bgmVolume * 100)}
+                        disabled={mergingClips}
+                        onChange={(e) => setBgmVolume(Number(e.target.value) / 100)}
+                      />
+                    </label>
+                  ) : null}
+
+                  <label className="inlineControl" style={{ cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={burnSubtitles}
+                      disabled={mergingClips}
+                      onChange={(e) => onPatchSb({ burnSubtitles: e.target.checked })}
+                    />
+                    <span className="fieldLabel">Burn-in Subtitle</span>
+                  </label>
+
+                  <label className="inlineControl" style={{ cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={enableLCut}
+                      disabled={mergingClips}
+                      onChange={(e) => setEnableLCut(e.target.checked)}
+                    />
+                    <span className="fieldLabel">L-Cut Dialog</span>
+                  </label>
+
+                  <label className="inlineControl" style={{ cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={enableDipBlack}
+                      disabled={mergingClips}
+                      onChange={(e) => setEnableDipBlack(e.target.checked)}
+                    />
+                    <span className="fieldLabel">Dip Hitam Pindah Lokasi</span>
+                  </label>
+                </div>
+
+                <div className="fieldRow" style={{ gap: 8 }}>
+                  <input
+                    aria-label="Penanda Episode Opsional"
+                    className="input inputSm"
+                    style={{ maxWidth: 180 }}
+                    value={sb.episodeBadge ?? ""}
+                    disabled={mergingClips}
+                    onChange={(e) => onPatchSb({ episodeBadge: e.target.value })}
+                    placeholder="Stamp Episode (mis. EP 01)"
+                  />
+                  <input
+                    aria-label="Teks End-Card Opsional"
+                    className="input inputSm"
+                    style={{ flex: 1 }}
+                    value={sb.endCardText ?? ""}
+                    disabled={mergingClips}
+                    onChange={(e) => onPatchSb({ endCardText: e.target.value })}
+                    placeholder="Teks End-Card opsional di shot terakhir (mis. Lanjut Part 2 di profil...)"
+                  />
+                </div>
+              </div>
+
               <div className="actionGroup">
                 {readyClips.map((item, i) => (
                   <button
@@ -2536,11 +2138,8 @@ export default function AnimateStep({
             </section>
           ) : null}
 
-          {/* =============================================================== */}
-          {/* TAB 1: GOOGLE FLOW (SIMPLE MAIN VIEW + COLLAPSIBLE ADVANCED)    */}
-          {/* =============================================================== */}
-          {engineTab === "handoff" ? (
-            <div className="omniApiWrap">
+          {/* GOOGLE FLOW MAIN STUDIO */}
+          <div className="omniApiWrap">
               {/* Auto-Return Sticky Banner when user comes back from Google Flow */}
               {returnedFromFlow && waitingFlowPlan && !clipStates[waitingFlowPlan.id]?.blobUrl ? (
                 <section
@@ -2661,11 +2260,20 @@ export default function AnimateStep({
                   const isWaiting = waitingFlowPlanId === plan.id && !st?.blobUrl;
                   const isBusyFlowClip = st?.status === "processing" || st?.status === "queued";
                   const prevPlan = idx > 0 ? plans[idx - 1] : null;
-                  const isRelayTarget = Boolean(seamlessRelay && prevPlan && plan.sameLocationAsPrev);
+                  const isRelayTarget = isClipRelayEligible(plan, Boolean(prevPlan));
                   const prevLastFrame = prevPlan ? clipLastFrames[prevPlan.id] : undefined;
                   const displayPrompt =
                     promptOverrides[plan.id] ?? (isRelayTarget && plan.relayPrompt ? plan.relayPrompt : plan.prompt);
-                  const promptWords = displayPrompt.trim() ? displayPrompt.trim().split(/\s+/).length : 0;
+                  const segObj = segments.find((s) => s.id === plan.segmentId);
+                  const clipAudit = auditFlowClipPlan({
+                    prompt: displayPrompt,
+                    segment: segObj,
+                    durationSec: plan.durationSec,
+                    imageCount: plan.images.length,
+                    isRelayTarget,
+                    hasRelayFrame: Boolean(prevLastFrame),
+                  });
+                  const promptWords = clipAudit.wordCount;
                   const cliCmd = buildFlowConnectorCliCommand(
                     { ...plan, prompt: displayPrompt },
                     {
@@ -2729,6 +2337,75 @@ export default function AnimateStep({
                       </div>
 
                       <div className="metaInline" style={{ gap: 6, flexWrap: "wrap" }}>
+                        {segObj ? (
+                          <>
+                            <select
+                              aria-label={`Tipe Shot Klip ${idx + 1}`}
+                              className="select inputSm"
+                              style={{ width: "auto", fontSize: 11.5 }}
+                              value={segObj.shotType ?? plan.shotType ?? "two-shot"}
+                              disabled={flowBridgeQueueRunning}
+                              onChange={(e) => {
+                                const nextType = e.target.value as ShotType;
+                                const meta = SHOT_TYPE_CATALOG[nextType];
+                                handlePatchSegmentMeta(segObj.id, {
+                                  shotType: nextType,
+                                  ...(isMicrodrama ? { durationSec: meta.defaultDurationSec } : {}),
+                                  ...(!meta.faceVisible ? { visualOnly: true } : {}),
+                                });
+                              }}
+                            >
+                              {SHOT_TYPE_LIST.map((stOpt) => (
+                                <option key={stOpt.id} value={stOpt.id}>
+                                  {stOpt.shortLabel}
+                                </option>
+                              ))}
+                            </select>
+                            <label className="inlineControl" title="Durasi potong shot di hasil film gabungan (detik)">
+                              <span className="fieldLabel mono" style={{ fontSize: 11 }}>
+                                Potong:
+                              </span>
+                              <input
+                                type="number"
+                                step={0.2}
+                                min={1.3}
+                                max={isMicrodrama ? 5.0 : 10.0}
+                                className="input inputSm mono"
+                                style={{ width: 64, fontSize: 11.5 }}
+                                value={segObj.durationSec ?? plan.targetTrimSec ?? plan.durationSec}
+                                disabled={flowBridgeQueueRunning}
+                                onChange={(e) => {
+                                  const v = parseFloat(e.target.value);
+                                  if (Number.isFinite(v)) {
+                                    handlePatchSegmentMeta(segObj.id, {
+                                      durationSec: clampShotDuration(v, sb.editStyle ?? "classic", plan.durationSec),
+                                    });
+                                  }
+                                }}
+                              />
+                              <span className="fieldLabel mono" style={{ fontSize: 11 }}>
+                                s
+                              </span>
+                            </label>
+                            <select
+                              aria-label={`Transisi Keluar Klip ${idx + 1}`}
+                              className="select inputSm"
+                              style={{ width: "auto", fontSize: 11.5 }}
+                              value={segObj.transitionOut ?? plan.transitionOut ?? "cut"}
+                              disabled={flowBridgeQueueRunning}
+                              onChange={(e) =>
+                                handlePatchSegmentMeta(segObj.id, {
+                                  transitionOut: e.target.value as ShotTransition,
+                                  lCutTailSec: e.target.value === "l-cut" ? segObj.lCutTailSec || 0.65 : 0,
+                                })
+                              }
+                            >
+                              <option value="cut">Hard Cut</option>
+                              <option value="l-cut">L-Cut Audio</option>
+                              <option value="dip-black">Dip Hitam (0,25s)</option>
+                            </select>
+                          </>
+                        ) : null}
                         <span
                           className="metaTag mono"
                           data-tone={isRelayTarget ? "ok" : idx === 0 ? "ok" : undefined}
@@ -2761,7 +2438,20 @@ export default function AnimateStep({
                             ? `VO: ${plan.voWords}/${plan.voBudget ?? 15} kata`
                             : "Audio: Ambien/Hening"}
                         </span>
+                        <span
+                          className="metaTag mono"
+                          data-tone={clipAudit.ok ? "ok" : "warn"}
+                          title={clipAudit.ok ? "Prompt klip padat dan siap render di Google Flow" : clipAudit.warnings.join(" | ")}
+                        >
+                          {clipAudit.ok ? `Audit OK (${promptWords} kata)` : `Cek Prompt (${clipAudit.warnings.length})`}
+                        </span>
                       </div>
+
+                      {!clipAudit.ok && !st?.blobUrl ? (
+                        <p className="fieldHint" style={{ margin: 0, color: "var(--warn)", fontSize: 12 }}>
+                          {clipAudit.warnings[0]}
+                        </p>
+                      ) : null}
 
                       {isRelayTarget && prevLastFrame ? (
                         <div className="omniThumbRow">
@@ -3191,698 +2881,8 @@ export default function AnimateStep({
                 </div>
               </details>
             </div>
-          ) : null}
-
-          {/* =============================================================== */}
-          {/* TAB 1: CINEMA ANIMATIC + LOCAL CHROME CDP/FFMPEG MP4 ENGINE     */}
-          {/* =============================================================== */}
-          {engineTab === "animatic" ? (
-            <section className="panelCard animaticCard">
-              <div className="panelHead">
-                <div>
-                  <h3>
-                    {localRenderMode === "story3d"
-                      ? `Mesin Animasi 3D Penuh (${story3dSpec.shots.length} Adegan · ${story3dSpec.duration.toFixed(1)} dtk · ${canvasW}×${canvasH})`
-                      : `Mesin Render Panel Gambar (${motionTimeline.slides.length} Panel · ${motionTimeline.totalDuration.toFixed(1)} dtk · ${canvasW}×${canvasH})`}
-                  </h3>
-                  <p className="fieldHint">
-                    {localRenderMode === "story3d"
-                      ? "Animasi 3D Three.js dinamis menyesuaikan genre, lokasi, latar, pencahayaan, dan alur cerita proyek ini (studio, ruangan, kafe/toko, aula sejarah, jalan siang, hutan, hingga malam) + narasi ID & lip-sync."
-                      : `Render langsung dari SEMUA ${motionTimeline.slides.length} panel gambar storyboard bergaya Showcase Motion atau Sinematik 2.5D tanpa membuang satu panel pun.`}
-                  </p>
-                </div>
-
-                <div className="actionGroup">
-                  <div className="segToggle" role="group" aria-label="Pilih jenis mesin render lokal">
-                    <button
-                      type="button"
-                      className="segBtn"
-                      aria-selected={localRenderMode === "story3d"}
-                      disabled={animPlaying || animRecording || localMp4Busy}
-                      onClick={() => {
-                        setLocalRenderMode("story3d");
-                        setAnimElapsedSec(0);
-                        setAnimProgress(0);
-                      }}
-                    >
-                      Animasi 3D Penuh (Sesuai Tema)
-                    </button>
-                    <button
-                      type="button"
-                      className="segBtn"
-                      aria-selected={localRenderMode === "panel-motion"}
-                      disabled={animPlaying || animRecording || localMp4Busy}
-                      onClick={() => {
-                        setLocalRenderMode("panel-motion");
-                        setAnimElapsedSec(0);
-                        setAnimProgress(0);
-                      }}
-                    >
-                      Panel Storyboard (Semua {motionTimeline.slides.length} Gambar)
-                    </button>
-                  </div>
-
-                  <label className="inlineControl">
-                    <span className="fieldLabel">Durasi/Adegan:</span>
-                    <select
-                      className="select inputSm"
-                      value={secPerPanel}
-                      disabled={animPlaying || animRecording || localMp4Busy}
-                      onChange={(e) => setSecPerPanel(Number(e.target.value))}
-                    >
-                      <option value={2.5}>2,5 dtk (Cepat)</option>
-                      <option value={3.5}>3,5 dtk (Standar)</option>
-                      <option value={4.5}>4,5 dtk (Sinematik)</option>
-                      <option value={6}>6,0 dtk (Santai)</option>
-                    </select>
-                  </label>
-                </div>
-              </div>
-
-              {localRenderMode === "story3d" ? (
-                <>
-                  <div className="anchorSummaryBar" style={{ marginBottom: 10 }}>
-                    <div style={{ minWidth: 200, flex: "1 1 260px" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <span className="statusBadge mono" data-tone={lockedAnchorAssets.length > 0 ? "ok" : "warn"}>
-                          {lockedAnchorAssets.length > 0 ? "KARAKTER ANCHOR 3D" : "TOKOH 3D OTOMATIS"}
-                        </span>
-                        <strong>
-                          {lockedAnchorAssets.length > 0
-                            ? lockedAnchorAssets.map((a) => a.name).join(", ")
-                            : story3dSpec.cast[0]?.name || "Tokoh Utama"}
-                        </strong>
-                      </div>
-                      <p className="fieldHint" style={{ margin: "3px 0 0" }}>
-                        {lockedAnchorAssets.length > 0
-                          ? "Model 3D, warna pakaian, properti khas, dan suara dialog mengunci persis ke Karakter Anchor di atas."
-                          : "Belum ada Karakter Anchor terkunci. Buat atau edit sekarang agar model 3D utama mengikuti desain pilihan Anda."}
-                      </p>
-                    </div>
-                    <div className="actionGroup">
-                      {primaryCharAsset ? (
-                        <button
-                          type="button"
-                          className="btn btnSm"
-                          disabled={animPlaying || animRecording || localMp4Busy}
-                          onClick={() => {
-                            setEditingAnchorAsset(primaryCharAsset);
-                            setAnchorModalOpen(true);
-                          }}
-                        >
-                          <EditIcon size={13} />
-                          <span>Edit Anchor 3D</span>
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="btn btnOk btnSm"
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onClick={() => {
-                          setEditingAnchorAsset(null);
-                          setAnchorModalOpen(true);
-                        }}
-                      >
-                        <PlusIcon size={13} />
-                        <span>Buat Karakter Anchor</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="animaticControlGrid">
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Cakupan:</span>
-                      <select
-                        className="select inputSm"
-                        value={motionSegmentId}
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onChange={(e) => {
-                          setMotionSegmentId(e.target.value);
-                          setAnimElapsedSec(0);
-                          setAnimProgress(0);
-                        }}
-                      >
-                        <option value="all">Semua Babak ({story3dSpec.shots.length} adegan)</option>
-                        {segments.map((seg) => (
-                          <option key={seg.id} value={seg.id}>
-                            Babak {String(seg.index).padStart(2, "0")}: {seg.title}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Suasana 3D:</span>
-                      <select
-                        className="select inputSm"
-                        value={story3dMood}
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onChange={(e) => setStory3dMood(e.target.value as Story3DMood | "auto")}
-                      >
-                        {STORY3D_MOOD_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Cuaca 3D:</span>
-                      <select
-                        className="select inputSm"
-                        value={story3dWeather}
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onChange={(e) => setStory3dWeather(e.target.value as Story3DWeather)}
-                      >
-                        {STORY3D_WEATHER_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Suara Narator:</span>
-                      <select
-                        className="select inputSm"
-                        value={story3dNarrator}
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onChange={(e) => setStory3dNarrator(e.target.value as Story3DNarratorVoice)}
-                      >
-                        {STORY3D_NARRATOR_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-
-                  {/* Per-shot Narration vs Character Dialogue Lip-Sync control */}
-                  <details className="subtleDetails animateCompactDetails">
-                    <summary className="animateDetailsSummary">
-                      <span>Atur Narasi vs Dialog Lip-Sync Karakter ({story3dSpec.shots.length} Adegan · {story3dSpec.cast.length} Tokoh 3D)</span>
-                      <span className="metaTag mono">
-                        {story3dSpec.shots.filter((s) => s.speech.kind === "narration").length} Narasi ·{" "}
-                        {story3dSpec.shots.filter((s) => s.speech.kind === "dialogue").length} Dialog
-                      </span>
-                    </summary>
-                    <div className="subtleDetailsBody" style={{ display: "grid", gap: 8 }}>
-                      <p className="fieldHint" style={{ margin: 0 }}>
-                        Baris <strong>Narasi</strong> hanya dibacakan narator dengan mulut karakter diam. Baris{" "}
-                        <strong>Dialog</strong> diucapkan tokoh terkait dan menggerakkan lip-sync mulut 3D-nya.
-                      </p>
-                      {story3dSpec.shots.map((sh) => (
-                        <div
-                          key={sh.id}
-                          style={{
-                            display: "flex",
-                            flexWrap: "wrap",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 8,
-                            padding: "6px 10px",
-                            borderRadius: 8,
-                            background: "rgba(255,255,255,0.03)",
-                            border: "1px solid rgba(255,255,255,0.08)",
-                          }}
-                        >
-                          <div style={{ minWidth: 200, flex: "1 1 260px" }}>
-                            <strong style={{ fontSize: 12 }}>
-                              #{String(sh.index + 1).padStart(2, "0")} · {sh.title}
-                            </strong>
-                            <div className="fieldHint" style={{ margin: "2px 0 0", fontSize: 11.5 }}>
-                              {sh.speech.text ? sh.speech.text.slice(0, 88) : "(Tanpa teks)"}
-                            </div>
-                          </div>
-                          <select
-                            className="select inputSm"
-                            aria-label={`Mode suara adegan ${sh.index + 1}`}
-                            disabled={animRecording || localMp4Busy}
-                            value={
-                              sh.speech.kind === "dialogue"
-                                ? `dialogue:${sh.speech.speakerId}`
-                                : sh.speech.kind
-                            }
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setStory3dSpeechOverrides((prev) => {
-                                if (val === "narration" || val === "none") {
-                                  return { ...prev, [sh.frameId]: { kind: val } };
-                                }
-                                const spkId = val.replace(/^dialogue:/, "");
-                                return { ...prev, [sh.frameId]: { kind: "dialogue", speakerId: spkId } };
-                              });
-                            }}
-                          >
-                            <option value="narration">Narasi (Mulut Diam)</option>
-                            {story3dSpec.cast.map((ch) => (
-                              <option key={ch.id} value={`dialogue:${ch.id}`}>
-                                Dialog: {ch.name} (Lip-Sync)
-                              </option>
-                            ))}
-                            <option value="none">Hening (Tanpa Suara)</option>
-                          </select>
-                        </div>
-                      ))}
-                    </div>
-                  </details>
-                </>
-              ) : (
-                <>
-                  <div className="animaticControlGrid">
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Musik Bawaan:</span>
-                      <select
-                        className="select inputSm"
-                        value={bgmName ? "none" : animScore}
-                        disabled={animPlaying || animRecording || localMp4Busy || Boolean(bgmName)}
-                        onChange={(e) => setAnimScore(e.target.value as AnimaticScorePreset)}
-                        aria-label="Pilih musik latar bawaan 0 kredit"
-                      >
-                        {ANIMATIC_SCORES.map((sc) => (
-                          <option key={sc.value} value={sc.value}>
-                            {sc.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Cakupan:</span>
-                      <select
-                        className="select inputSm"
-                        value={motionSegmentId}
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onChange={(e) => {
-                          setMotionSegmentId(e.target.value);
-                          setAnimElapsedSec(0);
-                          setAnimProgress(0);
-                        }}
-                      >
-                        <option value="all">Semua Segmen ({renderedFrames.length} panel)</option>
-                        {segments.map((seg) => (
-                          <option key={seg.id} value={seg.id}>
-                            Segmen {String(seg.index).padStart(2, "0")}: {seg.title}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Gerak Kamera:</span>
-                      <select
-                        className="select inputSm"
-                        value={motionPreset}
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onChange={(e) => setMotionPreset(e.target.value as MotionPreset)}
-                      >
-                        {MOTION_PRESET_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Transisi:</span>
-                      <select
-                        className="select inputSm"
-                        value={transitionPreset}
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onChange={(e) => setTransitionPreset(e.target.value as TransitionPreset)}
-                      >
-                        {TRANSITION_PRESET_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Gaya Video:</span>
-                      <select
-                        className="select inputSm"
-                        value={cinemaLook}
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onChange={(e) => {
-                          const next = e.target.value as CinemaLook;
-                          setCinemaLook(next);
-                          if (next === "showcase") {
-                            setShowHeader(true);
-                            setShowPins(true);
-                            setShowProgressBar(true);
-                            setShowTitleCard(false);
-                            setDepthParallax(false);
-                            setAnimAtmosphere("none");
-                            setAnimScore("studio_showcase");
-                          } else {
-                            setShowHeader(false);
-                            setShowPins(false);
-                            setShowProgressBar(false);
-                            setShowTitleCard(true);
-                            setDepthParallax(true);
-                            if (next === "horror") setAnimScore("horror_drone");
-                          }
-                        }}
-                      >
-                        {CINEMA_LOOK_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Bingkai:</span>
-                      <select
-                        className="select inputSm"
-                        value={fitMode}
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onChange={(e) => setFitMode(e.target.value as MotionFitMode)}
-                      >
-                        <option value="auto">Otomatis (Cover + Kartu Blur)</option>
-                        <option value="cover">Penuh (Cover)</option>
-                        <option value="contain-blur">Utuh + Blur Latar</option>
-                      </select>
-                    </label>
-                  </div>
-
-                  {/* Atmosphere quick pills */}
-                  <div className="animaticOptionRow">
-                    <span className="fieldLabel">Atmosfer:</span>
-                    <div className="segToggle" role="group" aria-label="Pilih efek atmosfer animatic">
-                      {ANIMATIC_ATMOSPHERES.map((atm) => (
-                        <button
-                          key={atm.value}
-                          type="button"
-                          className="segBtn"
-                          aria-selected={animAtmosphere === atm.value}
-                          disabled={animRecording || localMp4Busy}
-                          onClick={() => setAnimAtmosphere(atm.value)}
-                        >
-                          {atm.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </>
-              )}
-
-              <input
-                ref={bgmInputRef}
-                type="file"
-                accept="audio/*"
-                className="srOnly"
-                onChange={handleUploadBgm}
-              />
-
-              {bgmName ? (
-                <div className="toolbarCard" style={{ padding: "8px 12px" }}>
-                  <div className="metaInline">
-                    <span className="metaTag mono" data-tone="ok">Audio Kustom</span>
-                    <strong style={{ fontSize: 12.5 }}>{bgmName}</strong>
-                  </div>
-                  <div className="actionGroup">
-                    <button
-                      type="button"
-                      className="btn btnGhost btnSm"
-                      disabled={animPlaying || animRecording || localMp4Busy}
-                      onClick={handleClearBgm}
-                    >
-                      Pakai Musik Bawaan
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-
-              {!activeCanRender ? (
-                <div className="emptyPanel">
-                  <p>
-                    {localRenderMode === "story3d"
-                      ? "Buat minimal 1 babak cerita atau panel untuk memutar dan merender film animasi 3D."
-                      : "Buat minimal 1 gambar panel di Tahap 3 untuk memutar dan merender video panel gambar."}
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="animaticStageWrap" data-ratio={sb.aspectRatio}>
-                    <canvas
-                      ref={canvasRef}
-                      width={canvasW}
-                      height={canvasH}
-                      className="animaticCanvas"
-                    />
-                  </div>
-
-                  <div className="animaticScrubRow">
-                    <span className="fieldHint mono">{animElapsedSec.toFixed(1)}s</span>
-                    <input
-                      type="range"
-                      aria-label="Geser posisi waktu preview video"
-                      className="animaticScrubber"
-                      min={0}
-                      max={Math.max(0.1, activeTotalDuration)}
-                      step={0.05}
-                      value={Math.min(animElapsedSec, activeTotalDuration)}
-                      disabled={animRecording || localMp4Busy}
-                      onChange={(e) => handleScrubPreview(Number(e.target.value))}
-                    />
-                    <span className="fieldHint mono">{activeTotalDuration.toFixed(1)}s</span>
-                  </div>
-
-                  <div className="animaticProgressTrack" aria-label="Progres animatic">
-                    <div className="animaticProgressFill" style={{ width: `${animProgress}%` }} />
-                  </div>
-
-                  <div className="actionGroup">
-                    {animPlaying ? (
-                      <button type="button" className="btn btnDanger" onClick={stopAnimatic}>
-                        Berhenti
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={animRecording || localMp4Busy}
-                        onClick={() => void runAnimaticPlayback(false)}
-                      >
-                        <PlayIcon size={14} />
-                        <span>Putar Preview ({activeTotalDuration.toFixed(1)} dtk)</span>
-                      </button>
-                    )}
-
-                    {localCdpReady ? (
-                      <button
-                        type="button"
-                        className="btn btnPrimary"
-                        disabled={animPlaying || animRecording || localMp4Busy}
-                        onClick={() => void handleRenderLocalCdpMp4()}
-                        title="Render MP4 1080p deterministik (0 drop frame) memakai Chrome D3D11 + FFmpeg di komputer ini"
-                      >
-                        <FilmIcon size={14} />
-                        <span>
-                          {localMp4Busy
-                            ? localRenderMode === "story3d"
-                              ? "Merender 3D + Narasi ID..."
-                              : "Merender MP4 1080p..."
-                            : localRenderMode === "story3d"
-                              ? "Render MP4 3D + Narasi ID (Chrome + FFmpeg)"
-                              : "Render MP4 1080p (Chrome + FFmpeg)"}
-                        </span>
-                      </button>
-                    ) : null}
-
-                    <button
-                      type="button"
-                      className={localCdpReady ? "btn" : "btn btnPrimary"}
-                      disabled={animPlaying || animRecording || localMp4Busy}
-                      onClick={() => void runAnimaticPlayback(true)}
-                    >
-                      <DownloadIcon size={14} />
-                      <span>
-                        {animRecording
-                          ? "Merekam 1080p..."
-                          : `Rekam & Unduh ${localRenderMode === "story3d" ? "3D " : ""}1080p`}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="btn btnGhost"
-                      disabled={animPlaying || animRecording || localMp4Busy || localPackBusy}
-                      onClick={() => void handleDownloadLocalRenderPackZip()}
-                      title={
-                        localRenderMode === "story3d"
-                          ? "Unduh paket ZIP 3D mandiri berisi story3d.json, Three.js offline, render_story3d_cdp.py, dan render_3d_mp4.bat"
-                          : "Unduh paket ZIP berisi gambar, storyboard.json, render_motion_cdp.py, dan render_mp4.bat"
-                      }
-                    >
-                      <DownloadIcon size={13} />
-                      <span>
-                        {localPackBusy
-                          ? "Menyiapkan ZIP..."
-                          : localRenderMode === "story3d"
-                            ? "Unduh Paket Render 3D MP4 (.zip)"
-                            : "Unduh Paket Render MP4 (.zip)"}
-                      </span>
-                    </button>
-                  </div>
-
-                  {localMp4Url ? (
-                    <div className="panelCard omniReelCard" style={{ marginTop: 4 }}>
-                      <div className="panelHead">
-                        <div className="metaInline">
-                          <FilmIcon size={15} />
-                          <strong>Hasil Render MP4 Lokal</strong>
-                          {localMp4Meta ? <span className="metaTag mono">{localMp4Meta}</span> : null}
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btnPrimary btnSm"
-                          onClick={() => {
-                            if (!localMp4Blob) return;
-                            const slug =
-                              project.name
-                                .toLowerCase()
-                                .replace(/[^a-z0-9]+/g, "-")
-                                .replace(/^-|-$/g, "") || "nmcgen";
-                            downloadBlob(localMp4Blob, `${slug}-1080p.mp4`);
-                          }}
-                        >
-                          <DownloadIcon size={13} />
-                          <span>Unduh MP4</span>
-                        </button>
-                      </div>
-                      <div className="omniReelStage">
-                        <video src={localMp4Url} controls playsInline className="omniVideoPlayer" />
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {/* Collapsible Cinema details: Title card, panel badge, volume, voiceover & custom MP3 */}
-                  <details className="subtleDetails animateCompactDetails">
-                    <summary className="animateDetailsSummary">
-                      <span>Opsi Cinema: Judul Pembuka, Volume Audio, Suara Dialog &amp; MP3 Kustom</span>
-                      <span className="metaTag mono">Volume {Math.round(bgmVolume * 100)}%</span>
-                    </summary>
-
-                    <div className="subtleDetailsBody animaticAdvancedBody">
-                      <div className="animaticToggleRow">
-                        <label className="inlineControl" style={{ cursor: "pointer" }}>
-                          <input
-                            type="checkbox"
-                            checked={showHeader}
-                            disabled={animRecording || localMp4Busy}
-                            onChange={(e) => setShowHeader(e.target.checked)}
-                          />
-                          <span>Header Editorial Atas</span>
-                        </label>
-
-                        <label className="inlineControl" style={{ cursor: "pointer" }}>
-                          <input
-                            type="checkbox"
-                            checked={showPins}
-                            disabled={animRecording || localMp4Busy}
-                            onChange={(e) => setShowPins(e.target.checked)}
-                          />
-                          <span>Pin Callout Otomatis</span>
-                        </label>
-
-                        <label className="inlineControl" style={{ cursor: "pointer" }}>
-                          <input
-                            type="checkbox"
-                            checked={depthParallax}
-                            disabled={animRecording || localMp4Busy || cinemaLook === "showcase"}
-                            onChange={(e) => setDepthParallax(e.target.checked)}
-                          />
-                          <span>2.5D Depth Parallax</span>
-                        </label>
-
-                        <label className="inlineControl" style={{ cursor: "pointer" }}>
-                          <input
-                            type="checkbox"
-                            checked={showTitleCard}
-                            disabled={animRecording || localMp4Busy}
-                            onChange={(e) => setShowTitleCard(e.target.checked)}
-                          />
-                          <span>Kartu Judul Pembuka</span>
-                        </label>
-
-                        <label className="inlineControl" style={{ cursor: "pointer" }}>
-                          <input
-                            type="checkbox"
-                            checked={showProgressBar}
-                            disabled={animRecording || localMp4Busy}
-                            onChange={(e) => setShowProgressBar(e.target.checked)}
-                          />
-                          <span>Bar Progres</span>
-                        </label>
-
-                        <label
-                          className="inlineControl"
-                          style={{ cursor: "pointer" }}
-                          title="Bacakan dialog Indonesia lewat suara browser saat Putar Preview"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={speakDialogue}
-                            onChange={(e) => setSpeakDialogue(e.target.checked)}
-                          />
-                          <span>Suara Dialog ID (Pratinjau Live)</span>
-                        </label>
-                      </div>
-
-                      <div className="animaticOptionRow">
-                        <label className="inlineControl">
-                          <span className="fieldLabel">Volume Musik ({Math.round(bgmVolume * 100)}%):</span>
-                          <input
-                            type="range"
-                            min={0.05}
-                            max={1}
-                            step={0.05}
-                            value={bgmVolume}
-                            onChange={(e) => {
-                              const v = Number(e.target.value);
-                              setBgmVolume(v);
-                              if (bgmAudioRef.current) bgmAudioRef.current.volume = v;
-                              if (scoreCtrlRef.current) scoreCtrlRef.current.setVolume(v);
-                            }}
-                          />
-                        </label>
-
-                        <button
-                          type="button"
-                          className="btn btnSm"
-                          disabled={animPlaying || animRecording || localMp4Busy}
-                          onClick={() => bgmInputRef.current?.click()}
-                        >
-                          <UploadIcon size={13} />
-                          <span>{bgmName ? "Ganti MP3/WAV Kustom" : "+ Unggah MP3/WAV Sendiri"}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </details>
-                </>
-              )}
-            </section>
-          ) : null}
         </>
       )}
-      <CharacterAnchorModal
-        open={anchorModalOpen}
-        initialAsset={editingAnchorAsset}
-        onClose={() => {
-          setAnchorModalOpen(false);
-          setEditingAnchorAsset(null);
-        }}
-        onSave={handleSaveAnchorFromAnimate}
-      />
     </div>
   );
 }

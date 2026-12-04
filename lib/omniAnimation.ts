@@ -4,6 +4,8 @@ import type {
   NmcProject,
   OmniAnimationMode,
   OmniResolution,
+  ShotTransition,
+  ShotType,
   StoryAsset,
   StoryboardData,
   StoryFrame,
@@ -21,9 +23,13 @@ import {
 import { buildZip, type ZipEntryInput } from "./zip.ts";
 import {
   buildFlowIngredientsPrompt,
+  clampShotDuration,
   extractVoLinesFromSegment,
+  inferMicrodramaShotDefaults,
   isSameLocation,
+  isValidShotType,
   resolveSegmentTimesOfDay,
+  SHOT_TYPE_CATALOG,
   voBudgetStatus,
 } from "./flowContinuity.ts";
 
@@ -80,6 +86,12 @@ export interface OmniClipPlan {
   segmentIndex: number;
   frameIds: string[];
   durationSec: number;
+  targetTrimSec?: number; // final microdrama edited duration (e.g. 2.1-4.5s trimmed from 4s Flow clip)
+  trimStartSec?: number;
+  shotType?: ShotType;
+  transitionOut?: ShotTransition;
+  lCutTailSec?: number;
+  visualOnly?: boolean;
   resolution: OmniResolution;
   aspectRatio: AspectRatio;
   images: OmniInputImage[];
@@ -413,6 +425,7 @@ export function buildOmniClipPlans(
     mode: OmniAnimationMode;
     durationSec?: number;
     resolution?: OmniResolution;
+    forceRelayAll?: boolean;
   },
 ): OmniClipPlan[] {
   const sb = ensureStoryboard(project);
@@ -424,25 +437,39 @@ export function buildOmniClipPlans(
   const plans: OmniClipPlan[] = [];
 
   if (options.mode === "ingredients") {
-    const safeDuration = clampOmniDuration(durationSec, "ingredients");
-    const timesOfDay = resolveSegmentTimesOfDay(segments);
+    const isMicrodrama = sb.editStyle === "microdrama";
+    const resolvedSegments = isMicrodrama ? inferMicrodramaShotDefaults(segments, "microdrama") : segments;
+    const defaultFlowSourceDur = isMicrodrama && options.durationSec === undefined ? 4 : durationSec;
+    const safeDuration = clampOmniDuration(defaultFlowSourceDur, "ingredients");
+    const timesOfDay = resolveSegmentTimesOfDay(resolvedSegments);
     let prevPicked: SelectedIngredientAsset[] | undefined;
     const lockedCoreIds = new Set<string>();
 
-    segments.forEach((seg, idx) => {
-      const prevSeg = idx > 0 ? segments[idx - 1] : undefined;
-      const nextSeg = idx < segments.length - 1 ? segments[idx + 1] : undefined;
+    resolvedSegments.forEach((seg, idx) => {
+      const prevSeg = idx > 0 ? resolvedSegments[idx - 1] : undefined;
+      const nextSeg = idx < resolvedSegments.length - 1 ? resolvedSegments[idx + 1] : undefined;
       const sameLocationAsPrev = isSameLocation(prevSeg, seg);
       const segFrames = ordered.filter((f) => f.segmentId === seg.id);
-      const picked = selectSegmentIngredientAssets(seg, segFrames, sb.assets, 3, {
-        prevPicked,
-        sameLocationAsPrev,
-        lockedCoreIds,
+      const shotMeta = seg.shotType && isValidShotType(seg.shotType) ? SHOT_TYPE_CATALOG[seg.shotType] : undefined;
+      const faceFreeInsert = Boolean(shotMeta && !shotMeta.faceVisible);
+
+      // For face-free macro/aerial inserts, prioritize Location & Prop assets so Veo doesn't force a face close-up
+      const assetPool = faceFreeInsert
+        ? (() => {
+            const nonChars = sb.assets.filter((a) => a.category !== "character" && Boolean(getSelectedAssetImage(a)));
+            return nonChars.length > 0 ? nonChars : sb.assets;
+          })()
+        : sb.assets;
+
+      const picked = selectSegmentIngredientAssets(seg, segFrames, assetPool, 3, {
+        prevPicked: faceFreeInsert ? undefined : prevPicked,
+        sameLocationAsPrev: faceFreeInsert ? false : sameLocationAsPrev,
+        lockedCoreIds: faceFreeInsert ? undefined : lockedCoreIds,
       });
       if (idx === 0) {
         for (const p of picked) lockedCoreIds.add(p.asset.id);
       }
-      prevPicked = picked;
+      if (!faceFreeInsert) prevPicked = picked;
 
       const images: OmniInputImage[] = picked.map(({ asset, assetIndex, dataUrl }) => {
         const dec = parseDataUrlBase64(dataUrl);
@@ -454,9 +481,18 @@ export function buildOmniClipPlans(
         };
       });
 
-      const effectiveVo =
-        seg.voLines && seg.voLines.length > 0 ? seg.voLines : extractVoLinesFromSegment(seg, sb.assets);
-      const voStats = voBudgetStatus(effectiveVo, safeDuration);
+      const targetTrimSec = isMicrodrama
+        ? clampShotDuration(seg.durationSec, "microdrama", shotMeta?.defaultDurationSec ?? 3.0)
+        : Number(seg.durationSec) > 0
+          ? Number(seg.durationSec)
+          : undefined;
+
+      const effectiveVo = seg.visualOnly
+        ? []
+        : seg.voLines && seg.voLines.length > 0
+          ? seg.voLines
+          : extractVoLinesFromSegment(seg, sb.assets);
+      const voStats = voBudgetStatus(effectiveVo, targetTrimSec ?? safeDuration);
 
       const prompt = buildIngredientsPrompt({
         sb,
@@ -466,13 +502,13 @@ export function buildOmniClipPlans(
         frames: segFrames,
         ingredients: picked,
         durationSec: safeDuration,
-        totalSegments: segments.length,
+        totalSegments: resolvedSegments.length,
         timeOfDay: timesOfDay[idx],
         deliveryMode: "ingredients",
       });
 
       const relayPrompt =
-        prevSeg && sameLocationAsPrev
+        prevSeg && (sameLocationAsPrev || Boolean(options.forceRelayAll))
           ? buildIngredientsPrompt({
               sb,
               segment: seg,
@@ -481,7 +517,7 @@ export function buildOmniClipPlans(
               frames: segFrames,
               ingredients: picked,
               durationSec: safeDuration,
-              totalSegments: segments.length,
+              totalSegments: resolvedSegments.length,
               timeOfDay: timesOfDay[idx],
               deliveryMode: "relay-frame",
             })
@@ -501,6 +537,12 @@ export function buildOmniClipPlans(
         segmentIndex: seg.index,
         frameIds: segFrames.map((f) => f.id),
         durationSec: safeDuration,
+        targetTrimSec,
+        trimStartSec: seg.trimStartSec,
+        shotType: seg.shotType,
+        transitionOut: seg.transitionOut,
+        lCutTailSec: seg.lCutTailSec,
+        visualOnly: seg.visualOnly,
         resolution,
         aspectRatio: sb.aspectRatio,
         images,
@@ -513,8 +555,8 @@ export function buildOmniClipPlans(
         voOver: voStats.over,
         summary:
           images.length > 0
-            ? `Ingredients (${images.length} aset: ${picked.map((x) => x.asset.name).join(", ")}) · ${bridgeLabel}`
-            : `Mode Ingredients (belum ada gambar aset ACC) · ${bridgeLabel}`,
+            ? `${shotMeta ? `${shotMeta.shortLabel} · ` : ""}Ingredients (${images.length} aset: ${picked.map((x) => x.asset.name).join(", ")}) · ${bridgeLabel}`
+            : `${shotMeta ? `${shotMeta.shortLabel} · ` : ""}Mode Ingredients (belum ada gambar aset ACC) · ${bridgeLabel}`,
       });
     });
     return plans;
@@ -728,7 +770,7 @@ export function buildAntigravityGeminiHandoff(project: NmcProject, plans: OmniCl
     isIngredients
       ? `1. Gunakan 1–3 gambar referensi karakter/lokasi/properti pada folder \`assets/\` dari paket ZIP terlampir di mode **Ingredients to Video** agar wajah, pakaian, properti, dan pencahayaan tetap 100% konsisten tanpa perlu panel storyboard.`
       : `1. Gunakan file keyframe pada folder \`keyframes/\` (dan acuan karakter ACC pada \`assets/\`) dari paket ZIP terlampir agar wajah, pakaian, dan pencahayaan tetap 100% konsisten.`,
-    `2. Animasikan setiap klip di bawah secara berurutan menggunakan Google Flow (Veo 3.1) atau pipeline render lokal 3D/Motion.`,
+    `2. Animasikan setiap klip di bawah secara berurutan menggunakan Google Flow (Veo 3.1).`,
     `3. Gabungkan seluruh klip menjadi satu video MP4 utuh beresolusi 1080p dengan transisi halus dan audio seimbang.`,
     "",
     `## Daftar Klip & Prompt Siap Jalan`,

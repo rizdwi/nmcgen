@@ -2681,56 +2681,8 @@ video {
 }
 
 /* ==========================================================================
-   STEP 4: ANIMASI STORYBOARD (ANTIGRAVITY / GEMINI / OMNI 1.2 / ANIMATIC)
+   STEP 4: VIDEO GOOGLE FLOW (INGREDIENTS & ESTAFET)
    ========================================================================== */
-
-.animateEngineBar {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.animateEngineTab {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 13px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--ink-muted);
-  text-align: left;
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
-.animateEngineTab:hover {
-  border-color: var(--border-strong);
-  color: var(--ink);
-}
-
-.animateEngineTab[data-active="true"] {
-  border-color: var(--accent);
-  background: var(--surface-2);
-  color: var(--ink);
-}
-
-.animateEngineTop {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.animateEngineTop strong {
-  font-size: 13.5px;
-  color: var(--ink);
-}
-
-.animateEngineTab > span {
-  font-size: 12px;
-  line-height: 1.4;
-}
 
 .animateConfigBar {
   display: flex;
@@ -2958,91 +2910,6 @@ details[open] > .animateDetailsSummary::before {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-/* Browser Animatic Canvas */
-.animaticCard {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.animaticStageWrap {
-  background: #080a0e;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  display: grid;
-  place-items: center;
-  padding: 12px;
-}
-
-.animaticCanvas {
-  max-width: 100%;
-  max-height: 540px;
-  height: auto;
-  border-radius: 4px;
-  background: #000;
-}
-
-.animaticProgressTrack {
-  width: 100%;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  overflow: hidden;
-}
-
-.animaticProgressFill {
-  height: 100%;
-  background: var(--accent);
-  transition: width 80ms linear;
-}
-
-.animaticControlGrid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  align-items: center;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-}
-
-.animaticScrubRow {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.animaticScrubber {
-  flex: 1;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.animaticOptionRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.animaticToggleRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 14px;
-  font-size: 12.5px;
-  color: var(--ink);
-}
-
-.animaticAdvancedBody {
-  margin-top: 10px;
-  gap: 12px;
 }
 
 .autoProgressCard {
@@ -3706,8 +3573,7 @@ details[open] > .animateDetailsSummary::before {
 @media (max-width: 1024px) {
   .scriptLayout,
   .frameEditorGrid,
-  .animateHandoffGrid,
-  .animateEngineBar {
+  .animateHandoffGrid {
     grid-template-columns: 1fr;
   }
 

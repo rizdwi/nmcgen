@@ -1,6 +1,6 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
-import type { AspectRatio, ProviderProfile, StoryAsset, StoryboardData, StoryGenre, StorySegment } from "@/lib/types";
+import type { AspectRatio, EditStyle, ProviderProfile, StoryAsset, StoryboardData, StoryGenre, StorySegment } from "@/lib/types";
 import { matchVisualStylePreset, uid, VISUAL_STYLE_PRESETS } from "@/lib/presets";
 import { getGenreRulebook, STORY_GENRE_LIST } from "@/lib/genreRules";
 import {
@@ -13,11 +13,13 @@ import { callAi, getApiKey } from "@/lib/storage";
 import {
   auditStoryCoherence,
   buildCompleteScriptEndingPrompt,
+  buildDynamicActPlan,
   buildFreshIdeaSparkPrompt,
   buildGenerateScriptPrompt,
   buildReviseScriptPrompt,
   buildStoryBlueprintPrompt,
   clampTargetPanels,
+  clampTargetSegments,
   extractStorySpineFromScript,
   formatSegmentsToScript,
   getSelectedAssetImage,
@@ -25,7 +27,11 @@ import {
   parseFreshIdeaSparkResponse,
   parseScriptIntoSegments,
 } from "@/lib/storyboard";
-import { isSameLocation } from "@/lib/flowContinuity";
+import {
+  inferMicrodramaShotDefaults,
+  isSameLocation,
+  SHOT_TYPE_CATALOG,
+} from "@/lib/flowContinuity";
 import CharacterAnchorModal, { type CharacterAnchorSaveDraft } from "./CharacterAnchorModal";
 import { ArrowRightIcon, CheckIcon, PlusIcon, SparklesIcon, TrashIcon } from "./Icons";
 
@@ -44,8 +50,29 @@ interface ScriptStepProps {
   externalBusy: string;
 }
 
-const STRENGTHEN_SPINE_INSTRUCTION =
-  "Rombak total naskah ini menjadi film pendek 5 babak yang RUNUT, MENYATU 1 BENANG MERAH, ANTI-LONCAT, dan BER-ABSOLUT PLOT TWIST VISUAL: (1) Kunci cerita di 1 LOKASI UTAMA (atau maks 2 lokasi bersebelahan) dalam 1 garis waktu real-time dengan teks header lokasi PERSIS IDENTIK untuk segmen satu tempat agar Estafet Frame Akhir aktif penuh, (2) Pertahankan 2–3 tokoh inti + 1 benda benang merah fisik yang tampil terus dari SEGMEN 1 sampai SEGMEN 5, (3) Pastikan kalimat pertama SEGMEN 2–5 melanjutkan LANGSUNG dari posisi tubuh & akibat aksi akhir segmen sebelumnya (tanpa time-skip acak), (4) Padatkan ucapan maksimal 12–15 kata per segmen agar pas di klip Veo 8 detik, dan (5) Hadirkan KLIMAKS fisik di SEGMEN 4 serta ABSOLUT PLOT TWIST 180 derajat yang terlihat jelas di SEGMEN 5 tanpa klise basi!";
+const CLASSIC_SEGMENT_OPTIONS = [
+  { value: 5, label: "5 Segmen (~40 dtk · Cepat)" },
+  { value: 6, label: "6 Segmen (~48 dtk · Singkat)" },
+  { value: 8, label: "8 Segmen (~64 dtk · Standar)" },
+  { value: 10, label: "10 Segmen (~80 dtk · Drama Rapi)" },
+  { value: 12, label: "12 Segmen (~96 dtk · Episodik)" },
+];
+
+const MICRODRAMA_SEGMENT_OPTIONS = [
+  { value: 12, label: "12 Shot (~36 dtk · Microdrama Singkat)" },
+  { value: 16, label: "16 Shot (~48 dtk · Microdrama Ideal)" },
+  { value: 20, label: "20 Shot (~60 dtk · Standar Referensi)" },
+  { value: 24, label: "24 Shot (~72 dtk · Microdrama Penuh)" },
+];
+
+function buildStrengthenSpineInstruction(segCount: number, editStyle: EditStyle): string {
+  const isMicrodrama = editStyle === "microdrama";
+  const maxLocs = isMicrodrama ? "1–2 lokasi" : segCount >= 10 ? "1–3 lokasi" : "1–2 lokasi";
+  if (isMicrodrama) {
+    return `Rombak total naskah ini menjadi microdrama fast-cut TEPAT ${segCount} SHOT (~${segCount * 3} detik, 2–4,5 detik/shot) yang RAPI, RUNUT, dan BERCERITA: (1) Kunci di ${maxLocs} dengan 1 pencahayaan seragam dan header lokasi PERSIS IDENTIK, (2) 1 segmen = 1 aksi atau 1 reaksi tunggal dengan ~30% shot bertanda [VISUAL ONLY] (insert tangan/benda tanpa wajah, aerial jembatan lokasi, atau reaksi diam), (3) Gunakan 2–3 tokoh inti dengan 1 kostum ikonik ber-2 warna aksen dan 100% dialog tokoh konsisten tanpa Narator acak (maks 6–12 kata per shot berdialog), (4) Pecah percakapan jadi shot-reverse-shot + reaksi wajah pendengar, dan (5) Tutup dengan pertanyaan/kalimat pemancing lalu shot terakhir [VISUAL ONLY] reaksi wajah diam 4,5 detik!`;
+  }
+  return `Rombak total naskah ini menjadi microdrama TEPAT ${segCount} SEGMEN (~${segCount * 8} detik) yang RAPI, RUNUT, MENYATU 1 BENANG MERAH, ANTI-LONCAT, dan BER-ABSOLUT PLOT TWIST VISUAL: (1) Kunci cerita di ${maxLocs} bersebelahan dalam 1 alur real-time dengan teks header lokasi PERSIS IDENTIK untuk segmen satu tempat agar Estafet Frame Akhir aktif penuh, (2) Pertahankan 2–3 tokoh inti yang benar-benar berkonflik dua arah + 1 benda benang merah fisik dari SEGMEN 1 sampai SEGMEN ${segCount} (hindari monolog motivasi abstrak sendirian), (3) Pastikan kalimat pertama tiap segmen melanjutkan LANGSUNG dari posisi tubuh & reaksi akhir segmen sebelumnya (tanpa time-skip acak), (4) Gunakan 1 POV suara konsisten (jangan menyelipkan Narator acak di tengah dialog tokoh) dan padatkan ucapan maksimal 12–15 kata per segmen agar pas di klip Veo 8 detik, dan (5) Hadirkan klimaks konfrontasi fisik nyata serta absolut plot twist 180 derajat yang terlihat jelas di babak akhir!`;
+}
 
 export default function ScriptStep({
   projectName,
@@ -86,7 +113,20 @@ export default function ScriptStep({
   }, [anchorModalOpen]);
 
   const activeGenre: StoryGenre = sb.genre ?? "umum";
+  const editStyle: EditStyle = sb.editStyle ?? "microdrama";
+  const isMicrodrama = editStyle === "microdrama";
   const genreRule = getGenreRulebook(activeGenre);
+  const targetSegments = clampTargetSegments(sb.targetSegments ?? (isMicrodrama ? 16 : 8));
+  const segCountOptions = isMicrodrama ? MICRODRAMA_SEGMENT_OPTIONS : CLASSIC_SEGMENT_OPTIONS;
+  const estTotalSec = targetSegments * (isMicrodrama ? 3 : 8);
+  const targetActPlan = useMemo(
+    () => buildDynamicActPlan(targetSegments, genreRule.actTitles),
+    [targetSegments, genreRule.actTitles],
+  );
+  const strengthenSpineInstruction = useMemo(
+    () => buildStrengthenSpineInstruction(targetSegments, editStyle),
+    [targetSegments, editStyle],
+  );
   const lockedCharacters = useMemo(
     () => sb.assets.filter((a) => a.category === "character" && (a.isAnchor || Boolean(a.anchorProfile))),
     [sb.assets],
@@ -105,8 +145,9 @@ export default function ScriptStep({
         frames: sb.frames,
         genre: activeGenre,
         assets: sb.assets,
+        editStyle,
       }),
-    [sb.scriptText, segments, sb.storySpine, sb.frames, activeGenre, sb.assets],
+    [sb.scriptText, segments, sb.storySpine, sb.frames, activeGenre, sb.assets, editStyle],
   );
 
   const handleSelectGenre = (nextGenre: StoryGenre) => {
@@ -203,6 +244,8 @@ export default function ScriptStep({
         genre: activeGenre,
         seedTopic: sb.idea.trim() || projectName.trim(),
         lockedCharacters,
+        targetSegments,
+        editStyle,
       });
       const res = await callAi(textProfile, "text", {
         ...built,
@@ -260,7 +303,7 @@ export default function ScriptStep({
       };
     }
 
-    const check = isScriptIncompleteOrTruncated(firstSegs);
+    const check = isScriptIncompleteOrTruncated(firstSegs, targetSegments);
     if (!check.incomplete) {
       return {
         storySpine: first.storySpine,
@@ -282,7 +325,7 @@ export default function ScriptStep({
       };
     }
 
-    setBusy("Melengkapi klimaks & absolut plot twist agar selesai utuh (5 babak)...");
+    setBusy(`Melengkapi naskah hingga ${targetSegments} segmen agar klimaks & plot twist selesai utuh...`);
     try {
       const fixBuilt = buildCompleteScriptEndingPrompt({
         projectName: projectName.trim() || "Proyek Storyboard",
@@ -291,6 +334,8 @@ export default function ScriptStep({
         storySpine: first.storySpine || sb.storySpine,
         incompleteScript: params.rawText.trim(),
         lockedCharacters,
+        targetSegments,
+        editStyle,
       });
       const fixRes = await callAi(textProfile, "text", {
         ...fixBuilt,
@@ -301,9 +346,9 @@ export default function ScriptStep({
       if (fixRes.ok && fixRes.text?.trim()) {
         const second = extractStorySpineFromScript(fixRes.text.trim());
         const secondSegs = parseScriptIntoSegments(second.cleanScript, params.existingSegments, 2);
-        const secondCheck = isScriptIncompleteOrTruncated(secondSegs);
+        const secondCheck = isScriptIncompleteOrTruncated(secondSegs, targetSegments);
         const improved =
-          (!secondCheck.incomplete && secondSegs.length >= 4) ||
+          (!secondCheck.incomplete && secondSegs.length >= Math.min(4, targetSegments)) ||
           secondSegs.length > firstSegs.length ||
           (secondSegs.length === firstSegs.length &&
             second.cleanScript.length > first.cleanScript.length + 40);
@@ -349,6 +394,8 @@ export default function ScriptStep({
             idea,
             genre: activeGenre,
             lockedCharacters,
+            targetSegments,
+            editStyle,
           });
           const bpRes = await callAi(textProfile, "text", {
             ...bpBuilt,
@@ -366,8 +413,8 @@ export default function ScriptStep({
 
       setBusy(
         usesWebExtText
-          ? `Menulis naskah 5 babak beruntun & benang merah di Gemini Web (${genreRule.label} · 1 chat)...`
-          : `Tahap 2/2 · Menulis naskah 5 babak beruntun real-time & anti-loncat (${genreRule.label})...`,
+          ? `Menulis naskah ${isMicrodrama ? "microdrama fast-cut" : "sinematik"} ${targetSegments} ${isMicrodrama ? "shot" : "segmen"} di Gemini Web (${genreRule.label} · 1 chat)...`
+          : `Tahap 2/2 · Menulis naskah ${targetSegments} ${isMicrodrama ? "shot cepat (2–4,5 dtk)" : "segmen"} anti-loncat (${genreRule.label})...`,
       );
       const built = buildGenerateScriptPrompt({
         projectName: projectName.trim() || "Proyek Storyboard",
@@ -377,6 +424,8 @@ export default function ScriptStep({
         aspectRatio: sb.aspectRatio,
         lockedCharacters,
         storyBlueprint: blueprint || undefined,
+        targetSegments,
+        editStyle,
       });
       const res = await callAi(textProfile, "text", {
         ...built,
@@ -395,21 +444,25 @@ export default function ScriptStep({
       });
       if (finalized.notAScript) {
         setError(
-          "AI tidak mengembalikan format SEGMEN 1–5 (kemungkinan prompt terpotong di tab Gemini Web). Pastikan ekstensi nmcGen Bridge sudah v2.9.3 atau refresh halaman lalu klik Generate sekali lagi.",
+          `AI tidak mengembalikan format SEGMEN 1–${targetSegments} (kemungkinan prompt terpotong di tab Gemini Web). Pastikan ekstensi nmcGen Bridge sudah v2.9.3 atau refresh halaman lalu klik Generate sekali lagi.`,
         );
         return;
       }
+      const shapedSegments = isMicrodrama
+        ? inferMicrodramaShotDefaults(finalized.segments, "microdrama")
+        : finalized.segments;
       setLastBlueprint(blueprint);
       onPatchSb({
+        editStyle,
         storySpine: finalized.storySpine || sb.storySpine || "",
         ...(finalized.continuityNotes ? { continuityNotes: finalized.continuityNotes } : {}),
         scriptText: finalized.cleanScript,
-        segments: finalized.segments,
+        segments: shapedSegments,
         scriptApproved: false,
       });
-      if (finalized.segments.length > 0) setEditorMode("segments");
+      if (shapedSegments.length > 0) setEditorMode("segments");
       setNotice(
-        `Naskah runut 5 babak + benang merah selesai (${finalized.segments.length || 1} segmen${blueprint ? " · Cetak Biru Continuity" : ""}${finalized.autoCompleted ? " · Ending otomatis dilengkapi" : ""}${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}).`,
+        `Naskah ${isMicrodrama ? "Microdrama Fast-Cut" : "Sinematik"} selesai (${shapedSegments.length || 1} ${isMicrodrama ? "shot" : "segmen"} · ~${(shapedSegments.length || 1) * (isMicrodrama ? 3 : 8)} dtk${blueprint ? " · Cetak Biru Continuity" : ""}${finalized.autoCompleted ? " · Otomatis dilengkapi" : ""}${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}).`,
       );
     } catch (err) {
       setError(`Gagal generate naskah: ${(err as Error).message}`);
@@ -428,13 +481,13 @@ export default function ScriptStep({
       setError("Tulis instruksi revisi terlebih dahulu (misal: kunci di 1 lokasi saja dan perkuat twist akhir).");
       return;
     }
-    const isFullTwistDoctor = instructionOverride === STRENGTHEN_SPINE_INSTRUCTION;
+    const isFullTwistDoctor = instructionOverride === strengthenSpineInstruction;
     setError("");
     setNotice("");
     try {
       let blueprint = "";
       if (isFullTwistDoctor && !usesWebExtText) {
-        setBusy("Tahap 1/2 · Merancang ulang benang merah, lokasi tunggal & rantai estafet anti-loncat...");
+        setBusy(`Tahap 1/2 · Merancang ulang benang merah & rantai estafet ${targetSegments} segmen anti-loncat...`);
         try {
           const bpBuilt = buildStoryBlueprintPrompt({
             projectName: projectName.trim() || "Proyek Storyboard",
@@ -442,6 +495,8 @@ export default function ScriptStep({
             genre: activeGenre,
             lockedCharacters,
             existingScript: sb.scriptText,
+            targetSegments,
+            editStyle,
           });
           const bpRes = await callAi(textProfile, "text", {
             ...bpBuilt,
@@ -459,8 +514,8 @@ export default function ScriptStep({
       setBusy(
         isFullTwistDoctor
           ? usesWebExtText
-            ? "Merangkai ulang naskah 5 babak + benang merah di Gemini Web (1 chat)..."
-            : "Tahap 2/2 · Merangkai ulang naskah 5 babak beruntun real-time & plot twist visual..."
+            ? `Merangkai ulang naskah ${targetSegments} ${isMicrodrama ? "shot" : "segmen"} di Gemini Web (1 chat)...`
+            : `Tahap 2/2 · Merangkai ulang naskah ${targetSegments} ${isMicrodrama ? "shot cepat" : "segmen"} anti-loncat...`
           : "Merevisi naskah per segmen sesuai catatan Anda...",
       );
 
@@ -473,6 +528,8 @@ export default function ScriptStep({
         instruction,
         lockedCharacters,
         storyBlueprint: blueprint || undefined,
+        targetSegments,
+        editStyle,
       });
       const res = await callAi(textProfile, "text", {
         ...built,
@@ -491,16 +548,20 @@ export default function ScriptStep({
       });
       if (finalized.notAScript) {
         setError(
-          "AI tidak mengembalikan format SEGMEN 1–5. Pastikan tab Gemini Web bersih & ekstensi sudah v2.9.3 lalu ulangi.",
+          `AI tidak mengembalikan format SEGMEN 1–${targetSegments}. Pastikan tab Gemini Web bersih & ekstensi sudah v2.9.3 lalu ulangi.`,
         );
         return;
       }
+      const shapedSegments = isMicrodrama
+        ? inferMicrodramaShotDefaults(finalized.segments, "microdrama")
+        : finalized.segments;
       if (blueprint) setLastBlueprint(blueprint);
       onPatchSb({
+        editStyle,
         storySpine: finalized.storySpine || sb.storySpine || "",
         ...(finalized.continuityNotes ? { continuityNotes: finalized.continuityNotes } : {}),
         scriptText: finalized.cleanScript,
-        segments: finalized.segments,
+        segments: shapedSegments,
         scriptApproved: false,
       });
       if (finalized.segments.length > 0) setEditorMode("segments");
@@ -522,8 +583,11 @@ export default function ScriptStep({
           <span className="stepKicker mono">TAHAP 1 DARI 4 · NASKAH PER-SEGMEN</span>
           <h2 className="stepTitle">Ide Cerita &amp; Naskah Per-Segmen</h2>
           <p className="stepSubtitle">
-            Susun <strong>5 segmen</strong> cerita utuh ber-plot twist. Tiap segmen otomatis menjadi{" "}
-            <strong>1 klip Video Google Flow Ingredients (8 detik)</strong> tanpa perlu gambar panel storyboard.
+            Susun <strong>{targetSegments} {isMicrodrama ? "shot" : "segmen"}</strong> (~{estTotalSec} detik) yang rapi
+            dan mengalir mulus.{" "}
+            {isMicrodrama
+              ? "Mode Microdrama Fast-Cut: 1 segmen = 1 shot tajam 2–4,5 detik (L-cut, reaksi wajah & insert bebas drift)."
+              : "Mode Sinematik Klasik: 1 segmen = 1 klip utuh 8 detik di Google Flow."}
           </p>
         </div>
         {sb.scriptApproved ? (
@@ -600,7 +664,7 @@ export default function ScriptStep({
                 <span className="metaTag mono">{genreRule.voiceBalanceLabel}</span>
               </div>
               <p className="fieldHint" style={{ margin: 0 }}>
-                Alur wajib: <strong>{genreRule.actTitles.join(" -> ")}</strong>. {genreRule.summary}
+                Peta alur ({targetSegments} segmen): <strong>{targetActPlan.summary}</strong>. {genreRule.summary}
               </p>
               <details className="subtleDetails" style={{ marginTop: 4 }}>
                 <summary>Lihat aturan lengkap &amp; larangan tema {genreRule.badge}</summary>
@@ -721,6 +785,94 @@ export default function ScriptStep({
               onChange={(e) => onPatchSb({ idea: e.target.value })}
               placeholder="Tulis premis singkat/bebas Anda — atau klik 'Ide Segar + Twist (AI)' untuk langsung dapat konsep spektakuler & absolut plot twist!"
             />
+          </div>
+
+          <div className="fieldGroup">
+            <span className="fieldLabel">Mode Ritme &amp; Cutting</span>
+            <div className="fieldRow">
+              <button
+                type="button"
+                className={`btn ${isMicrodrama ? "btnPrimary" : ""}`}
+                style={{ flex: 1 }}
+                disabled={isBusy}
+                onClick={() =>
+                  onPatchSb({
+                    editStyle: "microdrama",
+                    targetSegments: targetSegments < 12 ? 16 : targetSegments,
+                    segments: segments.length > 0 ? inferMicrodramaShotDefaults(segments, "microdrama") : sb.segments,
+                  })
+                }
+              >
+                Microdrama Fast-Cut (2–4,5 dtk/shot · Rekomendasi)
+              </button>
+              <button
+                type="button"
+                className={`btn ${!isMicrodrama ? "btnPrimary" : ""}`}
+                style={{ flex: 1 }}
+                disabled={isBusy}
+                onClick={() =>
+                  onPatchSb({
+                    editStyle: "classic",
+                    targetSegments: targetSegments > 12 ? 8 : targetSegments,
+                  })
+                }
+              >
+                Sinematik Klasik (8 dtk/klip)
+              </button>
+            </div>
+            <p className="fieldHint" style={{ margin: 0 }}>
+              {isMicrodrama
+                ? "Meniru ritme microdrama viral (~20 shot/menit): klip sumber 4 dtk di Google Flow dipotong otomatis ke 2–4,5 dtk dengan L-cut, insert tanpa wajah, musik bed, dan subtitle burn-in."
+                : "Setiap segmen dirender penuh sebagai 1 klip 8 detik berurutan."}
+            </p>
+          </div>
+
+          <div className="fieldRow">
+            <div className="fieldGroup">
+              <label className="fieldLabel" htmlFor="sb-target-segments">
+                Jumlah {isMicrodrama ? "Shot" : "Segmen"} / Panjang Cerita
+              </label>
+              <select
+                id="sb-target-segments"
+                className="select"
+                value={segCountOptions.some((o) => o.value === targetSegments) ? targetSegments : "custom"}
+                disabled={isBusy}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val)) onPatchSb({ targetSegments: clampTargetSegments(val) });
+                }}
+              >
+                {segCountOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+                {!segCountOptions.some((o) => o.value === targetSegments) ? (
+                  <option value="custom">
+                    {targetSegments} {isMicrodrama ? "Shot" : "Segmen"} (~{estTotalSec} dtk · Kustom)
+                  </option>
+                ) : null}
+              </select>
+            </div>
+
+            <div className="fieldGroup">
+              <label className="fieldLabel" htmlFor="sb-target-segments-num">
+                Atau Isi Manual (4–24)
+              </label>
+              <input
+                id="sb-target-segments-num"
+                type="number"
+                min={4}
+                max={24}
+                className="input mono"
+                value={targetSegments}
+                disabled={isBusy}
+                onChange={(e) => {
+                  const parsed = parseInt(e.target.value, 10);
+                  if (Number.isFinite(parsed)) onPatchSb({ targetSegments: clampTargetSegments(parsed) });
+                }}
+              />
+            </div>
           </div>
 
           <div className="fieldRow">
@@ -897,8 +1049,8 @@ export default function ScriptStep({
                 type="button"
                 className="btn btnSm"
                 disabled={isBusy}
-                onClick={() => void handleReviseScript(STRENGTHEN_SPINE_INSTRUCTION)}
-                title="Rangkai ulang naskah jadi 5 babak beruntun real-time di 1–2 lokasi dengan benang merah kuat & plot twist visual"
+                onClick={() => void handleReviseScript(strengthenSpineInstruction)}
+                title={`Rangkai ulang naskah jadi ${targetSegments} segmen beruntun real-time dengan benang merah kuat & plot twist visual`}
               >
                 <SparklesIcon size={13} />
                 <span>Perkuat Benang Merah &amp; Rantai Cerita (AI)</span>
@@ -951,8 +1103,19 @@ export default function ScriptStep({
                     <div className="scriptSegmentHead">
                       <div className="metaInline" style={{ flexWrap: "wrap", gap: 6 }}>
                         <span className="frameIndexPill mono">
-                          SEGMEN {String(seg.index).padStart(2, "0")}
+                          {isMicrodrama ? "SHOT" : "SEGMEN"} {String(seg.index).padStart(2, "0")}
                         </span>
+                        {seg.shotType && SHOT_TYPE_CATALOG[seg.shotType] ? (
+                          <span className="metaTag mono">{SHOT_TYPE_CATALOG[seg.shotType].shortLabel}</span>
+                        ) : null}
+                        {seg.durationSec ? (
+                          <span className="metaTag mono">{seg.durationSec}s</span>
+                        ) : null}
+                        {seg.visualOnly ? (
+                          <span className="metaTag mono" data-tone="ok">
+                            Visual Only
+                          </span>
+                        ) : null}
                         {actLabel ? <span className="metaTag">{actLabel}</span> : null}
                         {prevSeg ? (
                           <span className="metaTag mono" data-tone={sameLoc ? "ok" : "warn"}>
@@ -1080,8 +1243,8 @@ export default function ScriptStep({
                 type="button"
                 className="btn btnSm"
                 disabled={isBusy}
-                onClick={() => void handleReviseScript(STRENGTHEN_SPINE_INSTRUCTION)}
-                title="Rangkai ulang seluruh 5 babak agar 1 benang merah, 1–2 lokasi real-time, anti-loncat, dan ber-absolut plot twist"
+                onClick={() => void handleReviseScript(strengthenSpineInstruction)}
+                title={`Rangkai ulang seluruh ${targetSegments} segmen agar 1 benang merah, real-time anti-loncat, dan ber-absolut plot twist`}
               >
                 <SparklesIcon size={13} />
                 <span>Perkuat Benang Merah &amp; Rantai Cerita (AI)</span>

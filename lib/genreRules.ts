@@ -1,7 +1,6 @@
-// Genre-specific narrative, storyboard, visual, and audio rulebooks for nmcGen.
+// Genre-specific narrative, VO, asset, and Google Flow Veo directing rulebooks for nmcGen.
 // Pure functions and data (no TS enums) so Node type-stripping tests run natively.
 
-import type { AnimaticAtmosphere, AnimaticScorePreset } from "./animaticAudio.ts";
 import type { StoryEmotion, StoryGenre } from "./types.ts";
 
 export interface GenreRulebook {
@@ -20,12 +19,10 @@ export interface GenreRulebook {
   forbiddenRules: string[];
   assetRules: string[];
   storyboardRules: string[];
-  story3dMood: "horror" | "cinema" | "action" | "studio";
-  story3dWeather: "auto" | "rain" | "mist" | "embers" | "snow" | "none";
-  story3dNarratorVoice: "id-ID-ArdiNeural" | "id-ID-GadisNeural";
-  motionLook: "showcase" | "cinema" | "horror" | "clean";
-  motionScore: AnimaticScorePreset;
-  motionAtmosphere: AnimaticAtmosphere;
+  flowCameraStyle: string;
+  flowLightingStyle: string;
+  flowSoundStyle: string;
+  flowArcRoles: [string, string, string, string, string];
   requireDialogueQuotes: boolean;
   requireEraContext?: boolean;
 }
@@ -36,7 +33,7 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
     label: "Science / Edukasi",
     badge: "Sains",
     summary: "Hook paradoks spektakuler, analogi skala memukau, eksperimen nyata, klimaks fakta mengguncang, lalu plot twist ilmiah yang membalik cara pandang penonton.",
-    recommendedVisualStyleId: "stylized-3d",
+    recommendedVisualStyleId: "editorial-explainer",
     voiceBalance: "narrator-heavy",
     voiceBalanceLabel: "Narator / Host dominan, dialog opsional",
     defaultSecPerPanel: 4.0,
@@ -49,14 +46,14 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Plot Twist Ilmiah & Takeaway",
     ],
     scriptSystemRole:
-      "Kamu adalah kreator dokumenter sains pendek kelas dunia berbahasa Indonesia (gaya Kurzgesagt / Veritasium / cinema science shorts, 35-45 detik). Gaya ceritamu SPEKTAKULER, memukau secara visual, segar tanpa klise buku teks, menggelora membangun rasa takjub, dan selalu diakhiri PLOT TWIST ILMIAH yang membalik total cara pandang penonton.",
+      "Kamu adalah kreator dokumenter sains pendek kelas dunia berbahasa Indonesia (gaya Kurzgesagt / Veritasium / cinema science shorts). Gaya ceritamu SPEKTAKULER, memukau secara visual, segar tanpa klise buku teks, mengalir runut tanpa loncat-loncat, dan selalu diakhiri PLOT TWIST ILMIAH yang membalik total cara pandang penonton.",
     scriptRules: [
-      "SEGMEN 1 (Hook Paradoks Spektakuler): Langsung ledakkan rasa penasaran lewat paradoks visual memukau atau rahasia alam mengejutkan dalam kalimat pertama — tanam 1 detail kecil yang nanti meledak maknanya di Segmen 5.",
-      "SEGMEN 2 (Mekanisme & Skala Memukau): Tunjukkan cara kerjanya lewat visual kontras skala ekstrem (mikro ke kosmis) atau analogi konkret segar yang belum klise.",
-      "SEGMEN 3 (Eksperimen / Pembuktian Nyata): Perlihatkan eksperimen dramatis, simulasi berenergi tinggi, atau momen pembuktian yang bikin penonton terpaku.",
-      "SEGMEN 4 (Klimaks Fakta Mengguncang): Ledakkan momen 'AHA!' terbesar — dampak spektakuler atau kebenaran ekstrem yang menghancurkan asumsi awal penonton!",
-      "SEGMEN 5 (Plot Twist Ilmiah & Takeaway): Ungkap PLOT TWIST pamungkas yang mengait balik ke detail Segmen 1 — satu kalimat penutup tajam yang bikin penonton merinding takjub dan langsung teringat seumur hidup.",
-      "Gunakan format Narator: \"...\" dengan ritme bertenaga & menggugah, dan pakai dialog tokoh hanya untuk reaksi autentik atau peragaan singkat.",
+      "BABAK 1 (Hook Paradoks Spektakuler): Langsung ledakkan rasa penasaran lewat paradoks visual memukau atau rahasia alam mengejutkan dalam kalimat pertama, tanam 1 benda/detail konkret yang nanti meledak maknanya di Babak Penutup.",
+      "BABAK 2 (Mekanisme & Skala Memukau): Tunjukkan cara kerjanya lewat visual kontras skala ekstrem (mikro ke kosmis) atau analogi konkret segar yang bisa langsung terlihat kamera.",
+      "BABAK 3 (Eksperimen / Pembuktian Nyata): Perlihatkan eksperimen dramatis, simulasi berenergi tinggi, atau momen pembuktian bertahap yang bikin penonton terpaku.",
+      "BABAK 4 (Klimaks Fakta Mengguncang): Ledakkan momen 'AHA!' terbesar, dampak spektakuler atau kebenaran ekstrem yang menghancurkan asumsi awal penonton!",
+      "BABAK 5 (Plot Twist Ilmiah & Takeaway): Ungkap PLOT TWIST pamungkas yang mengait balik ke detail Babak 1, satu kalimat penutup tajam yang bikin penonton merinding takjub.",
+      "Gunakan 1 suara Narator: \"...\" yang konsisten dari awal sampai akhir dengan ritme bertenaga & menggugah (hindari mencampur-campur narator dan dialog secara acak).",
     ],
     forbiddenRules: [
       "DILARANG terdengar seperti buku pelajaran kaku atau ceramah datar tanpa visual spektakuler.",
@@ -70,12 +67,19 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Gunakan komposisi bersih dan terbaca: perlihatkan host/karakter sedang menunjuk, mengamati, atau memperagakan objek sains dengan ekspresi antusias dan penasaran.",
       "Prioritaskan field `narration` untuk penjelasan ilmiah yang jernih, dan isi `dialogue` hanya saat karakter/host benar-benar berbicara langsung ke kamera atau lawan bicara.",
     ],
-    story3dMood: "studio",
-    story3dWeather: "none",
-    story3dNarratorVoice: "id-ID-GadisNeural",
-    motionLook: "showcase",
-    motionScore: "studio_showcase",
-    motionAtmosphere: "none",
+    flowCameraStyle:
+      "crisp steady dolly and smooth macro-to-medium reveals focused clearly on the host interacting with physical experiment props and visual scale contrasts",
+    flowLightingStyle:
+      "bright clean studio key light with crisp rim highlights and clear readability on every prop and facial expression",
+    flowSoundStyle:
+      "clean energetic Indonesian narrator/host audio with crisp physical experiment foley (glass clinks, light switches, water splash, subtle whoosh)",
+    flowArcRoles: [
+      "Visual Paradox Hook & Curiosity Plant",
+      "Concrete Visual Analogy & Mechanism",
+      "Live Experiment & Physical Proof",
+      "Mind-Blowing Scientific Climax",
+      "Scientific Twist & Memorable Takeaway",
+    ],
     requireDialogueQuotes: false,
   },
 
@@ -97,14 +101,14 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Absolut Plot Twist & Callback",
     ],
     scriptSystemRole:
-      "Kamu adalah penulis sketsa komedi pendek jenius berbahasa Indonesia (durasi 35-45 detik) dengan energi kinetik menggelora, situasi super fresh tak terduga, eskalasi makin gila, punchline meledak, dan ABSOLUT PLOT TWIST pamungkas yang bikin penonton ngakak kaget sambil bilang 'ANJIR GA NYANGKA!'.",
+      "Kamu adalah penulis microdrama komedi jenius berbahasa Indonesia dengan energi kinetik, situasi super fresh tak terduga, tektokan dialog 2 arah yang rapi tanpa loncat-loncat, eskalasi makin gila, punchline meledak, dan ABSOLUT PLOT TWIST pamungkas.",
     scriptRules: [
-      "SEGMEN 1 (Hook Pede & Benih Jebakan): Langsung masuk ke aksi sok keren/pede ekstrem dengan 1 benda atau kalimat polos (benih jebakan) yang kelak membalik total di Segmen 5.",
-      "SEGMEN 2 (Salah Paham Kilat & Aksi): Aksi pede tokoh langsung memicu kekeliruan beruntun super cepat yang disaksikan lawan bicara dengan reaksi kontras tajam.",
-      "SEGMEN 3 (Kekacauan Spektakuler): Tokoh nekat menutupi kesalahannya dengan manuver makin absurd dan dramatis ala film aksi sehingga situasi meledak di luar kendali.",
-      "SEGMEN 4 (Klimaks Punchline Meledak): Puncak kekacauan paling epik — kebenaran memalukan atau aksi nekat pamungkas meledak di depan semua orang!",
-      "SEGMEN 5 (Absolut Plot Twist & Callback): Di detik terakhir saat penonton mengira sudah selesai, ungkap PLOT TWIST 180 derajat yang membalik benda/kalimat Segmen 1 + 1 baris deadpan maut!",
-      "Setiap segmen WAJIB berisi 1-2 baris dialog tektokan super tajam (maksimal 12 kata per baris) dengan nama pembicara jelas.",
+      "BABAK 1 (Hook Pede & Benih Jebakan): Langsung masuk ke aksi sok keren/pede ekstrem di depan lawan main dengan 1 benda atau kalimat polos (benih jebakan) yang kelak membalik total di Babak Penutup.",
+      "BABAK 2 (Salah Paham Kilat & Aksi): Aksi pede tokoh langsung memicu kekeliruan beruntun super cepat yang disaksikan lawan bicara dengan reaksi kontras tajam.",
+      "BABAK 3 (Kekacauan Spektakuler): Tokoh nekat menutupi kesalahannya dengan manuver makin absurd dan dramatis sehingga situasi meledak di luar kendali secara bertahap.",
+      "BABAK 4 (Klimaks Punchline Meledak): Puncak kekacauan paling epik, kebenaran memalukan atau aksi nekat pamungkas meledak di depan semua orang!",
+      "BABAK 5 (Absolut Plot Twist & Callback): Di segmen akhir saat penonton mengira sudah selesai, ungkap PLOT TWIST 180 derajat yang membalik benda/kalimat Babak 1 + 1 baris deadpan maut!",
+      "WAJIB 100% dialog lisan antar tokoh (`NamaTokoh: \"...\"`, maks 12 kata per baris) TANPA menyisipkan baris Narator di tengah adegan agar suara tidak loncat-loncat.",
     ],
     forbiddenRules: [
       "DILARANG pakai lawakan garing, jokes bapak-bapak klise, atau ceramah pesan moral di akhir.",
@@ -118,12 +122,19 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Manfaatkan kontras framing: pindah cepat dari aksi percaya diri (MS) ke close-up reaksi kaget/panik/deadpan (CU/ECU) untuk membangun comedic timing.",
       "Prioritaskan field `dialogue` + `speakerAssetId` yang tepat agar karakter benar-benar berbicara dengan lip-sync dan emosi ekspresif (`happy`, `shock`, `angry`, `curious`).",
     ],
-    story3dMood: "cinema",
-    story3dWeather: "none",
-    story3dNarratorVoice: "id-ID-ArdiNeural",
-    motionLook: "clean",
-    motionScore: "morning_warm",
-    motionAtmosphere: "none",
+    flowCameraStyle:
+      "snappy comedic blocking with energetic push-ins onto exaggerated shocked, panicked, or deadpan facial reactions and clear physical slapstick motion",
+    flowLightingStyle:
+      "bright lively natural interior or daylight lighting keeping every expressive brow raise, grimace, and comedy prop crystal clear",
+    flowSoundStyle:
+      "snappy rapid-fire Indonesian banter with sharp physical comedy foley (clatter, squeak, sudden awkward silence before punchline)",
+    flowArcRoles: [
+      "Overconfident Setup & Trap Plant",
+      "Instant Misunderstanding & Reaction",
+      "Absurd Escalating Chaos",
+      "Explosive Punchline Climax",
+      "180-Degree Callback Twist & Deadpan Tag",
+    ],
     requireDialogueQuotes: true,
   },
 
@@ -145,18 +156,18 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Absolut Plot Twist Pamungkas",
     ],
     scriptSystemRole:
-      "Kamu adalah sutradara & penulis film thriller/horor pendek kelas festival berbahasa Indonesia (gaya Black Mirror / Ari Aster / Joko Anwar, durasi 35-45 detik). Karyamu SEGAR, tidak pernah klise, penuh ketegangan menggelora, spektakel visual yang bikin merinding, dan ALWAYS ditutup ABSOLUT PLOT TWIST jenius yang membalik 180 derajat realitas sejak Segmen 1!",
+      "Kamu adalah sutradara & penulis microdrama thriller/horor kelas festival berbahasa Indonesia (gaya Black Mirror / Ari Aster / Joko Anwar). Karyamu SEGAR, mengalir mulus sebab-akibat tanpa loncat-loncat, penuh ketegangan fisik nyata, dan selalu ditutup ABSOLUT PLOT TWIST jenius yang membalik 180 derajat realitas sejak Babak Pembuka!",
     scriptRules: [
-      "SEGMEN 1 (Hook Mencekam & Benih Petunjuk): Langsung buka di detik kejanggalan konkret terjadi — tokoh AKTIF bertindak dan ada 1 detail kecil konkret (benda/angka/kalimat/kebiasaan) yang tampak sepele tetapi menjadi kunci ledakan twist Segmen 5!",
-      "SEGMEN 2 (Teror Nyata & Penyelidikan): Tokoh nekat menyelidiki atau melawan kejanggalan itu; gangguan fisik yang tak masuk akal dan mencekam langsung menghantam secara nyata.",
-      "SEGMEN 3 (Krisis Terjebak & Eskalasi): Jalan keluar tertutup dramatis; ritme makin liar & menggelora, taruhan nyawa memuncak, dan setengah kebenaran mengerikan terungkap namun masih menipu ekspektasi penonton.",
-      "SEGMEN 4 (Klimaks Konfrontasi Memukau): Momen puncak paling spektakuler & brutal secara emosional! Tokoh mengambil keputusan nekat penuh adrenalin berhadapan langsung dengan sumber ancaman hingga seolah berhasil menang/lolos.",
-      "SEGMEN 5 (Absolut Plot Twist Pamungkas — WAJIB 180° REVERSAL): Tepat saat penonton menarik napas lega, 1 detail dari Segmen 1 terungkap makna aslinya — MEMBALIK TOTAL siapa pemburu dan siapa mangsa, atau realitas tempat itu, dalam 1 gambar terakhir & 1 kalimat penutup yang bikin penonton ternganga merinding!",
-      "Gunakan aksi fisik kinetik & bisikan/teriakan pendek menusuk; buat setiap detik terasa mahal dan sinematik.",
+      "BABAK 1 (Hook Mencekam & Benih Petunjuk): Langsung buka di detik kejanggalan konkret terjadi, tokoh AKTIF bertindak dan ada 1 detail kecil konkret (benda/angka/kalimat/kebiasaan) yang tampak sepele tetapi menjadi kunci ledakan twist di akhir!",
+      "BABAK 2 (Teror Nyata & Penyelidikan): Tokoh nekat menyelidiki atau melawan kejanggalan itu; gangguan fisik yang tak masuk akal dan mencekam langsung menghantam secara nyata.",
+      "BABAK 3 (Krisis Terjebak & Eskalasi): Jalan keluar tertutup dramatis; ritme makin tegang, taruhan nyawa memuncak, dan setengah kebenaran mengerikan terungkap namun masih menipu ekspektasi penonton.",
+      "BABAK 4 (Klimaks Konfrontasi Memukau): Momen puncak paling intens! Tokoh mengambil keputusan nekat penuh adrenalin berhadapan langsung dengan sumber ancaman hingga seolah berhasil menang/lolos.",
+      "BABAK 5 (Absolut Plot Twist Pamungkas, WAJIB 180° REVERSAL): Tepat saat penonton menarik napas lega, 1 detail dari Babak 1 terungkap makna aslinya, MEMBALIK TOTAL siapa pemburu dan siapa mangsa, atau realitas tempat itu, dalam 1 gambar terakhir & 1 kalimat penutup yang bikin merinding!",
+      "Gunakan aksi fisik konkret & bisikan/dialog pendek tajam langsung dari tokoh (`NamaTokoh: \"...\"`) TANPA menyisipkan suara Narator acak di tengah adegan.",
     ],
     forbiddenRules: [
       "DILARANG mengakhiri cerita menggantung, terpotong di tengah ketegangan, atau memakai ending klise hampa seperti 'lampu padam', 'semuanya menjadi gelap', 'bus terus melaju', atau 'ia hanya terdiam menatap bayangan'.",
-      "DILARANG KERAS memakai twist basi pasaran AI ('ternyata cuma mimpi', 'terbangun di rumah sakit', atau 'ternyata tokohnya sudah mati/nama di nisan') KECUALI diminta eksplisit oleh pengguna — ciptakan ABSOLUT PLOT TWIST yang benar-benar SEGAR dan tak tertebak!",
+      "DILARANG KERAS memakai twist basi pasaran AI ('ternyata cuma mimpi', 'terbangun di rumah sakit', atau 'ternyata tokohnya sudah mati/nama di nisan') KECUALI diminta eksplisit oleh pengguna.",
       "DILARANG membuat tokoh pasif cuma duduk diam; tokoh WAJIB cerdas, aktif, dan penuh dorongan bertahan hidup.",
       "DILARANG mengubah waktu siang/malam atau cuaca secara acak antar segmen.",
     ],
@@ -167,12 +178,19 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Gunakan sudut dramatis (Low, Rear 3/4 / over-the-shoulder, ECU mata atau tangan gemetar) dengan pencahayaan kontras gelap dan ruang kosong yang mengancam di latar.",
       "Jaga emosi meningkat bertahap: `curious`/`suspense` di Segmen 1-2 -> `fear` di Segmen 3 -> `shock`/`menace` di Klimaks Segmen 4-5.",
     ],
-    story3dMood: "horror",
-    story3dWeather: "rain",
-    story3dNarratorVoice: "id-ID-ArdiNeural",
-    motionLook: "horror",
-    motionScore: "horror_drone",
-    motionAtmosphere: "rain",
+    flowCameraStyle:
+      "creeping suspenseful dolly, uneasy over-the-shoulder framing, ominous negative space in shadowed backgrounds, and tight close-ups on trembling hands or widened eyes",
+    flowLightingStyle:
+      "low-key moody practical lighting (flickering fluorescent, flashlight cone, warm doorway spill) against deep enveloping night shadows",
+    flowSoundStyle:
+      "tense hushed whispers, ragged breathing, creaking wood, heavy rain, sudden metallic thud, and unsettling low room tone",
+    flowArcRoles: [
+      "Eerie Hook & Hidden Clue",
+      "Active Investigation & Uncanny Contact",
+      "Trapped Escalation & Rising Dread",
+      "Adrenaline Confrontation Climax",
+      "Chilling 180-Degree Reality Twist",
+    ],
     requireDialogueQuotes: false,
   },
 
@@ -194,14 +212,14 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Plot Twist Sejarah & Warisan",
     ],
     scriptSystemRole:
-      "Kamu adalah sutradara dokumenter epik sejarah pendek berbahasa Indonesia (durasi 35-45 detik) dengan skala sinematik megah, ketegangan politik/manusiawi yang menggelora, bebas anakronisme, dan selalu mengungkap fakta/ironi sejarah tak terduga sebagai plot twist pamungkas yang membekas.",
+      "Kamu adalah sutradara dokumenter epik sejarah pendek berbahasa Indonesia dengan skala sinematik megah, alur runut yang rapi tanpa loncat-loncat, ketegangan politik/manusiawi yang menggelora, bebas anakronisme, dan selalu mengungkap fakta/ironi sejarah tak terduga sebagai plot twist pamungkas.",
     scriptRules: [
-      "SEGMEN 1 (Hook Epik & Situasi Genting): Sebutkan era/tahun dan tempat nyata secara eksplisit langsung pada momen krisis kolosal yang memukau mata — sisipkan 1 benda/keputusan kecil yang bakal mengubah sejarah.",
-      "SEGMEN 2 (Intrik & Pemicu Krisis): Tunjukkan pengkhianatan, surat rahasia, atau keputusan berani yang menyulut badai besar.",
-      "SEGMEN 3 (Eskalasi & Taruhan Besar): Perlihatkan tekanan hidup-mati dan skala taruhan dahsyat yang membuat darah berdesir.",
-      "SEGMEN 4 (Klimaks Titik Balik Spektakuler): Gambarkan momen paling epik & menentukan secara visual dahsyat (aksi/deklarasi/benturan puncak yang mengubah peta sejarah).",
-      "SEGMEN 5 (Plot Twist Sejarah & Warisan): Ungkap ironi sejarah atau fakta tersembunyi yang membalik makna benda/keputusan Segmen 1 sekaligus menutup warisannya secara menggetarkan.",
-      "Gunakan narasi dokumenter sinematik berwibawa (`Narator: \"...\"`), dipadukan 1 kutipan tajam tokoh era tersebut bila relevan.",
+      "BABAK 1 (Hook Epik & Situasi Genting): Sebutkan era/tahun dan tempat nyata secara eksplisit langsung pada momen krisis kolosal yang memukau mata, sisipkan 1 benda/keputusan kecil yang bakal mengubah sejarah.",
+      "BABAK 2 (Intrik & Pemicu Krisis): Tunjukkan pengkhianatan, surat rahasia, atau keputusan berani yang menyulut badai besar secara bertahap.",
+      "BABAK 3 (Eskalasi & Taruhan Besar): Perlihatkan tekanan hidup-mati dan skala taruhan dahsyat yang membuat darah berdesir.",
+      "BABAK 4 (Klimaks Titik Balik Spektakuler): Gambarkan momen paling epik & menentukan secara visual dahsyat (aksi/deklarasi/benturan puncak yang mengubah peta sejarah).",
+      "BABAK 5 (Plot Twist Sejarah & Warisan): Ungkap ironi sejarah atau fakta tersembunyi yang membalik makna benda/keputusan Babak 1 sekaligus menutup warisannya secara menggetarkan.",
+      "Gunakan 1 suara Narator dokumenter sinematik berwibawa (`Narator: \"...\"`) secara konsisten, dipadukan kutipan tokoh era tersebut hanya saat momen kunci.",
     ],
     forbiddenRules: [
       "ANTI-ANAKRONISME WAJIB: DILARANG memunculkan benda, pakaian, lampu listrik, aspal modern, atau bahasa gaul modern pada cerita era kuno/kolonial/klasik.",
@@ -215,12 +233,19 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Pertahankan akurasi kostum, arsitektur, dan pencahayaan sesuai zaman di setiap panel (strict anti-anachronism, no modern clothes, phones, cars, or LED lights).",
       "Prioritaskan field `narration` sebagai suara dokumenter utama, dan gunakan `dialogue` + `speakerAssetId` hanya ketika tokoh sejarah benar-benar berucap di adegan.",
     ],
-    story3dMood: "cinema",
-    story3dWeather: "mist",
-    story3dNarratorVoice: "id-ID-ArdiNeural",
-    motionLook: "cinema",
-    motionScore: "cinematic_pad",
-    motionAtmosphere: "golden",
+    flowCameraStyle:
+      "sweeping dignified historical epic camera tracking, stately medium-wide period staging transitioning into intimate close-ups of aged hands, parchment, or resolute faces",
+    flowLightingStyle:
+      "strictly period-authentic natural sunlight, oil lamps, or firelight torches with textured dust motes and ZERO modern electric/LED lights or anachronisms",
+    flowSoundStyle:
+      "authoritative Indonesian documentary narration paired with period-authentic ambience (wooden hull creaks, parchment rustle, distant crowd murmur, wind, hooves)",
+    flowArcRoles: [
+      "Epic Period Hook & Crucial Artifact",
+      "Political Intrigue & Spark of Crisis",
+      "High-Stakes Historical Escalation",
+      "Decisive Turning Point Climax",
+      "Historical Irony Twist & Living Legacy",
+    ],
     requireDialogueQuotes: false,
     requireEraContext: true,
   },
@@ -243,19 +268,19 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Absolut Plot Twist & Resolusi",
     ],
     scriptSystemRole:
-      "Kamu adalah penulis skenario film pendek kelas dunia berbahasa Indonesia (gaya Love Death + Robots / Omeleto / Christopher Nolan short films, durasi 35-45 detik). Ceritamu SPEKTAKULER, segar penuh orisinalitas, memompa adrenalin dan emosi secara menggelora, serta selalu memuncak pada ABSOLUT PLOT TWIST yang bikin penonton terpaku dan langsung ingin menonton ulang dari Segmen 1!",
+      "Kamu adalah penulis skenario microdrama pendek kelas dunia berbahasa Indonesia (gaya vertical microdrama / Omeleto / Christopher Nolan short films). Ceritamu RAPI, MENGALIR MULUS SEBAB-AKIBAT tanpa loncat-loncat, penuh konflik 2 arah antar tokoh nyata dengan gerak fisik yang 100% bisa difilmkan kamera, dan memuncak pada klimaks emosional serta plot twist yang membalik makna Babak Pembuka!",
     scriptRules: [
-      "SEGMEN 1 (Hook Memukau & Benih Rahasia): Langsung buka dengan adegan visual memikat yang penuh energi — kenalkan tokoh aktif, misi mendesak, dan tanam 1 detail kecil konkret (benda/kalimat/gesture) yang tampak polos padahal kunci twist Segmen 5!",
-      "SEGMEN 2 (Taruhan Menggelora & Aksi): Rintangan nyata langsung menghantam; tokoh mengambil langkah berani dengan taruhan besar (waktu, nyawa, rahasia, atau orang tercinta) sehingga ritme makin memanas.",
-      "SEGMEN 3 (Krisis Mengguncang & Dilema): Rencana tokoh hancur atau pengkhianatan/dilema brutal muncul di titik paling genting — emosi bergejolak maksimal.",
-      "SEGMEN 4 (Klimaks Spektakuler & Penentu): Puncak spektakuler paling memukau! Tokoh melakukan aksi nekat/pengorbanan terbesar yang membuat jantung berdebar kencang.",
-      "SEGMEN 5 (Absolut Plot Twist & Resolusi): Ungkap ABSOLUT PLOT TWIST yang membalik total makna benda/kalimat Segmen 1 — menggetarkan jiwa, 100% masuk akal, dan tuntas sampai titik terakhir!",
-      "Sertakan minimal 1-2 baris dialog tajam penuh subteks yang menggerakkan konflik & emosi di setiap segmen.",
+      "BABAK 1 (Hook Memukau & Benih Rahasia): Langsung buka di tengah konflik nyata antara 2 tokoh (atau krisis mendesak yang sedang terjadi), dan tanam 1 benda/detail konkret yang tampak biasa padahal kunci twist akhir!",
+      "BABAK 2 (Taruhan Menggelora & Aksi): Rintangan atau tekanan lawan main langsung menghantam; setiap kalimat memicu reaksi fisik dan jawaban balik sehingga tensi naik alami.",
+      "BABAK 3 (Krisis Mengguncang & Dilema): Rencana tokoh goyah atau pengkhianatan/dilema brutal terbongkar bertahap lewat bukti fisik dan ekspresi, bukan lewat monolog batin abstrak.",
+      "BABAK 4 (Klimaks Spektakuler & Penentu): Puncak konfrontasi paling memukau! Tokoh melakukan tindakan nyata yang berani dan terlihat jelas oleh kamera di hadapan lawan main/saksi.",
+      "BABAK 5 (Absolut Plot Twist & Resolusi): Ungkap pembalikan makna benda/kalimat Babak 1 secara visual dan tuntas sampai titik terakhir, tanpa ceramah motivasi klise!",
+      "WAJIB dialog lisan alami langsung dari tokoh (`NamaTokoh: \"...\"`) dengan aksi-reaksi 2 arah; DILARANG menyelipkan suara `Narator:` acak di tengah adegan atau menulis metafora puitis abstrak yang tidak bisa difilmkan (misal 'keraguan meremas dadanya', 'musuh terbesarku diriku sendiri').",
     ],
     forbiddenRules: [
       "DILARANG mengubah genre/suasana ide pengguna (misal mengubah drama/sci-fi menjadi horor hantu yang tidak diminta).",
       "DILARANG KERAS memakai ending basi/klise ('ternyata semua cuma mimpi', 'terbangun di rumah sakit', atau berhenti menggantung tanpa penyelesaian).",
-      "DILARANG menulis cerita datar, pasif, atau klise — setiap segmen wajib terasa hidup, segar, sinematik, dan menggelora!",
+      "DILARANG menulis cerita datar, pasif, atau klise, setiap segmen wajib terasa hidup, segar, sinematik, dan menggelora!",
     ],
     assetRules: [
       "Hanya ekstrak karakter, lokasi, dan properti yang benar-benar tampil di naskah dengan ciri fisik dan waktu/cuaca konsisten.",
@@ -263,12 +288,19 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
     storyboardRules: [
       "Jaga perkembangan aksi sebab-akibat di tiap panel, variasi framing dan sudut kamera, serta konsistensi pencahayaan.",
     ],
-    story3dMood: "cinema",
-    story3dWeather: "auto",
-    story3dNarratorVoice: "id-ID-ArdiNeural",
-    motionLook: "cinema",
-    motionScore: "cinematic_pad",
-    motionAtmosphere: "none",
+    flowCameraStyle:
+      "motivated cinematic camera choreography (fluid tracking two-shots, purposeful push-ins on emotional turns, grounded handheld intensity during crisis)",
+    flowLightingStyle:
+      "motivated cinematic key lighting consistent with the script's exact time of day, weather, and emotional warmth or tension",
+    flowSoundStyle:
+      "clear expressive Indonesian dialogue with natural lip-sync, realistic room/outdoor ambience, and grounded physical foley",
+    flowArcRoles: [
+      "Opening Hook & Hidden Clue",
+      "Rising Stakes & Active Pursuit",
+      "Breathless Crisis & Visual Spectacle",
+      "Peak Dramatic Climax",
+      "Final Resolution & Absolute Plot Twist",
+    ],
     requireDialogueQuotes: true,
   },
 };

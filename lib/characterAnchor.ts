@@ -8,7 +8,6 @@ import type {
   CharacterAnchorGender,
   CharacterAnchorHairStyle,
   CharacterAnchorJacket,
-  CharacterAnchorModelStyle,
   CharacterAnchorProfile,
   CharacterAnchorProp,
   CharacterAnchorRole,
@@ -202,14 +201,13 @@ export const CHARACTER_ANCHOR_PRESETS: CharacterAnchorPreset[] = [
       pantsColor: "#1e293b",
       jacketStyle: "hoodie",
       scale: 0.98,
-      modelStyle: "toon",
       bodyBuild: "standard",
       accessory: "cap",
       voiceId: "id-ID-ArdiNeural",
       voicePitch: "+3Hz",
       voiceRate: "+12%",
       signatureProp: "cup",
-      distinctiveNotes: "hoodie mustard cerah dan topi cap terbalik/rapi, ekspresi wajah sangat hidup",
+      distinctiveNotes: "hoodie mustard cerah dan topi cap rapi, ekspresi wajah sangat hidup",
       personality: "terlalu percaya diri di awal, gampang kaget, ekspresif dan dramatis",
       speechStyle: "ceplas-ceplos, kalimat pendek cepat, sering melontarkan respons spontan",
       signatureGestures: "kedua tangan terangkat saat panik atau menatap datar kamera saat sadar salah",
@@ -232,7 +230,6 @@ export const CHARACTER_ANCHOR_PRESETS: CharacterAnchorPreset[] = [
       pantsColor: "#1b1815",
       jacketStyle: "shirt",
       scale: 1.02,
-      modelStyle: "stylized",
       bodyBuild: "standard",
       accessory: "glasses",
       voiceId: "id-ID-ArdiNeural",
@@ -245,107 +242,12 @@ export const CHARACTER_ANCHOR_PRESETS: CharacterAnchorPreset[] = [
       signatureGestures: "membuka catatan tua perlahan dan memandang jauh ke arah bangunan bersejarah",
     },
   },
-  {
-    id: "petualang_lowpoly",
-    label: "3D Low-Poly",
-    summary: "Karakter poligon datar (faceted low-poly) bergaya indie game 3D dengan topi.",
-    defaultName: "Arga",
-    defaultRoleText: "Petualang low-poly 3D dengan jaket lapangan dan topi gelap.",
-    profile: {
-      role: "protagonist",
-      gender: "male",
-      ageGroup: "young",
-      skinTone: "warm",
-      hairStyle: "short",
-      hairColor: "#1a1714",
-      shirtColor: "#c2572b",
-      pantsColor: "#1b2430",
-      jacketStyle: "denim",
-      scale: 1.0,
-      modelStyle: "lowpoly",
-      bodyBuild: "athletic",
-      accessory: "cap",
-      voiceId: "id-ID-ArdiNeural",
-      voicePitch: "-2Hz",
-      voiceRate: "+8%",
-      signatureProp: "flashlight",
-      distinctiveNotes: "gaya 3D low-poly faceted tegas dengan jaket oranye terakota",
-    },
-  },
-  {
-    id: "karakter_voxel",
-    label: "3D Voxel / Blocky",
-    summary: "Karakter kotak kubik bergaya voxel 3D dengan kacamata modern.",
-    defaultName: "Kiko",
-    defaultRoleText: "Tokoh voxel 3D berkacamata dengan hoodie biru elektrik.",
-    profile: {
-      role: "protagonist",
-      gender: "male",
-      ageGroup: "young",
-      skinTone: "warm",
-      hairStyle: "swept",
-      hairColor: "#161a22",
-      shirtColor: "#2563a8",
-      pantsColor: "#161b24",
-      jacketStyle: "hoodie",
-      scale: 1.0,
-      modelStyle: "voxel",
-      bodyBuild: "standard",
-      accessory: "glasses",
-      voiceId: "id-ID-ArdiNeural",
-      voicePitch: "+0Hz",
-      voiceRate: "+8%",
-      signatureProp: "phone",
-      distinctiveNotes: "siluet kotak blocky 3D voxel rapi dengan kacamata gelap",
-    },
-  },
-  {
-    id: "chibi_toon",
-    label: "3D Toon Chibi",
-    summary: "Karakter 3D cel-shaded garis tinta anime dengan proporsi chibi ekspresif.",
-    defaultName: "Mika",
-    defaultRoleText: "Tokoh 3D toon chibi cel-shaded dengan syal hangat.",
-    profile: {
-      role: "protagonist",
-      gender: "female",
-      ageGroup: "young",
-      skinTone: "pale",
-      hairStyle: "long",
-      hairColor: "#2a1a35",
-      shirtColor: "#a8364e",
-      pantsColor: "#1a1d28",
-      jacketStyle: "hoodie",
-      scale: 0.96,
-      modelStyle: "toon",
-      bodyBuild: "chibi",
-      accessory: "scarf",
-      voiceId: "id-ID-GadisNeural",
-      voicePitch: "+3Hz",
-      voiceRate: "+8%",
-      signatureProp: "lantern",
-      distinctiveNotes: "gaya 3D cel-shaded toon dengan outline tinta dan proporsi chibi",
-    },
-  },
-];
-
-export const ANCHOR_MODEL_STYLE_OPTIONS: Array<{
-  value: CharacterAnchorModelStyle;
-  label: string;
-  hint: string;
-}> = [
-  { value: "stylized", label: "3D Stylized Halus", hint: "Permukaan mulus sinematik standar Story3D" },
-  { value: "lowpoly", label: "3D Low-Poly (Faceted)", hint: "Poligon geometris datar khas game indie 3D" },
-  { value: "voxel", label: "3D Voxel / Blocky", hint: "Proporsi kubik kotak bergaya voxel" },
-  { value: "toon", label: "3D Toon / Cel-Shaded", hint: "Shading bertingkat anime + garis tinta outline" },
-  { value: "clay", label: "3D Clay / Stop-Motion", hint: "Tekstur tanah liat matte hangat ala miniatur" },
-  { value: "noir", label: "3D Noir / Komik Gelap", hint: "Kontras tinggi monokrom dengan outline tajam" },
 ];
 
 export const ANCHOR_BODY_BUILD_OPTIONS: Array<{ value: CharacterAnchorBodyBuild; label: string }> = [
   { value: "standard", label: "Proporsi Standar" },
   { value: "slim", label: "Ramping (Slim)" },
   { value: "athletic", label: "Bahu Lebar (Atletis)" },
-  { value: "chibi", label: "Chibi / Kepala Besar" },
 ];
 
 export const ANCHOR_ACCESSORY_OPTIONS: Array<{ value: CharacterAnchorAccessory; label: string }> = [
@@ -427,20 +329,11 @@ const PROP_DESC_EN: Record<CharacterAnchorProp, string> = {
   bag: "carrying a leather shoulder bag",
 };
 
-const MODEL_STYLE_DESC_EN: Record<CharacterAnchorModelStyle, string> = {
-  stylized: "",
-  lowpoly: "crisp low-poly faceted 3D geometric character with sharp flat-shaded polygons",
-  voxel: "blocky cubic 3D voxel character with clean squared geometry",
-  toon: "3D anime cel-shaded toon character with bold dark ink outlines",
-  clay: "handcrafted matte stop-motion clay 3D miniature character",
-  noir: "high-contrast monochrome 3D comic noir character with sharp ink outlines",
-};
-
 const BODY_BUILD_DESC_EN: Record<CharacterAnchorBodyBuild, string> = {
   standard: "",
   slim: "slender build",
   athletic: "broad-shouldered athletic build",
-  chibi: "expressive chibi miniature proportions with oversized head",
+  chibi: "",
 };
 
 const ACCESSORY_DESC_EN: Record<CharacterAnchorAccessory, string> = {
@@ -494,7 +387,6 @@ export function createBlankAnchorProfile(seed?: string): CharacterAnchorProfile 
     pantsColor: DIVERSE_PANTS_PALETTE[(h >> 2) % DIVERSE_PANTS_PALETTE.length],
     jacketStyle: jackets[h % 3],
     scale: Number((0.95 + ((h % 11) * 0.01)).toFixed(2)),
-    modelStyle: "stylized",
     bodyBuild: builds[(h >> 3) % builds.length],
     accessory: "none",
     voiceId: h % 2 === 0 ? "id-ID-ArdiNeural" : "id-ID-GadisNeural",
@@ -513,7 +405,7 @@ export function randomizeAnchorProfile(current?: Partial<CharacterAnchorProfile>
   const skins: CharacterAnchorSkin[] = ["warm", "tan", "pale"];
   const hairs: CharacterAnchorHairStyle[] = ["swept", "short", "long"];
   const jackets: CharacterAnchorJacket[] = ["shirt", "hoodie", "denim", "cloak"];
-  const builds: CharacterAnchorBodyBuild[] = ["standard", "slim", "athletic", "chibi"];
+  const builds: CharacterAnchorBodyBuild[] = ["standard", "slim", "athletic"];
   const accessories: CharacterAnchorAccessory[] = ["none", "glasses", "cap", "beanie", "scarf", "mask"];
   const props: CharacterAnchorProp[] = ["none", "book", "lantern", "flashlight", "bag", "cup", "phone"];
 
@@ -531,7 +423,6 @@ export function randomizeAnchorProfile(current?: Partial<CharacterAnchorProfile>
     pantsColor: DIVERSE_PANTS_PALETTE[(h >> 7) % DIVERSE_PANTS_PALETTE.length],
     jacketStyle: jackets[(h >> 8) % jackets.length],
     scale: Number((gender === "female" ? 0.93 + ((h % 7) * 0.01) : 0.98 + ((h % 9) * 0.01)).toFixed(2)),
-    modelStyle: current?.modelStyle || "stylized",
     bodyBuild: builds[(h >> 9) % builds.length],
     accessory: accessories[(h >> 10) % accessories.length],
     voiceId: gender === "female" ? "id-ID-GadisNeural" : "id-ID-ArdiNeural",
@@ -546,13 +437,11 @@ export function randomizeAnchorProfile(current?: Partial<CharacterAnchorProfile>
 }
 
 export function buildAnchorVisualDescription(name: string, profile: CharacterAnchorProfile): string {
-  const styleKey = profile.modelStyle ?? "stylized";
   const buildKey = profile.bodyBuild ?? "standard";
   const accKey = profile.accessory ?? "none";
-  const styleDesc = MODEL_STYLE_DESC_EN[styleKey] || "";
   if (profile.role === "shadow" || profile.skinTone === "shadow") {
     return [
-      `${name}: ${styleDesc ? `${styleDesc}, ` : ""}tall ominous pitch-black shadowy entity in a draped dark cloak`,
+      `${name}: tall ominous pitch-black shadowy entity in a draped dark cloak`,
       "faint pale-red eyes peering from darkness",
       BODY_BUILD_DESC_EN[buildKey],
       ACCESSORY_DESC_EN[accKey],
@@ -567,7 +456,7 @@ export function buildAnchorVisualDescription(name: string, profile: CharacterAnc
   const notes = (profile.distinctiveNotes || "").trim();
   const hasLowerGarmentNote = /\b(dress|skirt|rok|gaun|jubah|robe|sarung|kebaya|uniform|seragam|celana|pants|trousers)\b/i.test(notes);
   return [
-    `${name}: ${styleDesc ? `${styleDesc}, ` : ""}${ageWord} ${genderWord}`,
+    `${name}: ${ageWord} ${genderWord}`,
     BODY_BUILD_DESC_EN[buildKey],
     SKIN_DESC_EN[profile.skinTone],
     `${HAIR_DESC_EN[profile.hairStyle]} (${profile.hairColor})`,
@@ -583,7 +472,7 @@ export function buildAnchorVisualDescription(name: string, profile: CharacterAnc
 /**
  * Deterministic English identity lock injected into storyboard image prompts so the character's
  * face, hairstyle, age, outfit, and accessories NEVER drift across panels — while always
- * honoring the character's unique script visualDesc instead of overwriting it with a hardcoded 3D clone.
+ * honoring the character's unique script visualDesc instead of overwriting it with a generic template.
  */
 export function buildLockedIdentityDirective(asset: StoryAsset): string {
   const explicitDesc = (asset.visualDesc || "").trim();
@@ -654,9 +543,8 @@ export function savedAnchorToStoryAsset(saved: SavedCharacterAnchor, newId: stri
 }
 
 /**
- * Dynamically infers a unique 3D anchor profile from the character's actual name, role,
- * and script visualDesc — NEVER stamping hardcoded clone presets (like Raka denim jacket / Sari maroon hoodie)
- * onto unrelated story characters.
+ * Dynamically infers a unique character anchor profile from the character's actual name, role,
+ * and script visualDesc without overwriting unique characters with hardcoded clones.
  */
 export function inferDefaultAnchorProfile(asset?: Partial<StoryAsset> | null): CharacterAnchorProfile {
   if (asset?.anchorProfile) {
@@ -679,7 +567,6 @@ export function inferDefaultAnchorProfile(asset?: Partial<StoryAsset> | null): C
       pantsColor: "#040507",
       jacketStyle: "cloak",
       scale: Number((1.05 + (h % 6) * 0.01).toFixed(2)),
-      modelStyle: "stylized",
       bodyBuild: h % 2 === 0 ? "slim" : "standard",
       accessory: "none",
       voiceId: "id-ID-ArdiNeural",
@@ -753,25 +640,11 @@ export function inferDefaultAnchorProfile(asset?: Partial<StoryAsset> | null): C
       ? "#1e2e45"
       : DIVERSE_PANTS_PALETTE[(h >> 2) % DIVERSE_PANTS_PALETTE.length];
 
-  const modelStyle: CharacterAnchorModelStyle = /(low[- ]?poly|faceted)/.test(blob)
-    ? "lowpoly"
-    : /(voxel|blocky|minecraft)/.test(blob)
-      ? "voxel"
-      : /(toon|cel[- ]?shaded|anime)/.test(blob)
-        ? "toon"
-        : /(clay|stop[- ]?motion)/.test(blob)
-          ? "clay"
-          : /(noir|monochrome)/.test(blob)
-            ? "noir"
-            : "stylized";
-
-  const bodyBuild: CharacterAnchorBodyBuild = /(chibi|mungil|miniature)/.test(blob)
-    ? "chibi"
-    : /(kekar|atletis|tegap|berotot|broad|muscular|athletic)/.test(blob)
-      ? "athletic"
-      : /(kurus|ramping|langsing|slim|slender|gaunt)/.test(blob)
-        ? "slim"
-        : (["standard", "slim", "athletic"][(h >> 3) % 3] as CharacterAnchorBodyBuild);
+  const bodyBuild: CharacterAnchorBodyBuild = /(kekar|atletis|tegap|berotot|broad|muscular|athletic)/.test(blob)
+    ? "athletic"
+    : /(kurus|ramping|langsing|slim|slender|gaunt)/.test(blob)
+      ? "slim"
+      : (["standard", "slim", "athletic"][(h >> 3) % 3] as CharacterAnchorBodyBuild);
 
   const accessory: CharacterAnchorAccessory = /(kacamata|glasses|spectacles)/.test(blob)
     ? "glasses"
@@ -817,7 +690,6 @@ export function inferDefaultAnchorProfile(asset?: Partial<StoryAsset> | null): C
     pantsColor,
     jacketStyle,
     scale,
-    modelStyle,
     bodyBuild,
     accessory,
     voiceId: gender === "female" ? "id-ID-GadisNeural" : "id-ID-ArdiNeural",
@@ -853,13 +725,13 @@ export function applyAnchorAssetToList(
     if (alreadySame) {
       selectedCandidateId = alreadySame.id;
     } else {
-      const candId = `anchor3d_${Date.now()}`;
+      const candId = `anchor_ref_${Date.now()}`;
       candidates = [
         ...candidates.slice(-2),
         {
           id: candId,
           dataUrl: draft.previewDataUrl,
-          model: "story3d-anchor",
+          model: "anchor-reference",
           createdAt: Date.now(),
         },
       ];
@@ -881,7 +753,7 @@ export function applyAnchorAssetToList(
   };
 
   // If setting as primary anchor, clear isAnchor on other assets unless they are secondary anchors;
-  // keep primary anchor cleanly at the front of the list when newly created so Storyboard & Story3D prioritize it!
+  // keep primary anchor cleanly at the front of the list when newly created so Google Flow prioritizes it!
   const updatedList = assets.map((a) => {
     if (a.id === nextAsset.id) return nextAsset;
     if (draft.isPrimaryAnchor && a.isAnchor && nextAsset.anchorProfile?.role === "protagonist" && a.anchorProfile?.role === "protagonist") {

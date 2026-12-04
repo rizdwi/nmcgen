@@ -159,11 +159,11 @@ export const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
       "Modern high-budget Japanese anime, crisp clean lineart, vibrant cel shading, atmospheric light rays, expressive character acting",
   },
   {
-    id: "stylized-3d",
-    label: "Animasi 3D Stylized",
-    summary: "Render 3D halus, tekstur kain & cahaya global lembut",
+    id: "editorial-explainer",
+    label: "Ilustrasi Editorial / Sains Modern",
+    summary: "Ilustrasi sinematik bersih, warna kontras tegas, dan visual objek sangat terbaca",
     prompt:
-      "Stylized 3D animated film, soft global illumination, tactile fabric and surface shading, expressive eyes, balanced cinematic framing",
+      "Crisp modern editorial cinematic illustration, vibrant clean color palette, sharp readable visual storytelling, expressive characters, clean dramatic lighting",
   },
   {
     id: "neo-noir",

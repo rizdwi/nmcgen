@@ -3,29 +3,31 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { inflateRawSync } from "node:zlib";
 import {
+  arcRoleForSegment,
+  auditFlowClipPlan,
   buildContinuityBible,
   buildFlowDirectorPromptsPrompt,
+  buildFlowIngredientsPrompt,
+  buildFlowSegmentsSrt,
   buildVoExtractionPrompt,
   countDistinctLocations,
   extractVoForAllSegments,
+  inferMicrodramaShotDefaults,
   isSameLocation,
   parseFlowDirectorPromptsResponse,
   parseVoExtractionResponse,
+  planMicrodramaMergeTimeline,
   reconcileVoiceCast,
+  SHOT_TYPE_CATALOG,
+  SHOT_TYPE_LIST,
+  shotProgressionHint,
   voBudgetStatus,
   voWordBudget,
+  wrapSubtitleLines,
 } from "./flowContinuity.ts";
-import {
-  buildStory3DRenderPackZip,
-  classifySpeechLine,
-  compileProjectToStory3DSpec,
-  detectStoryMood,
-} from "./story3dCompiler.ts";
-import { blinkAt, breathAt, createCharacterPreviewStage, emotionExpressionAt } from "./story3dRuntime.mjs";
 import {
   ANCHOR_ACCESSORY_OPTIONS,
   ANCHOR_BODY_BUILD_OPTIONS,
-  ANCHOR_MODEL_STYLE_OPTIONS,
   applyAnchorAssetToList,
   buildAnchorVisualDescription,
   buildLockedIdentityDirective,
@@ -104,6 +106,7 @@ import {
   auditStoryCoherence,
   buildAssetImagePrompt,
   buildCompleteScriptEndingPrompt,
+  buildDynamicActPlan,
   buildExtractAssetsFromScriptPrompt,
   buildFreshIdeaSparkPrompt,
   buildGenerateScriptPrompt,
@@ -114,6 +117,7 @@ import {
   buildStoryboardMarkdown,
   buildStoryboardZip,
   clampTargetPanels,
+  clampTargetSegments,
   composeStoryboardFramePrompt,
   createStoryboardProject,
   ensureStoryboard,
@@ -145,17 +149,7 @@ import {
   extractVideoIndexFromFilename,
   matchDownloadedVideoToPlan,
 } from "./omniAnimation.ts";
-import { ANIMATIC_ATMOSPHERES, ANIMATIC_SCORES } from "./animaticAudio.ts";
-import type { NmcProject, SegmentNodeData } from "./types.ts";
-import {
-  buildLocalCdpStoryboardSpec,
-  buildLocalMotionRenderPackZip,
-  buildMotionTimeline,
-  computeFitRect,
-  computeMotionTransform,
-  fullHdDimsForAspect,
-  sampleMotionTimeline,
-} from "./motionEngine.ts";
+import type { NmcProject, SegmentNodeData, StorySegment } from "./types.ts";
 
 // Synthetic test fixture built in test code only (no hardcoded sample in app source)
 function makeFixtureProject(): NmcProject {
@@ -942,14 +936,6 @@ const agentPrompt = buildFlowConnectorAgentPrompt(renderedSegmented, segPlans, {
 assert.ok(agentPrompt.includes("flow-auto status --site flow"));
 assert.ok(agentPrompt.includes("node run_flow_connector.mjs"));
 
-// 18. Cinema Animatic atmosphere & built-in soundtrack presets
-assert.ok(ANIMATIC_ATMOSPHERES.some((a) => a.value === "rain"));
-assert.ok(ANIMATIC_ATMOSPHERES.some((a) => a.value === "golden"));
-assert.ok(ANIMATIC_SCORES.some((s) => s.value === "studio_showcase"));
-assert.ok(ANIMATIC_SCORES.some((s) => s.value === "horror_drone"));
-assert.ok(ANIMATIC_SCORES.some((s) => s.value === "rain_piano"));
-assert.ok(ANIMATIC_SCORES.some((s) => s.value === "morning_warm"));
-
 // 19. Unified Story Spine (Benang Merah), Coherence Audit & Anti-Ghosting / Anti-Shot-Lock Engine
 const spineScript = [
   "BENANG MERAH: Kael mencari adiknya yang tersesat di jalur hujan, menemukan suar api petunjuk, lalu menyelamatkannya di pondok puncak.",
@@ -1054,271 +1040,8 @@ assert.equal(
 // When previousFrame IS safe to use (MS -> MS same character), prompt explicitly warns against cloning pose/layout
 assert.ok(composedF2.prompt.includes("never copy its layout or pose"));
 
-// 20. Local Showcase Motion (demo_generated style) + 2.5D Cinema Motion Engine
-assert.deepEqual(fullHdDimsForAspect("9:16"), { width: 1080, height: 1920 });
-assert.deepEqual(fullHdDimsForAspect("16:9"), { width: 1920, height: 1080 });
-
-const showcaseOpts = {
-  segmentId: null,
-  secPerPanel: 3.0,
-  transitionSec: 0.6,
-  motionPreset: "auto" as const,
-  motionAmount: 0.11,
-  transitionPreset: "auto" as const,
-  fitMode: "auto" as const,
-  showBadge: false,
-  showSubtitles: true,
-  showProgress: true,
-  showHeader: true,
-  showPins: true,
-  cinemaLook: "showcase" as const,
-  scorePreset: "studio_showcase" as const,
-  fps: 30,
-  audioMode: "synth" as const,
-  audioVolume: 0.85,
-};
-
-const showcaseTl = buildMotionTimeline(renderedSegmented, showcaseOpts);
-assert.equal(showcaseTl.slides.length, 3);
-assert.equal(showcaseTl.slides[0].transition, "cut");
-assert.equal(showcaseTl.slides[1].transition, "slide-left");
-assert.equal(showcaseTl.slides[2].transition, "wipe-right");
-assert.equal(showcaseTl.slides[2].fit, "contain-blur");
-assert.equal(showcaseTl.slides[0].pins.length, 1);
-
-const showcaseSpec = buildLocalCdpStoryboardSpec(renderedSegmented, showcaseTl, showcaseOpts, null);
-assert.equal(showcaseSpec.theme.cinemaLook, "showcase");
-assert.equal(showcaseSpec.theme.showHeader, true);
-assert.equal(showcaseSpec.theme.showPins, true);
-assert.equal(showcaseSpec.audio.scorePreset, "studio_showcase");
-assert.ok(showcaseSpec.slides[0].pins.length === 1);
-
-const motionOpts = {
-  segmentId: null,
-  secPerPanel: 3.0,
-  transitionSec: 0.6,
-  motionPreset: "auto" as const,
-  motionAmount: 0.12,
-  transitionPreset: "auto" as const,
-  fitMode: "cover" as const,
-  showBadge: false,
-  showSubtitles: true,
-  showProgress: false,
-  showHeader: false,
-  showPins: false,
-  showTitleCard: true,
-  cinemaLook: "horror" as const,
-  depthParallax: true,
-  atmosphere: "rain" as const,
-  scorePreset: "horror_drone" as const,
-  fps: 30,
-  audioMode: "synth" as const,
-  audioVolume: 0.8,
-};
-
-const fullMotionTl = buildMotionTimeline(renderedSegmented, motionOpts);
-assert.equal(fullMotionTl.slides.length, 3);
-assert.equal(fullMotionTl.width, 1920);
-assert.equal(fullMotionTl.height, 1080);
-assert.equal(fullMotionTl.slides[0].transition, "cut");
-assert.equal(fullMotionTl.slides[1].transition, "match-dissolve");
-assert.ok(
-  fullMotionTl.slides[2].transition === "dip-black" || fullMotionTl.slides[2].transition === "whip-pan",
-  "Segment switches in horror mode must use filmic dip-black or whip-pan",
-);
-assert.ok(Math.abs(fullMotionTl.totalDuration - (3.0 + 3.0 - 0.6 + 3.0 - 0.6)) < 1e-6);
-
-const seg1OnlyTl = buildMotionTimeline(renderedSegmented, { ...motionOpts, segmentId: seg1Target.id });
-assert.equal(seg1OnlyTl.slides.length, 2);
-
-const midTrans = sampleMotionTimeline(fullMotionTl, 2.7);
-assert.ok(midTrans && midTrans.inTransition);
-assert.equal(midTrans.from?.slide.index, 0);
-assert.equal(midTrans.to.slide.index, 1);
-
-const tfZoom = computeMotionTransform("zoom-in", 0.12, 1);
-assert.ok(Math.abs(tfZoom.scale - 1.12) < 1e-6);
-const fitBlur = computeFitRect(1920, 1080, 1080, 1920, "contain-blur");
-assert.ok(fitBlur.w <= 1080 && fitBlur.h <= 1920);
-
-const cdpSpec = buildLocalCdpStoryboardSpec(renderedSegmented, fullMotionTl, motionOpts, null);
-assert.equal(cdpSpec.slides.length, 3);
-assert.equal(cdpSpec.audio.mode, "synth");
-assert.equal(cdpSpec.audio.scorePreset, "horror_drone");
-assert.equal(cdpSpec.theme.cinemaLook, "horror");
-assert.equal(cdpSpec.theme.depthParallax, true);
-assert.equal(cdpSpec.theme.atmosphere, "rain");
-assert.equal(cdpSpec.theme.showProgress, false);
-assert.equal(cdpSpec.theme.showBadge, false);
-
-const localPackZip = buildLocalMotionRenderPackZip({
-  project: renderedSegmented,
-  timeline: fullMotionTl,
-  options: motionOpts,
-  renderScriptText: "#!/usr/bin/env python3\nprint('ok')\n",
-});
-assert.equal(localPackZip[0], 0x50);
-assert.equal(localPackZip[1], 0x4b);
-const localPackText = new TextDecoder("latin1").decode(localPackZip);
-assert.ok(localPackText.includes("storyboard.json"));
-assert.ok(localPackText.includes("render_motion_cdp.py"));
-assert.ok(localPackText.includes("render_mp4.bat"));
-assert.ok(localPackText.includes("images/panel_001.jpg"));
-
-// 27. Generic Story3D Compiler + strict Narration vs Character Dialogue Lip-Sync separation + ZIP pack
-assert.equal(detectStoryMood("Cerita horor malam di rumah angker"), "horror");
-assert.equal(detectStoryMood("Drama keluarga hangat di kedai kopi senja"), "cinema");
-
-const genericStory3dSpec = compileProjectToStory3DSpec(
-  { ...renderedSegmented, name: "Misteri Gerbong Terakhir" },
-  {
-    ...renderedSegmented.storyboard!,
-    aspectRatio: "9:16",
-    idea: "Seorang pemuda naik kereta malam di tengah hujan dan bertemu penjaga tua misterius.",
-    assets: [
-      {
-        id: "c_bima",
-        name: "Bima",
-        category: "character",
-        roleInScript: "Protagonis pemuda",
-        visualDesc: "Pemuda jaket denim biru tua rambut hitam",
-        approved: true,
-        candidates: [],
-      },
-      {
-        id: "c_pak",
-        name: "Pak Hasan",
-        category: "character",
-        roleInScript: "Penjaga tua misterius",
-        visualDesc: "Pria tua berkemeja putih beruban",
-        approved: true,
-        candidates: [],
-      },
-    ],
-    frames: [
-      {
-        id: "f_nar",
-        index: 1,
-        title: "Peron Hujan",
-        scriptExcerpt: "Malam itu hujan turun deras di peron kosong.",
-        sceneSummary: "Bima berjalan di gang stasiun basah saat hujan malam.",
-        dialogue: "Malam itu hujan turun deras di peron kosong.",
-        shotSize: "WS",
-        cameraAngle: "Front",
-        assetIds: ["c_bima"],
-        sameLocationAsPrev: false,
-        visualPrompt: "Rainy night station alley",
-        approved: true,
-        candidates: [],
-      },
-      {
-        id: "f_dlg",
-        index: 2,
-        title: "Sapaan Penjaga",
-        scriptExcerpt: 'Pak Hasan: "Masuk, Nak. Gerbong terakhir baru saja berangkat."',
-        sceneSummary: "Pak Hasan menyapa dari pintu ruang tunggu sambil memegang lentera.",
-        dialogue: 'Pak Hasan: "Masuk, Nak. Gerbong terakhir baru saja berangkat."',
-        shotSize: "MCU",
-        cameraAngle: "Front",
-        assetIds: ["c_bima", "c_pak"],
-        sameLocationAsPrev: false,
-        visualPrompt: "Old guard at doorway with lantern",
-        approved: true,
-        candidates: [],
-      },
-      {
-        id: "f_batin",
-        index: 3,
-        title: "Batin Bima",
-        scriptExcerpt: "BATIN BIMA: Aneh, kenapa jam dinding berhenti di 1998?",
-        sceneSummary: "Bima membatin dalam hati menatap papan tua TUTUP SEJAK 1998.",
-        dialogue: "BATIN BIMA: Aneh, kenapa jam dinding berhenti di 1998?",
-        shotSize: "CU",
-        cameraAngle: "Front",
-        assetIds: ["c_bima"],
-        sameLocationAsPrev: false,
-        visualPrompt: "Bima stunned looking at old sign",
-        approved: true,
-        candidates: [],
-      },
-    ],
-  },
-  { secPerShot: 3.2 },
-);
-
-assert.equal(genericStory3dSpec.engine, "story3d");
-assert.equal(genericStory3dSpec.width, 1080);
-assert.equal(genericStory3dSpec.height, 1920);
-assert.equal(genericStory3dSpec.cast.length, 2);
-assert.equal(genericStory3dSpec.shots.length, 3);
-assert.equal(genericStory3dSpec.weather, "rain");
-
-// Shot 1: unquoted narrative -> strictly narration (NO character lip-sync!)
-assert.equal(genericStory3dSpec.shots[0].speech.kind, "narration");
-assert.equal(genericStory3dSpec.shots[0].speech.lipSync, false);
-assert.equal(genericStory3dSpec.shots[0].speech.speakerId, "narrator");
-assert.equal(genericStory3dSpec.shots[0].isIndoor, false);
-
-// Shot 2: explicit "Pak Hasan: ..." -> strictly dialogue WITH lip-sync on Pak Hasan!
-assert.equal(genericStory3dSpec.shots[1].speech.kind, "dialogue");
-assert.equal(genericStory3dSpec.shots[1].speech.lipSync, true);
-assert.equal(genericStory3dSpec.shots[1].speech.speakerId, "c_pak");
-assert.equal(genericStory3dSpec.shots[1].isIndoor, true);
-
-// Shot 3: explicit "BATIN BIMA: ..." -> strictly narration (NO character lip-sync!) + extracted signText
-assert.equal(genericStory3dSpec.shots[2].speech.kind, "narration");
-assert.equal(genericStory3dSpec.shots[2].speech.lipSync, false);
-assert.equal(genericStory3dSpec.shots[2].signText, "TUTUP SEJAK 1998");
-
-// Override check: director can flip narration shot to dialogue with lip-sync explicitly
-const overriddenSpeech = classifySpeechLine({
-  rawDialogue: "Malam itu hujan turun deras.",
-  sceneSummary: "Hujan di jalan.",
-  cast: genericStory3dSpec.cast,
-  leadId: "c_bima",
-  otherId: "c_pak",
-  shotStart: 0,
-  shotEnd: 3.2,
-  override: { kind: "dialogue", speakerId: "c_bima" },
-});
-assert.equal(overriddenSpeech.kind, "dialogue");
-assert.equal(overriddenSpeech.lipSync, true);
-assert.equal(overriddenSpeech.speakerId, "c_bima");
-
-// Runtime expression math + single canonical source for story3d_runtime.mjs (no 1880-line duplicate)
-assert.ok(blinkAt(0.07, 0) > 0.9);
-assert.ok(breathAt(1.0, 1.0).chestScale >= 1.0);
-const silentFace = emotionExpressionAt(1.0, "neutral", false, 0);
-const talkingFace = emotionExpressionAt(1.0, "neutral", false, 0.9);
-assert.ok(talkingFace.mouthOpen > silentFace.mouthOpen + 0.5);
-const libRuntimeBytes = readFileSync(new URL("./story3dRuntime.mjs", import.meta.url), "utf-8").trim();
-const pubRuntimeBytes = readFileSync(new URL("../public/scripts/story3d_runtime.mjs", import.meta.url), "utf-8");
-assert.ok(
-  libRuntimeBytes.includes("../public/scripts/story3d_runtime.mjs") && libRuntimeBytes.length < 400,
-  "lib/story3dRuntime.mjs must re-export from canonical public/scripts/story3d_runtime.mjs without duplicating implementation",
-);
-assert.ok(pubRuntimeBytes.includes("export function createCharacterPreviewStage"), "Canonical runtime must export preview stage");
-
-// Portable Story3D ZIP pack verification
-const story3dZip = buildStory3DRenderPackZip({
-  spec: genericStory3dSpec,
-  renderPyText: "#!/usr/bin/env python3\nprint('story3d')\n",
-  runtimeJsText: pubRuntimeBytes,
-  threeCoreBytes: new Uint8Array([1, 2, 3]),
-  threeModuleBytes: new Uint8Array([4, 5, 6]),
-});
-assert.equal(story3dZip[0], 0x50);
-assert.equal(story3dZip[1], 0x4b);
-const story3dZipText = new TextDecoder("latin1").decode(story3dZip);
-assert.ok(story3dZipText.includes("story3d.json"));
-assert.ok(story3dZipText.includes("render_story3d_cdp.py"));
-assert.ok(story3dZipText.includes("story3d_runtime.mjs"));
-assert.ok(story3dZipText.includes("vendor/three/three.module.js"));
-assert.ok(story3dZipText.includes("render_3d_mp4.bat"));
-
-// 21. Character Anchor builder, priority locking, Storyboard 2D + Story3D camera/profile sync
-assert.ok(CHARACTER_ANCHOR_PRESETS.length >= 6, "Must expose built-in Indonesian character anchor presets");
-assert.equal(typeof createCharacterPreviewStage, "function", "story3dRuntime must export createCharacterPreviewStage");
+// 21. Character Anchor identity builder & priority locking for Google Flow
+assert.ok(CHARACTER_ANCHOR_PRESETS.length >= 4, "Must expose built-in Indonesian character anchor presets");
 
 const anchorDesc = buildAnchorVisualDescription("Sari", CHARACTER_ANCHOR_PRESETS[1].profile);
 assert.ok(anchorDesc.includes("Sari"), "Visual description must include anchor character name");
@@ -1406,129 +1129,6 @@ const anchorRefs = selectFrameReferences(
 assert.equal(anchorRefs[0].label, "Sari", "Locked Character Anchor must occupy reference slot 0");
 assert.ok(anchorRefs[0].roleDesc.includes("locked primary anchor character"));
 
-// Story3D compiler: prioritize anchor even when placed second in assets, honor exact anchorProfile,
-// and keep stand_talk + indoor stalk_behind cameras safely inside geometry bounds!
-const anchorStory3dSpec = compileProjectToStory3DSpec(
-  { ...v2Proj, name: "Lorong Hujan" },
-  {
-    ...v2Proj.storyboard!,
-    aspectRatio: "9:16",
-    assets: [baseListForAnchor[0], listWithAnchor[0]],
-    frames: [
-      {
-        id: "f_indoor_talk",
-        index: 1,
-        title: "Bicara di Ruang Tamu",
-        scriptExcerpt: 'Sari: "Ada yang aneh di ruangan ini."',
-        sceneSummary: "Sari berbicara serius di dalam ruang tamu sempit.",
-        dialogue: 'Sari: "Ada yang aneh di ruangan ini."',
-        shotSize: "MS",
-        cameraAngle: "Front",
-        assetIds: [],
-        sameLocationAsPrev: false,
-        visualPrompt: "Sari speaking indoors",
-        approved: true,
-        candidates: [],
-      },
-      {
-        id: "f_indoor_stalk",
-        index: 2,
-        title: "Bisikan di Belakang",
-        scriptExcerpt: 'Warga Gang (berbisik): "Jangan menoleh."',
-        sceneSummary: "Di dalam ruang tunggu, sosok berbisik tepat di belakang Sari.",
-        dialogue: 'Warga Gang (berbisik): "Jangan menoleh."',
-        shotSize: "MCU",
-        cameraAngle: "Front",
-        assetIds: ["c_side", "c_anchor_sari"],
-        sameLocationAsPrev: true,
-        visualPrompt: "Whispering figure right behind Sari indoors",
-        approved: true,
-        candidates: [],
-      },
-    ],
-  },
-);
-assert.equal(anchorStory3dSpec.cast[0].id, "c_anchor_sari", "Anchor protagonist must become cast[0] even if second in assets");
-assert.equal(anchorStory3dSpec.cast[0].isAnchor, true);
-assert.equal(anchorStory3dSpec.cast[0].hairStyle, "long");
-assert.equal(anchorStory3dSpec.cast[0].shirtColor, "#5c2530");
-assert.equal(anchorStory3dSpec.cast[0].jacketStyle, "hoodie");
-assert.equal(anchorStory3dSpec.cast[0].voice.voice, "id-ID-GadisNeural");
-assert.equal(anchorStory3dSpec.shots[0].leadId, "c_anchor_sari", "Unlinked shot must default leadId to locked Character Anchor");
-assert.equal(anchorStory3dSpec.shots[0].prop, "flashlight", "Anchor signatureProp must carry into stand_talk when scene specifies none");
-assert.equal(anchorStory3dSpec.shots[0].isIndoor, true);
-assert.equal(anchorStory3dSpec.shots[0].camera.startLook[2], -1.35, "Indoor stand_talk must look at stageZ=-1.35 (not z=0 wall)");
-assert.ok(
-  anchorStory3dSpec.shots[0].camera.startPos[2] > -3.32 && anchorStory3dSpec.shots[0].camera.startPos[2] < 0,
-  "Indoor stand_talk camera must stay strictly inside room walls (-3.32 < z < 0)",
-);
-assert.equal(anchorStory3dSpec.shots[1].action, "stalk_behind");
-assert.equal(anchorStory3dSpec.shots[1].isIndoor, true);
-assert.equal(anchorStory3dSpec.shots[1].leadId, "c_anchor_sari", "Anchor must remain leadId even when listed second in frame.assetIds");
-assert.ok(
-  anchorStory3dSpec.shots[1].camera.startPos[2] < 0 && anchorStory3dSpec.shots[1].camera.startLook[2] < 0,
-  "Indoor stalk_behind must frame indoor coordinates (z < 0)",
-);
-
-// 22. Multi-style 3D Character Anchors (Low-Poly, Voxel, Toon/Chibi, Clay, Noir) + accessories
-assert.equal(ANCHOR_MODEL_STYLE_OPTIONS.length, 6, "Must offer 6 distinct 3D model styles");
-assert.equal(ANCHOR_BODY_BUILD_OPTIONS.length, 4, "Must offer 4 body builds including chibi");
-assert.equal(ANCHOR_ACCESSORY_OPTIONS.length, 6, "Must offer 6 head/neck 3D accessories");
-
-const lowPolyPreset = CHARACTER_ANCHOR_PRESETS.find((p) => p.profile.modelStyle === "lowpoly");
-const voxelPreset = CHARACTER_ANCHOR_PRESETS.find((p) => p.profile.modelStyle === "voxel");
-const toonChibiPreset = CHARACTER_ANCHOR_PRESETS.find(
-  (p) => p.profile.modelStyle === "toon" && p.profile.bodyBuild === "chibi",
-);
-assert.ok(lowPolyPreset && voxelPreset && toonChibiPreset, "Must include Low-Poly, Voxel, and Toon Chibi presets");
-
-const lowPolyDesc = buildAnchorVisualDescription("Arga", lowPolyPreset!.profile);
-assert.ok(lowPolyDesc.includes("low-poly faceted 3D"), "Low-poly anchor description must inject low-poly keywords");
-assert.ok(lowPolyDesc.includes("baseball cap"), "Accessory must appear in English visual description");
-
-const chibiDesc = buildAnchorVisualDescription("Mika", toonChibiPreset!.profile);
-assert.ok(chibiDesc.includes("cel-shaded toon"), "Toon anchor description must inject cel-shaded keywords");
-assert.ok(chibiDesc.includes("chibi"), "Chibi body build must appear in visual description");
-assert.ok(chibiDesc.includes("scarf"), "Scarf accessory must appear in visual description");
-
-const lowPolyAssets = applyAnchorAssetToList(baseListForAnchor, {
-  id: "c_anchor_arga",
-  name: "Arga",
-  roleInScript: "Petualang low-poly 3D",
-  profile: lowPolyPreset!.profile,
-  isPrimaryAnchor: true,
-});
-const lowPolySpec = compileProjectToStory3DSpec(
-  { ...v2Proj, name: "Pulau Poligon" },
-  {
-    ...v2Proj.storyboard!,
-    aspectRatio: "9:16",
-    assets: lowPolyAssets,
-    frames: [
-      {
-        id: "f_lp_1",
-        index: 1,
-        title: "Hutan Kabut",
-        scriptExcerpt: "Arga berjalan di hutan berkabut.",
-        sceneSummary: "Arga melangkah pelan menyusuri hutan malam berkabut.",
-        dialogue: "Arga berjalan di hutan berkabut.",
-        shotSize: "WS",
-        cameraAngle: "Front",
-        assetIds: ["c_anchor_arga", "c_side"],
-        sameLocationAsPrev: false,
-        visualPrompt: "Low poly forest exploration",
-        approved: true,
-        candidates: [],
-      },
-    ],
-  },
-);
-assert.equal(lowPolySpec.renderStyle, "lowpoly", "Story3D world renderStyle must adopt locked Low-Poly anchor");
-assert.equal(lowPolySpec.cast[0].modelStyle, "lowpoly");
-assert.equal(lowPolySpec.cast[0].bodyBuild, "athletic");
-assert.equal(lowPolySpec.cast[0].accessory, "cap");
-assert.equal(lowPolySpec.cast[1].modelStyle, "lowpoly", "Co-stars without explicit style must harmonize with world renderStyle");
-
 // 23. Genre Rulebooks (Science, Komedi, Horror, History), Living Character Anchors & Explicit Panel Fields
 assert.equal(STORY_GENRE_LIST.length, 5, "Must expose Science, Komedi, Horror, History, and Umum");
 assert.ok(STORY_EMOTION_OPTIONS.length >= 8, "Must expose explicit acting/emotion options");
@@ -1540,7 +1140,9 @@ const horrorRule = getGenreRulebook("horror");
 const historyRule = getGenreRulebook("history");
 assert.equal(scienceRule.requireDialogueQuotes, false, "Science allows narrator-driven scripts");
 assert.equal(historyRule.requireEraContext, true, "History enforces explicit era/year context");
-assert.equal(horrorRule.story3dMood, "horror");
+assert.ok(horrorRule.flowCameraStyle.toLowerCase().includes("dolly") || horrorRule.flowCameraStyle.toLowerCase().includes("handheld"));
+assert.equal(horrorRule.flowArcRoles.length, 5, "Each genre rulebook must expose 5 Flow arc beat labels");
+assert.equal(scienceRule.recommendedVisualStyleId, "editorial-explainer");
 assert.equal(komediRule.requireDialogueQuotes, true);
 
 // Living character anchor personality + speechStyle + signatureGestures
@@ -1728,75 +1330,6 @@ const historyComposed = composeStoryboardFramePrompt(
 assert.ok(historyComposed.prompt.includes("[LOCKED IDENTITY Nadia]"));
 assert.ok(historyComposed.prompt.includes("Character acting and expression:"));
 assert.ok(historyComposed.prompt.includes("Historical era accuracy strictly enforced"), "History frame prompt must enforce anti-anachronism");
-
-// Story3D compiler & Motion Engine honor explicit genre, durationSec, emotion, narration vs dialogue+speakerAssetId
-const explicitStory3d = compileProjectToStory3DSpec(
-  { ...v2Proj, name: "Episode Sains Nadia" },
-  {
-    ...v2Proj.storyboard!,
-    genre: "science",
-    aspectRatio: "9:16",
-    assets: [livingHostAsset],
-    frames: [
-      {
-        ...parsedRichFrame.frame,
-        id: "f_sci_nar",
-        index: 1,
-        dialogue: "",
-        speakerAssetId: "",
-        narration: "Cahaya putih ternyata terdiri dari banyak panjang gelombang warna.",
-        emotion: "curious",
-        durationSec: 4.2,
-        approved: true,
-      },
-      {
-        ...parsedRichFrame.frame,
-        id: "f_sci_dlg",
-        index: 2,
-        narration: "",
-        dialogue: "Nah, sekarang perhatikan warna di sisi gelas ini!",
-        speakerAssetId: "c_anchor_nadia",
-        emotion: "happy",
-        durationSec: 3.6,
-        approved: true,
-      },
-    ],
-  },
-);
-assert.equal(explicitStory3d.mood, "studio");
-assert.equal(explicitStory3d.weather, "none");
-assert.equal(explicitStory3d.shots[0].speech.kind, "narration");
-assert.equal(explicitStory3d.shots[0].speech.lipSync, false);
-assert.equal(explicitStory3d.shots[0].emotion, "curious");
-assert.ok(Math.abs(explicitStory3d.shots[0].duration - 4.2) < 1e-6);
-assert.equal(explicitStory3d.shots[1].speech.kind, "dialogue");
-assert.equal(explicitStory3d.shots[1].speech.lipSync, true);
-assert.equal(explicitStory3d.shots[1].speech.speakerId, "c_anchor_nadia");
-assert.equal(explicitStory3d.shots[1].emotion, "happy");
-assert.ok(Math.abs(explicitStory3d.shots[1].duration - 3.6) < 1e-6);
-
-const explicitMotionTl = buildMotionTimeline(
-  {
-    ...renderedSegmented,
-    storyboard: {
-      ...renderedSegmented.storyboard!,
-      genre: "science",
-      assets: [livingHostAsset],
-      frames: [
-        {
-          ...renderedSegmented.storyboard!.frames[0],
-          narration: "",
-          dialogue: "Lihat eksperimennya!",
-          speakerAssetId: "c_anchor_nadia",
-          durationSec: 4.5,
-        },
-      ],
-    },
-  },
-  motionOpts,
-);
-assert.ok(Math.abs(explicitMotionTl.slides[0].duration - 4.5) < 1e-6, "Motion timeline must honor per-panel durationSec");
-assert.ok(explicitMotionTl.slides[0].caption.includes("Nadia:"), "Motion caption must prefix speaker name for dialogue");
 
 // 25. Quick-edit refStyle fallback, provider labels, server-key image profile resolution, and bridge origin guard
 assert.equal(imageRefStyleForProvider("GeminiWebExtension"), "natural");
@@ -2020,214 +1553,6 @@ assert.deepEqual(
   "stableAnchorMode must keep the exact same anchor reference list across panels without previous-frame churn",
 );
 
-// 27. Story3D compiler must faithfully follow project theme/genre/storyline (ZERO hardcoded barbershop/haircut leaks!)
-const scienceProjBase = createStoryboardProject("Misteri Fotosintesis", {
-  aspectRatio: "9:16",
-  genre: "science",
-  idea: "Rina menjelaskan cara daun mengubah cahaya matahari menjadi energi di studio sains modern.",
-});
-const scienceProj: NmcProject = {
-  ...scienceProjBase,
-  storyboard: {
-    ...scienceProjBase.storyboard!,
-    genre: "science",
-    assets: [
-      {
-        id: "sci_a1",
-        name: "Rina",
-        category: "character",
-        roleInScript: "Presenter sains muda",
-        visualDesc: "Wanita muda memakai jas lab putih dan kacamata",
-        approved: true,
-        candidates: [],
-      },
-      {
-        id: "sci_a2",
-        name: "Budi",
-        category: "character",
-        roleInScript: "Asisten peneliti",
-        visualDesc: "Pria muda berkemeja biru rapi",
-        approved: true,
-        candidates: [],
-      },
-    ],
-    segments: [
-      {
-        id: "sci_seg1",
-        index: 1,
-        title: "Eksperimen di Studio Sains",
-        scriptContent: "Rina dan Budi menjelaskan fotosintesis di studio sains modern.",
-        locationHint: "Studio sains modern",
-        targetPanels: 4,
-      },
-    ],
-    frames: [
-      {
-        id: "sci_f1",
-        segmentId: "sci_seg1",
-        index: 1,
-        panelNumber: 1,
-        title: "Pembukaan di Studio",
-        sceneSummary: "Rina menyapa penonton di studio sains terang.",
-        scriptExcerpt: "Tahukah kamu bagaimana daun memasak makanannya sendiri?",
-        dialogue: "Tahukah kamu bagaimana daun memasak makanannya sendiri?",
-        visualPrompt: "Rina presenting science topic in bright modern studio with display screen",
-        shotSize: "MS",
-        cameraAngle: "Front",
-        assetIds: ["sci_a1"],
-        sameLocationAsPrev: false,
-        approved: true,
-        candidates: [],
-      },
-      {
-        id: "sci_f2",
-        segmentId: "sci_seg1",
-        index: 2,
-        panelNumber: 2,
-        title: "Mengamati Daun",
-        sceneSummary: "Rina dan Budi memeriksa sampel daun di meja laboratorium.",
-        scriptExcerpt: "Budi menyorot klorofil di bawah mikroskop.",
-        dialogue: "Lihat pigmen hijau ini, inilah klorofil!",
-        visualPrompt: "Rina and Budi examining green leaf on lab table",
-        shotSize: "CU",
-        cameraAngle: "Front",
-        assetIds: ["sci_a1", "sci_a2"],
-        sameLocationAsPrev: true,
-        approved: true,
-        candidates: [],
-      },
-      {
-        id: "sci_f3",
-        segmentId: "sci_seg1",
-        index: 3,
-        panelNumber: 3,
-        title: "Cahaya Matahari di Taman",
-        sceneSummary: "Di halaman taman siang cerah, pohon rindang menyerap cahaya.",
-        scriptExcerpt: "Sinar matahari siang memicu reaksi oksigen di udara terbuka.",
-        dialogue: "Oksigen yang kita hirup berasal dari proses ini.",
-        visualPrompt: "Sunny outdoor park street with green trees in bright daylight",
-        shotSize: "WS",
-        cameraAngle: "Front",
-        assetIds: ["sci_a1"],
-        sameLocationAsPrev: false,
-        approved: true,
-        candidates: [],
-      },
-    ],
-  },
-};
-const sciSpec = compileProjectToStory3DSpec(scienceProj, scienceProj.storyboard!);
-assert.equal(sciSpec.genre, "science");
-assert.equal(sciSpec.cast[1]?.role, "supporting", "Second character in non-horror story must NOT be forced antagonist");
-assert.equal(sciSpec.shots[0].environment, "modern_studio", "Science studio shot must render modern_studio environment");
-assert.equal(sciSpec.shots[0].action, "present_explain", "Science presenter shot must use present_explain action");
-assert.equal(sciSpec.shots[2].environment, "street_day", "Daytime outdoor park/street shot must use street_day");
-assert.equal(sciSpec.shots[2].lighting, "daylight", "Daytime outdoor shot must use bright daylight sky");
-assert.notEqual(sciSpec.shots[2].action, "stalk_behind", "Non-horror ending shot must NEVER force stalk_behind");
-for (const shot of sciSpec.shots) {
-  assert.equal(shot.isBarbershop, false, `Science shot ${shot.id} must never enable barbershop props`);
-  assert.equal(shot.hasCape, false, `Science shot ${shot.id} must never put barber cape on character`);
-  assert.equal(shot.hasMirror, false, `Science shot ${shot.id} must never spawn cracked barber mirror`);
-  assert.notEqual(shot.prop, "scissors", `Science shot ${shot.id} must never spawn haircut scissors`);
-}
-
-// History story -> historical_hall, warm lighting, zero barbershop leaks
-const historyProjBase = createStoryboardProject("Sumpah Palapa Majapahit", {
-  aspectRatio: "9:16",
-  genre: "history",
-  idea: "Gajah Mada berpidato di pendopo istana kerajaan kuno.",
-});
-const historyProj: NmcProject = {
-  ...historyProjBase,
-  storyboard: {
-    ...historyProjBase.storyboard!,
-    genre: "history",
-    segments: [
-      {
-        id: "hist_seg1",
-        index: 1,
-        title: "Aula Istana Kerajaan",
-        scriptContent: "Di aula istana kerajaan kuno, para patih berkumpul.",
-        locationHint: "Pendopo Istana Kerajaan Kuno",
-        targetPanels: 4,
-      },
-    ],
-    frames: [
-      {
-        id: "hist_f1",
-        segmentId: "hist_seg1",
-        index: 1,
-        panelNumber: 1,
-        title: "Deklarasi di Pendopo",
-        sceneSummary: "Patih berdiri di aula istana kerajaan dengan obor menyala.",
-        scriptExcerpt: "Di aula kerajaan kuno, sumpah persatuan Nusantara diucapkan.",
-        dialogue: "Nusantara akan bersatu!",
-        visualPrompt: "Ancient Javanese royal palace hall with stone pillars and warm torches",
-        shotSize: "WS",
-        cameraAngle: "Front",
-        assetIds: [],
-        sameLocationAsPrev: false,
-        approved: true,
-        candidates: [],
-      },
-    ],
-  },
-};
-const histSpec = compileProjectToStory3DSpec(historyProj, historyProj.storyboard!);
-assert.equal(histSpec.shots[0].environment, "historical_hall", "History palace shot must use historical_hall set");
-assert.equal(histSpec.shots[0].isBarbershop, false);
-assert.equal(histSpec.shots[0].hasCape, false);
-assert.equal(histSpec.shots[0].lighting, "warm_lamp");
-
-// Comedy cafe story -> warm cafe indoor_shop (NOT barbershop!) + bright lighting + celebrate_react
-const comedyProjBase = createStoryboardProject("Ngopi Salah Pesan", {
-  aspectRatio: "9:16",
-  genre: "komedi",
-  idea: "Dito tertawa heboh di kedai kopi siang hari karena salah memesan es kopi super pahit.",
-});
-const comedyProj: NmcProject = {
-  ...comedyProjBase,
-  storyboard: {
-    ...comedyProjBase.storyboard!,
-    genre: "komedi",
-    segments: [
-      {
-        id: "kom_seg1",
-        index: 1,
-        title: "Kedai Kopi Siang",
-        scriptContent: "Dito duduk di kedai kopi lalu tertawa kocak bersama sahabatnya.",
-        locationHint: "Kedai kopi hangat",
-        targetPanels: 4,
-      },
-    ],
-    frames: [
-      {
-        id: "kom_f1",
-        segmentId: "kom_seg1",
-        index: 1,
-        panelNumber: 1,
-        title: "Tawa di Kedai Kopi",
-        sceneSummary: "Dito tertawa terbahak-bahak sambil merayakan kejutan lucu di kedai kopi.",
-        scriptExcerpt: "Haha, aku pesan es teh malah datang espresso tiga shot!",
-        dialogue: "Haha, kok pahit banget sih!",
-        visualPrompt: "Dito laughing happily inside cozy bright coffee shop",
-        shotSize: "MS",
-        cameraAngle: "Front",
-        assetIds: [],
-        sameLocationAsPrev: false,
-        approved: true,
-        candidates: [],
-      },
-    ],
-  },
-};
-const comedySpec = compileProjectToStory3DSpec(comedyProj, comedyProj.storyboard!);
-assert.equal(comedySpec.shots[0].environment, "indoor_shop", "Cafe story must use indoor_shop");
-assert.equal(comedySpec.shots[0].isBarbershop, false, "Cafe indoor_shop must render cafe decor, NOT barbershop");
-assert.equal(comedySpec.shots[0].hasCape, false);
-assert.equal(comedySpec.shots[0].action, "celebrate_react", "Laughing comedy beat must trigger celebrate_react");
-assert.notEqual(comedySpec.shots[0].lighting, "dark_abandoned", "Comedy cafe shot must not force horror dark_abandoned lighting");
-
 // 28. Transition clip mode must chain ALL drawn storyboard panels (zero wasted middle panels!)
 const sixPanelFrames = Array.from({ length: 6 }, (_, i) => ({
   ...renderedSegmented.storyboard!.frames[0],
@@ -2401,9 +1726,9 @@ const horrorShortPrompt = buildGenerateScriptPrompt({
   visualStyle: VISUAL_STYLE_PRESETS[3].prompt,
   aspectRatio: "9:16",
 });
-assert.ok(horrorShortPrompt.prompt.includes("TEPAT 5 SEGMEN"), "Short-film generator must request 5 segments");
-assert.ok(horrorShortPrompt.prompt.includes("Klimaks Puncak"), "Generator must lock Climax inside BENANG MERAH");
-assert.ok(horrorShortPrompt.prompt.includes("SEGMEN 5"), "Generator must instruct writing through SEGMEN 5");
+assert.ok(horrorShortPrompt.prompt.includes("TEPAT 8 SEGMEN"), "Default microdrama generator must request 8 segments");
+assert.ok(horrorShortPrompt.prompt.includes("Klimaks"), "Generator must lock Climax inside BENANG MERAH");
+assert.ok(horrorShortPrompt.prompt.includes("SEGMEN 8"), "Default microdrama generator must instruct writing through SEGMEN 8");
 assert.ok(
   /DILARANG mengakhiri cerita menggantung/i.test(horrorShortPrompt.prompt),
   "Horror rules must forbid hollow/hanging endings",
@@ -2415,7 +1740,7 @@ const completePrompt = buildCompleteScriptEndingPrompt({
   genre: "horror",
   incompleteScript: "SEGMEN 1 — Bus Terakhir\nAris duduk di kursi belakang.",
 });
-assert.ok(completePrompt.prompt.includes("SEGMEN 1") && completePrompt.prompt.includes("SEGMEN 5"));
+assert.ok(completePrompt.prompt.includes("SEGMEN 1") && completePrompt.prompt.includes("SEGMEN 8"));
 assert.ok(completePrompt.prompt.includes("Aris duduk di kursi belakang."));
 
 // Truncation & hollow cliffhanger detection
@@ -2905,7 +2230,7 @@ const bpPromptCheck = buildStoryBlueprintPrompt({
   idea: "Petugas stasiun terjebak rekaman suaranya sendiri",
   genre: "horror",
 });
-assert.ok(bpPromptCheck.prompt.includes("LOKASI & WAKTU TUNGGAL") && bpPromptCheck.prompt.includes("RANTAI ESTAFET 5 BABAK"));
+assert.ok(bpPromptCheck.prompt.includes("LOKASI & WAKTU TUNGGAL") && bpPromptCheck.prompt.includes("RANTAI ESTAFET 8 SEGMEN"));
 const genPromptCheck = buildGenerateScriptPrompt({
   projectName: "Sinyal Stasiun",
   idea: "Petugas stasiun terjebak rekaman suaranya sendiri",
@@ -3245,5 +2570,451 @@ for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.z
     cnCtx.__NMCGEN_BRIDGE_TEARDOWN__(true);
   }
 }
+
+
+// 37. Flow-Only Pipeline Sharpening: Zero-3D Presets/Anchors, Genre Cinematography, Style-Aware Continuity, Clip Audit & SRT
+assert.equal(
+  VISUAL_STYLE_PRESETS.some((p) => p.id === "stylized-3d"),
+  false,
+  "3D visual style preset must be completely removed from VISUAL_STYLE_PRESETS",
+);
+assert.ok(
+  VISUAL_STYLE_PRESETS.some((p) => p.id === "editorial-explainer"),
+  "Science/Edukasi replacement preset editorial-explainer must be present",
+);
+assert.equal(ANCHOR_BODY_BUILD_OPTIONS.length, 3, "Body build options must exclude 3D chibi build");
+assert.equal(ANCHOR_ACCESSORY_OPTIONS.length, 6, "Must retain 6 character identity accessories");
+for (const preset of CHARACTER_ANCHOR_PRESETS) {
+  const desc = buildAnchorVisualDescription(preset.defaultName, preset.profile);
+  assert.equal(/\b(low-poly|voxel|chibi|3d animated|3d character)\b/i.test(desc), false, `Anchor preset ${preset.id} must not inject 3D jargon`);
+}
+
+// Genre-aware arc roles & varied per-clip shot progression
+assert.notEqual(
+  arcRoleForSegment(1, 5, "science"),
+  arcRoleForSegment(1, 5, "horror"),
+  "Science and Horror opening Flow arc roles must be distinct",
+);
+assert.notEqual(
+  arcRoleForSegment(5, 5, "komedi"),
+  arcRoleForSegment(5, 5, "history"),
+  "Komedi and History closing Flow arc roles must be distinct",
+);
+const prog1 = shotProgressionHint(1, 5);
+const prog2 = shotProgressionHint(2, 5);
+const prog3 = shotProgressionHint(3, 5);
+assert.notEqual(prog1, prog2, "Consecutive clips must vary framing scale");
+assert.notEqual(prog2, prog3, "Consecutive clips must not stay locked on identical shot scale");
+
+// Style-aware buildContinuityBible (no forced 35mm on illustrated styles + history anti-anachronism)
+const animeBible = buildContinuityBible({
+  ...v2Proj.storyboard!,
+  genre: "komedi",
+  visualStyle: VISUAL_STYLE_PRESETS.find((p) => p.id === "anime-modern")!.prompt,
+});
+assert.equal(animeBible.includes("35mm lens"), false, "Illustrated anime style must not force photographic 35mm lens");
+assert.ok(animeBible.includes("linework, shading, color palette"), "Illustrated style must lock 2D linework & palette");
+
+const historyBible = buildContinuityBible({
+  ...v2Proj.storyboard!,
+  genre: "history",
+  visualStyle: VISUAL_STYLE_PRESETS[0].prompt,
+});
+assert.ok(historyBible.includes("35mm lens"), "Cinematic photoreal style should keep 35mm lens continuity");
+assert.ok(historyBible.includes("Strict historical period accuracy"), "History continuity bible must enforce period accuracy");
+
+// Genre-aware Flow Director prompt injects camera grammar, living traits, framing targets & history anti-anachronism
+const histDirectorPrompt = buildFlowDirectorPromptsPrompt({
+  projectName: "Sumpah di Pendopo",
+  sb: {
+    ...v2Proj.storyboard!,
+    genre: "history",
+    storySpine: "Gajah Mada menyatukan para panglima sebelum pelayaran besar.",
+    assets: [livingHostAsset],
+  },
+  segments: [
+    {
+      id: "hs1",
+      index: 1,
+      title: "Pendopo Malam",
+      scriptContent: "Obor berkobar di pendopo batu.",
+      locationHint: "Pendopo Batu",
+      targetPanels: 1,
+    },
+    {
+      id: "hs2",
+      index: 2,
+      title: "Sumpah",
+      scriptContent: "Nadia mengangkat gulungan lontar.",
+      locationHint: "Pendopo Batu",
+      targetPanels: 1,
+    },
+  ],
+});
+assert.ok(histDirectorPrompt.prompt.includes("Genre Camera Grammar:"), "Director prompt must inject genre camera grammar");
+assert.ok(histDirectorPrompt.prompt.includes("Framing Target:"), "Director prompt must inject per-clip framing progression");
+assert.ok(histDirectorPrompt.prompt.includes("Living traits:"), "Director prompt must pass anchored character living traits");
+assert.ok(histDirectorPrompt.prompt.includes("STRICT HISTORICAL ANTI-ANACHRONISM"), "History director prompt must block modern anachronisms");
+
+// Flow Ingredients prompt injects history negative guardrails & genre sound cue fallback
+const histSeg1: StorySegment = {
+  id: "hs1",
+  index: 1,
+  title: "Pendopo Malam",
+  scriptContent: "Obor berkobar di pendopo batu.",
+  locationHint: "Pendopo Batu",
+  targetPanels: 1,
+  voLines: [{ id: "hv1", kind: "narration", speaker: "Narator", text: "Tahun seribu tiga ratus tiga puluh enam." }],
+  flowShot: {
+    storyGoal: "Memperkenalkan suasana pendopo malam menjelang sumpah besar.",
+    startPose: "Nadia stands beside stone pillar holding rolled palm-leaf manuscript under warm torchlight.",
+    actionPrompt: "Slow stately dolly push-in across torchlit carved stone pillars as Nadia steps forward, unrolls the ancient palm-leaf scroll with steady hands, and lifts her gaze toward the gathered commanders while ember sparks drift upward.",
+    endPose: "Medium close-up of Nadia holding the open scroll calmly as torch flame reflects in her eyes.",
+  },
+};
+const histClipPrompt = buildFlowIngredientsPrompt({
+  sb: { ...v2Proj.storyboard!, genre: "history", visualStyle: VISUAL_STYLE_PRESETS[0].prompt, assets: [livingHostAsset] },
+  segment: histSeg1,
+  totalSegments: 2,
+  durationSec: 8,
+  ingredients: [{ name: livingHostAsset.name, category: "character", desc: livingHostAsset.visualDesc }],
+});
+assert.ok(histClipPrompt.includes("modern clothes, smartphones, LED/electric lights"), "History Flow clip prompt must forbid anachronisms");
+assert.ok(histClipPrompt.includes("period-authentic ambience"), "Missing shot SFX should fall back to genre flowSoundStyle");
+
+// Deterministic pre-render Flow clip audit catches weak/leaked prompts & approves clean directed clips
+const cleanAudit = auditFlowClipPlan({
+  prompt: histClipPrompt,
+  segment: histSeg1,
+  durationSec: 8,
+  imageCount: 1,
+});
+assert.equal(cleanAudit.ok, true, `Clean directed Flow clip must pass audit, got: ${cleanAudit.warnings.join("; ")}`);
+
+const badAudit = auditFlowClipPlan({
+  prompt: "Short clip.",
+  segment: {
+    ...histSeg1,
+    voLines: [{ id: "hv_over", kind: "dialogue", speaker: "Nadia", text: "Satu dua tiga empat lima enam tujuh delapan sembilan sepuluh sebelas dua belas tiga belas empat belas lima belas enam belas tujuh belas delapan belas sembilan belas dua puluh." }],
+    flowShot: {
+      startPose: "Standing.",
+      actionPrompt: "Nadia kemudian berjalan perlahan sambil menatap pintu dengan cemas.",
+      endPose: "Stops.",
+    },
+  },
+  durationSec: 6,
+  imageCount: 0,
+});
+assert.equal(badAudit.ok, false, "Leaked Indonesian + too-short + over-VO + 0-asset clip must fail audit");
+assert.ok(badAudit.warnings.some((w) => w.includes("kata Indonesia")), "Audit must detect Indonesian leak in actionPrompt");
+assert.ok(badAudit.warnings.some((w) => w.includes("VO/Dialog kepanjangan")), "Audit must detect VO over budget");
+assert.ok(badAudit.warnings.some((w) => w.includes("Belum ada gambar aset ACC")), "Audit must detect missing approved assets");
+
+// 1-click Flow SRT subtitle export matches sequential clip durations & speaker prefixes
+const flowSrt = buildFlowSegmentsSrt([
+  histSeg1,
+  {
+    id: "hs2",
+    index: 2,
+    title: "Sumpah",
+    scriptContent: "Nadia berseru.",
+    locationHint: "Pendopo Batu",
+    targetPanels: 1,
+    voLines: [{ id: "hv2", kind: "dialogue", speaker: "Nadia", text: "Kita tidak akan mundur hari ini!" }],
+  },
+], 8);
+assert.ok(flowSrt.includes("00:00:00,250 --> 00:00:07,750"), "SRT clip 1 timestamp must cover padded 0-8s window");
+assert.ok(flowSrt.includes("00:00:08,250 --> 00:00:15,750"), "SRT clip 2 timestamp must cover padded 8-16s window");
+assert.ok(flowSrt.includes("Nadia: Kita tidak akan mundur hari ini!"), "Dialogue SRT cue must prefix speaker name");
+
+// 38. Flexible 4-20 Segment Microdrama Engine, Character Wardrobe Lock, Single Voice POV, No-BGM, 3-Beat Motion & Batch Director
+assert.equal(clampTargetSegments(undefined), 8, "Default microdrama segment count must be 8");
+assert.equal(clampTargetSegments(2), 4, "Minimum segment count must clamp to 4");
+assert.equal(clampTargetSegments(12), 12, "12-segment microdrama must be preserved exactly");
+assert.equal(clampTargetSegments(99), 24, "Maximum segment count must clamp to 24 for full 60-72s microdrama");
+
+const act12 = buildDynamicActPlan(12, getGenreRulebook("umum").actTitles);
+assert.equal(act12.ranges[0].start, 1);
+assert.equal(act12.ranges[act12.ranges.length - 1].end, 12, "12-segment act map must span cleanly from 1 to 12");
+assert.ok(act12.summary.includes("SEGMEN 1") && act12.summary.includes("12"));
+
+const twelveSegScriptPrompt = buildGenerateScriptPrompt({
+  projectName: "Panggung Terakhir",
+  idea: "Damar dan rivalnya Laras berebut giliran tampil di ruang latihan piano malam itu.",
+  genre: "umum",
+  visualStyle: VISUAL_STYLE_PRESETS[0].prompt,
+  aspectRatio: "9:16",
+  targetSegments: 12,
+});
+assert.ok(twelveSegScriptPrompt.prompt.includes("TEPAT 12 SEGMEN"), "12-segment prompt must ask for exactly 12 segments");
+assert.ok(twelveSegScriptPrompt.prompt.includes("~96 detik"), "12-segment prompt must report 96s total runtime");
+assert.ok(twelveSegScriptPrompt.prompt.includes("SEGMEN 1 sampai SEGMEN 12"));
+assert.ok(twelveSegScriptPrompt.prompt.includes("DILARANG menyelipkan baris `Narator:`"), "Dialogue microdrama must forbid random mid-scene narrator");
+
+// Truncation detection honors explicit targetSegments (e.g. 5 segs returned when 12 requested)
+assert.equal(
+  isScriptIncompleteOrTruncated(finishedFiveActSegs, 12).incomplete,
+  true,
+  "5 segments returned for a 12-segment target must be flagged truncated",
+);
+
+// Dialogue-genre VO prompt forbids random narrator switching; Science narrator-heavy keeps narrator consistency
+const dramaVoPrompt = buildVoExtractionPrompt({
+  projectName: "Panggung Terakhir",
+  segments: finishedFiveActSegs,
+  assets: [livingHostAsset],
+  durationSec: 8,
+  genre: "umum",
+  genreLabel: "Drama / Cerita Umum",
+});
+assert.ok(dramaVoPrompt.prompt.includes("DILARANG NARATOR ACAK"), "Dialogue microdrama VO prompt must ban random narrator lines");
+
+const sciVoPrompt = buildVoExtractionPrompt({
+  projectName: "Misteri Cahaya",
+  segments: finishedFiveActSegs,
+  assets: [livingHostAsset],
+  durationSec: 8,
+  genre: "science",
+  genreLabel: "Science / Edukasi",
+});
+assert.ok(sciVoPrompt.prompt.includes("KONSISTENSI SUARA DOKUMENTER"), "Science VO prompt must enforce consistent documentary narrator");
+
+// Flow Ingredients prompt MUST repeat locked Character Appearance/Wardrobe AND ban Veo background music!
+assert.ok(
+  histClipPrompt.includes("Character lock:") && histClipPrompt.includes("Nadia ("),
+  "Ingredients prompt must explicitly repeat locked character appearance/wardrobe in text to prevent face/outfit drift",
+);
+assert.ok(
+  histClipPrompt.includes("NO background music or score"),
+  "Flow clip prompt must ban random per-clip Veo background music",
+);
+
+// Batch Flow Director supports cross-batch endPose continuity + 3-micro-beat continuous motion
+const batch2Director = buildFlowDirectorPromptsPrompt({
+  projectName: "Panggung Terakhir",
+  sb: { ...v2Proj.storyboard!, genre: "umum", assets: [livingHostAsset] },
+  segments: [
+    {
+      id: "b7",
+      index: 7,
+      title: "Pukulan Nada",
+      scriptContent: "Nadia membanting tutup piano lalu menatap Laras.",
+      locationHint: "INT. RUANG PIANO - MALAM",
+      targetPanels: 1,
+    },
+  ],
+  durationSec: 8,
+  totalSegmentsOverride: 12,
+  previousBatchEndPose: "Nadia leans over the black grand piano keys with jaw clenched.",
+  previousBatchLocationHint: "INT. RUANG PIANO - MALAM",
+});
+assert.ok(batch2Director.prompt.includes("CLIP 7/12"), "Batched director prompt must track global 7/12 index");
+assert.ok(batch2Director.prompt.includes("PREVIOUS BATCH FINAL FRAME"), "Batched director prompt must carry previous batch endPose");
+assert.ok(batch2Director.prompt.includes("SAME LOCATION, DIRECT ESTAFET FROM CLIP 6'S FINAL FRAME"));
+assert.ok(batch2Director.prompt.includes("3-MICRO-BEAT CONTINUOUS MOTION"));
+
+// auditFlowClipPlan catches frozen/motionless statue choreography
+const frozenAudit = auditFlowClipPlan({
+  prompt: histClipPrompt,
+  segment: {
+    ...histSeg1,
+    flowShot: {
+      startPose: "Nadia holds scroll.",
+      actionPrompt: "Nadia stands still staring blankly at the piano keys for six seconds while rain falls outside.",
+      endPose: "Nadia keeps standing.",
+    },
+  },
+  durationSec: 8,
+  imageCount: 1,
+});
+assert.equal(frozenAudit.ok, false, "Static motionless actionPrompt must fail auditFlowClipPlan");
+assert.ok(frozenAudit.warnings.some((w) => w.includes("statis/diam membeku")));
+
+// forceRelayAll generates relayPrompt even across location changes when user enables 1-Take Penuh
+const forceRelayPlans = buildOmniClipPlans(continuityProj, {
+  mode: "ingredients",
+  durationSec: 8,
+  resolution: "720p",
+  forceRelayAll: true,
+});
+assert.ok(
+  forceRelayPlans[2].relayPrompt && forceRelayPlans[2].relayPrompt.startsWith("Continue seamlessly in one unbroken 8-second"),
+  "forceRelayAll must generate relayPrompt even on location-change clips",
+);
+
+// 39. Pro Microdrama Cinema Engine (P0+P1): 2-4.5s Shots, Shot Types, Visual-Only Inserts, L-Cut Audio/Subtitle Carryover, Dip-to-Black & Auto-Ducking
+assert.equal(SHOT_TYPE_LIST.length, 7, "Must expose all 7 cinema microdrama shot types");
+assert.equal(SHOT_TYPE_CATALOG["insert-macro"].faceVisible, false);
+assert.equal(SHOT_TYPE_CATALOG["establishing-aerial"].faceVisible, false);
+assert.equal(SHOT_TYPE_CATALOG["tracking-action"].faceVisible, false);
+assert.equal(SHOT_TYPE_CATALOG["reaction-cu"].faceVisible, true);
+
+const rawMicroSegs: StorySegment[] = [
+  {
+    id: "ms1",
+    index: 1,
+    title: "Keraguan di Kelas",
+    locationHint: "INT. RUANG KELAS - SIANG",
+    scriptContent: 'Callista menatap Cat di meja kelas. Callista: "Gimana kalau dia nemu cewek lain?"',
+    targetPanels: 1,
+    voLines: [{ id: "mv1", kind: "dialogue", speaker: "Callista", text: "Gimana kalau dia nemu cewek lain?" }],
+  },
+  {
+    id: "ms2",
+    index: 2,
+    title: "Reaksi Cat",
+    locationHint: "INT. RUANG KELAS - SIANG",
+    scriptContent: "[VISUAL ONLY] Cat tersenyum gugup, menunduk memutar pulpen merahnya.",
+    targetPanels: 1,
+    voLines: [],
+  },
+  {
+    id: "ms3",
+    index: 3,
+    title: "Tangan dan Bola",
+    locationHint: "EXT. LAPANGAN BASKET - SIANG",
+    scriptContent: "[VISUAL ONLY] Tangan memantulkan bola basket di aspal lapangan siang cerah.",
+    targetPanels: 1,
+    voLines: [],
+  },
+  {
+    id: "ms4",
+    index: 4,
+    title: "Reaksi Akhir Noa",
+    locationHint: "EXT. LAPANGAN BASKET - SIANG",
+    scriptContent: "[VISUAL ONLY] Noa menunduk membuka botol air sambil menahan cemas.",
+    targetPanels: 1,
+    voLines: [],
+  },
+];
+
+const shapedMicro = inferMicrodramaShotDefaults(rawMicroSegs, "microdrama");
+assert.equal(shapedMicro[0].shotType, "two-shot");
+assert.equal(shapedMicro[0].transitionOut, "l-cut", "Dialogue shot handing off inside same location must default to L-cut");
+assert.equal(shapedMicro[1].visualOnly, true, "Visual-only segment must be marked visualOnly");
+assert.equal(shapedMicro[1].transitionOut, "dip-black", "Shot right before location switch must default to dip-black");
+assert.equal(shapedMicro[2].shotType, "establishing-aerial", "First visual-only shot in new location must bridge cleanly via aerial/establishing");
+assert.equal(shapedMicro[3].shotType, "end-hook", "Final shot in microdrama must default to end-hook");
+assert.ok((shapedMicro[3].durationSec ?? 0) >= 4.0, "End hook shot must linger ~4.5s");
+
+// Subtitle line wrapping keeps max 2 balanced lines
+assert.deepEqual(wrapSubtitleLines("Hey, Cat.", 38), ["Hey, Cat."]);
+const wrappedLong = wrapSubtitleLines("Callista, jangan bikin aku takut dong. Noa nggak mungkin kayak gitu.", 38);
+assert.equal(wrappedLong.length, 2, "Long dialogue line must wrap cleanly into 2 balanced lines");
+assert.ok(wrappedLong[0].length <= 38 && wrappedLong[1].length <= 42);
+
+// Pure cinema merge timeline: exact per-shot trim, L-cut overhang + subtitle carryover, dip-black ONLY on location change, auto-ducking
+const microTimeline = planMicrodramaMergeTimeline(
+  shapedMicro.map((s, i) => ({
+    id: `mclip-${i + 1}`,
+    segment: s,
+    sourceDurationSec: 4.0,
+    isLocationChangeAfter: i === 1,
+  })),
+  { editStyle: "microdrama", dipDurationSec: 0.25 },
+);
+assert.equal(microTimeline.clips.length, 4);
+assert.ok(microTimeline.totalDurationSec < 15, "4 trimmed microdrama shots must total ~12s, not 32s");
+assert.ok(microTimeline.clips[0].lCutAudioOverhangSec >= 0.35, "Dialogue clip 1 must carry L-cut audio overhang onto listener's reaction shot");
+assert.equal(microTimeline.clips[0].dipBlackOutSec, 0, "Same-location cut must NEVER dip to black");
+assert.equal(microTimeline.clips[1].dipBlackOutSec, 0.25, "Location change shot must dip to black for 0.25s");
+assert.equal(microTimeline.subtitles.length, 1, "Only spoken shots produce burn-in subtitle cues");
+assert.equal(microTimeline.subtitles[0].carriesOverCut, true, "L-cut subtitle must carry over across the cut boundary onto shot 2");
+assert.ok(
+  microTimeline.subtitles[0].endSec > microTimeline.clips[0].timelineEndSec,
+  "L-cut subtitle endSec must extend past visual cut time",
+);
+assert.ok(microTimeline.duckPoints.some((p) => p.gainMultiplier < 0.45), "Dialogue must duck music bed");
+assert.ok(microTimeline.duckPoints.some((p) => p.gainMultiplier === 1.0), "Silent montage shots must raise music bed to full");
+assert.ok(microTimeline.duckPoints.some((p) => p.gainMultiplier <= 0.2), "Dip-to-black must dip audio bed");
+
+// Microdrama script & VO prompts support 20 shots (~60s) + [VISUAL ONLY] montage
+const micro20Prompt = buildGenerateScriptPrompt({
+  projectName: "Jatuh di Lapangan",
+  idea: "Cat ragu pacarnya Noa berpaling di lapangan basket sekolah.",
+  genre: "umum",
+  visualStyle: VISUAL_STYLE_PRESETS[0].prompt,
+  aspectRatio: "9:16",
+  targetSegments: 20,
+  editStyle: "microdrama",
+});
+assert.ok(micro20Prompt.prompt.includes("TEPAT 20 SEGMEN"), "Microdrama script prompt must request 20 shots");
+assert.ok(micro20Prompt.prompt.includes("~60 detik"), "20 microdrama shots must estimate ~60s total");
+assert.ok(micro20Prompt.prompt.includes("[VISUAL ONLY]"), "Microdrama script prompt must instruct ~30% visual-only shots");
+
+const microVoPrompt = buildVoExtractionPrompt({
+  projectName: "Jatuh di Lapangan",
+  segments: shapedMicro,
+  assets: [livingHostAsset],
+  durationSec: 4,
+  genre: "umum",
+  editStyle: "microdrama",
+});
+assert.ok(microVoPrompt.prompt.includes("lines: []"), "Microdrama VO prompt must preserve empty lines on [VISUAL ONLY] shots");
+
+// Shot Director in microdrama mode emits & parses shotType, durationSec, transitionOut, visualOnly
+const microDirBuilt = buildFlowDirectorPromptsPrompt({
+  projectName: "Jatuh di Lapangan",
+  sb: { ...v2Proj.storyboard!, editStyle: "microdrama", genre: "umum", assets: [livingHostAsset] },
+  segments: shapedMicro,
+  durationSec: 4,
+});
+assert.ok(microDirBuilt.prompt.includes("MICRODRAMA SHOT GRAMMAR"), "Microdrama director prompt must inject shot grammar");
+
+const microDirParsed = parseFlowDirectorPromptsResponse(
+  JSON.stringify({
+    segments: [
+      {
+        index: 3,
+        shotType: "insert-macro",
+        durationSec: 2.2,
+        transitionOut: "cut",
+        visualOnly: true,
+        storyGoal: "Jembatan visual tangan memantulkan bola basket",
+        startPose: "Close-up of hand gripping orange basketball above green court asphalt.",
+        actionPrompt: "Tight macro ground-level shot as fingers bounce the textured orange basketball sharply onto sunlit green court asphalt casting crisp moving shadow, zero face visible.",
+        endPose: "Basketball rebounds upward into right palm.",
+        sfx: "crisp rubber basketball bounce on asphalt, faint outdoor breeze",
+      },
+    ],
+  }),
+  shapedMicro,
+);
+assert.ok(microDirParsed);
+assert.equal(microDirParsed![2].shotType, "insert-macro");
+assert.equal(microDirParsed![2].durationSec, 2.2);
+assert.equal(microDirParsed![2].visualOnly, true);
+
+// Face-free insert-macro Flow prompt omits face/character lock & forbids speech + BGM while staying lean
+const macroPrompt = buildFlowIngredientsPrompt({
+  sb: { ...v2Proj.storyboard!, editStyle: "microdrama", genre: "umum", assets: [livingHostAsset] },
+  segment: microDirParsed![2],
+  totalSegments: 4,
+  durationSec: 4,
+  ingredients: [{ name: "Bola Basket", category: "prop", desc: "worn orange leather basketball" }],
+});
+assert.ok(macroPrompt.includes("Shot grammar (insert-macro)"), "Insert-macro prompt must inject shot grammar directive");
+assert.ok(macroPrompt.includes("NO face in frame"), "Insert-macro prompt must keep shot face-free to avoid face drift");
+assert.ok(macroPrompt.includes("Audio: no spoken dialogue"), "Visual-only macro shot must have no spoken dialogue");
+assert.ok(macroPrompt.length < 1600, `Microdrama insert prompt must stay lean (<1600 chars), got ${macroPrompt.length}`);
+
+// buildOmniClipPlans in microdrama mode defaults Flow clip generation to 4s & prioritizes non-character assets on face-free inserts
+const microProj: NmcProject = {
+  ...continuityProj,
+  storyboard: {
+    ...continuityProj.storyboard!,
+    editStyle: "microdrama",
+    segments: microDirParsed!,
+  },
+};
+const microPlans = buildOmniClipPlans(microProj, { mode: "ingredients", resolution: "720p" });
+assert.equal(microPlans[0].durationSec, 4, "Microdrama mode must default Flow clip source duration to 4s");
+assert.ok((microPlans[2].targetTrimSec ?? 0) === 2.2, "Plan must carry exact per-shot trimmed target duration (2.2s)");
+assert.equal(microPlans[2].shotType, "insert-macro");
+assert.equal(
+  microPlans[2].images.some((im) => im.label.startsWith("Karakter:")),
+  false,
+  "Face-free insert-macro clip must prioritize Location/Prop assets over Character portraits when available",
+);
 
 console.log("nmcGen pipeline tests: all passed");
