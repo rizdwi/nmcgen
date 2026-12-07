@@ -122,6 +122,15 @@ export function isValidShotTransition(v: unknown): v is ShotTransition {
   return typeof v === "string" && VALID_TRANSITIONS.has(v);
 }
 
+export const DEFAULT_EDIT_STYLE: EditStyle = "hybrid";
+
+export function resolveEditStyle(editStyle: EditStyle | undefined | null): EditStyle {
+  if (editStyle === "classic" || editStyle === "microdrama" || editStyle === "hybrid") {
+    return editStyle;
+  }
+  return DEFAULT_EDIT_STYLE;
+}
+
 export function clampShotDuration(sec: number | undefined, editStyle: EditStyle = "microdrama", fallback = 3.0): number {
   const n = Number(sec);
   if (!Number.isFinite(n) || n <= 0) return fallback;
@@ -378,8 +387,12 @@ export function planMicrodramaMergeTimeline(
     // capped by remaining source audio AND 45% of the next clip's play duration so voices never collide
     const nextSrcMax = next ? Math.max(1.0, Number(next.sourceDurationSec) || 4.0) : 0;
     const nextTargetDur = next
-      ? editStyle === "microdrama"
-        ? clampShotDuration(next.segment.durationSec, "microdrama", 2.8)
+      ? editStyle === "microdrama" || editStyle === "hybrid"
+        ? clampShotDuration(
+            next.segment.durationSec,
+            editStyle,
+            next.segment.multiShotBeats ? Math.min(nextSrcMax, 7.6) : 2.8,
+          )
         : nextSrcMax
       : 0;
     const remainingSrcTail = Math.max(0, srcDur - (trimStartSec + playDurationSec));
@@ -418,24 +431,28 @@ export function planMicrodramaMergeTimeline(
       });
     }
 
-    // Burn-in subtitle cues (with real L-cut carryover across cut boundary!)
+    // Burn-in subtitle cues (with real L-cut carryover + optional per-clip speech onset offset!)
     if (spokenLines.length > 0) {
-      const subStart = Math.round((startSec + 0.12) * 100) / 100;
+      const rawOffset = Number(seg.subtitleOffsetSec);
+      const onsetOffset = Number.isFinite(rawOffset) && rawOffset >= 0
+        ? Math.min(Math.max(0, playDurationSec - 0.5), rawOffset)
+        : 0.12;
+      const subStart = Math.round((startSec + onsetOffset) * 100) / 100;
       const subEnd = Math.round((endSec + lCutAudioOverhangSec - (lCutAudioOverhangSec > 0 ? 0.05 : 0.1)) * 100) / 100;
       const totalWords = spokenLines.reduce((acc, l) => acc + Math.max(1, countWords(l.text)), 0);
-      const span = Math.max(0.6, subEnd - subStart);
+      const span = Math.max(0.45, subEnd - subStart);
       let sCursor = subStart;
       spokenLines.forEach((ln, li) => {
         const share = Math.max(1, countWords(ln.text)) / Math.max(1, totalWords);
         const cueEnd =
           li === spokenLines.length - 1
             ? subEnd
-            : Math.round((sCursor + Math.max(0.6, span * share)) * 100) / 100;
+            : Math.round((sCursor + Math.max(0.5, span * share)) * 100) / 100;
         const cleanText = clean(ln.text);
         subtitles.push({
           clipId: item.id,
           startSec: Math.round(sCursor * 100) / 100,
-          endSec: Math.max(Math.round((sCursor + 0.4) * 100) / 100, cueEnd),
+          endSec: Math.max(Math.round((sCursor + 0.35) * 100) / 100, cueEnd),
           lines: wrapSubtitleLines(cleanText, 38),
           rawText: cleanText,
           speaker: ln.kind === "dialogue" ? ln.speaker : undefined,
@@ -1266,8 +1283,9 @@ export function buildFlowDirectorPromptsPrompt(params: {
 
   const mid1 = Math.max(2, Math.round(dur * 0.35));
   const mid2 = Math.max(mid1 + 1, Math.round(dur * 0.72));
-  const isMicrodrama = params.sb.editStyle === "microdrama";
-  const isHybrid = params.sb.editStyle === "hybrid";
+  const resolvedStyle = resolveEditStyle(params.sb.editStyle);
+  const isMicrodrama = resolvedStyle === "microdrama";
+  const isHybrid = resolvedStyle === "hybrid";
   const hybridCatalogHint = [
     "HYBRID ADAPTIVE SHOT GRAMMAR (PICK `flowClipSec`, `multiShotBeats`, `shotType`, `durationSec`, `transitionOut`, `visualOnly` PER SEGMENT):",
     '- DIALOGUE / CONFRONTATION MINI-SCENES (`flowClipSec: 8`, `multiShotBeats: true`, `durationSec: 7.4-8.0`, `shotType: "dialogue-ots" | "two-shot"`): Write a cohesive 2-3 internal cut timestamped sequence INSIDE ONE native 8s Veo pass, e.g. `[0-3s] OTS Speaker A delivers line -> [3-5.5s] clean cut to Listener B reaction close-up while Speaker A finishes (natural L-cut) -> [5.5-8s] cut to Two-Shot / OTS counter-reply`. Faces, outfits, room, lighting & voices stay 100% locked across all internal cuts!',
@@ -1510,9 +1528,15 @@ export function buildFlowSegmentsSrt(segments: StorySegment[], durationSecPerCli
     const lines = seg.visualOnly ? [] : (seg.voLines ?? []).filter((l) => clean(l.text));
     if (lines.length === 0) return;
 
-    const pad = clipDur >= 4 ? 0.25 : 0.12;
-    const endLimit = startBase + clipDur + lCutExtra - (lCutExtra > 0 ? 0.05 : pad);
-    const usable = Math.max(0.6, endLimit - (startBase + pad));
+    const rawOffset = Number(seg.subtitleOffsetSec);
+    const pad =
+      Number.isFinite(rawOffset) && rawOffset >= 0
+        ? Math.min(Math.max(0, clipDur - 0.5), rawOffset)
+        : clipDur >= 4
+          ? 0.25
+          : 0.12;
+    const endLimit = startBase + clipDur + lCutExtra - (lCutExtra > 0 ? 0.05 : Math.min(0.25, pad));
+    const usable = Math.max(0.45, endLimit - (startBase + pad));
     const totalWords = lines.reduce((sum, l) => sum + Math.max(1, countWords(l.text)), 0);
     let cursor = startBase + pad;
 

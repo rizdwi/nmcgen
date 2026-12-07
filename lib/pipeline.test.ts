@@ -16,6 +16,7 @@ import {
   buildFlowSegmentsSrt,
   buildVoExtractionPrompt,
   countDistinctLocations,
+  DEFAULT_EDIT_STYLE,
   extractVoForAllSegments,
   inferMicrodramaShotDefaults,
   isSameLocation,
@@ -23,6 +24,7 @@ import {
   parseVoExtractionResponse,
   planMicrodramaMergeTimeline,
   reconcileVoiceCast,
+  resolveEditStyle,
   SHOT_TYPE_CATALOG,
   SHOT_TYPE_LIST,
   shotProgressionHint,
@@ -1607,6 +1609,7 @@ for (const p of sparseTransPlans) {
 const ingProjBase = createStoryboardProject("Hujan di Stasiun Tua", {
   aspectRatio: "9:16",
   genre: "umum",
+  editStyle: "classic",
   idea: "Raka bertemu Nadia di Stasiun Lama sambil membawa lentera antik.",
 });
 const ingProj: NmcProject = {
@@ -2338,7 +2341,7 @@ assert.ok(
   "Recovery message must instruct the user to refresh the nmcGen tab",
 );
 
-// --- 36. Extension ZIP Integrity, onConnect Contract & Live Chrome MV3 PING_BRIDGE Round-Trip (v2.9.3) ---
+// --- 36. Extension ZIP Integrity, onConnect Contract & Live Chrome MV3 PING_BRIDGE Round-Trip (v2.9.4) ---
 function readZipEntries(zipPath: URL): Map<string, Buffer> {
   const buf = readFileSync(zipPath);
   const entries = new Map<string, Buffer>();
@@ -2377,7 +2380,7 @@ function readZipEntries(zipPath: URL): Map<string, Buffer> {
 for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.zip"] as const) {
   const files = readZipEntries(new URL(`../public/extensions/${zipFile}`, import.meta.url));
   const mf = JSON.parse(files.get("manifest.json")!.toString("utf8")) as { version: string };
-  assert.equal(mf.version, "2.9.3", `${zipFile} manifest.json must be v2.9.3`);
+  assert.equal(mf.version, "2.9.4", `${zipFile} manifest.json must be v2.9.4`);
   for (const [entryName, data] of files.entries()) {
     if (entryName.endsWith(".js")) {
       new vm.Script(data.toString("utf8"), { filename: `${zipFile}/${entryName}` });
@@ -2385,12 +2388,26 @@ for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.z
   }
   const bgSrc = files.get("background.js")!.toString("utf8");
   const cnSrc = files.get("content_nmcgen.js")!.toString("utf8");
+  const flowSrc = files.get("content_flow.js")!.toString("utf8");
+  const gemSrc = files.get("content_gemini.js")!.toString("utf8");
   if (cnSrc.includes(".connect(")) {
     assert.ok(
       bgSrc.includes("onConnect.addListener") && bgSrc.includes("BRIDGE_RESPONSE"),
       `${zipFile}: background.js MUST register onConnect.addListener and reply BRIDGE_RESPONSE whenever content_nmcgen.js uses runtime.connect()`,
     );
   }
+  assert.ok(
+    flowSrc.includes("FLOW_POLICY_ERROR_RE") && flowSrc.includes('"POLICY_REJECTED"'),
+    `${zipFile}: content_flow.js must detect Google Flow policy rejection and return POLICY_REJECTED`,
+  );
+  assert.ok(
+    flowSrc.includes("trySelectVideoDuration"),
+    `${zipFile}: content_flow.js must wire durationSec selector via trySelectVideoDuration`,
+  );
+  assert.ok(
+    gemSrc.includes("GEMINI_IMG_REFUSAL_RE") && gemSrc.includes('"POLICY_REJECTED"'),
+    `${zipFile}: content_gemini.js must detect Gemini text-only policy refusal and return POLICY_REJECTED`,
+  );
 }
 
 // Live mock Chrome MV3 round-trip of real browser extension background.js + content_nmcgen.js
@@ -2520,7 +2537,7 @@ for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.z
   });
   cnCtx.globalThis = cnCtx;
   vm.runInContext(cnSrc, cnCtx, { filename: "browser/content_nmcgen.js" });
-  assert.equal(attrs.get("data-gemini-image-bridge"), "2.9.3-safari");
+  assert.equal(attrs.get("data-gemini-image-bridge"), "2.9.4-safari");
 
   // 36a. Normal Chrome MV3 Port round-trip
   winListeners.forEach((fn) =>
@@ -2541,7 +2558,7 @@ for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.z
     | { response?: { ok?: boolean; version?: string; flowTabConnected?: boolean } }
     | undefined;
   assert.equal(portReply?.response?.ok, true, "Chrome MV3 PING_BRIDGE via Port must succeed");
-  assert.equal(portReply?.response?.version, "2.9.3-safari");
+  assert.equal(portReply?.response?.version, "2.9.4-safari");
   assert.equal(portReply?.response?.flowTabConnected, true);
 
   // 36b. Port disconnects unexpectedly mid-request -> transparent fallback to chrome.runtime.sendMessage must STILL succeed!
@@ -2568,7 +2585,7 @@ for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.z
     true,
     "Transient port disconnect must transparently fall back to runtime.sendMessage instead of CONTEXT_INVALIDATED",
   );
-  assert.equal(fallbackReply?.response?.version, "2.9.3-safari");
+  assert.equal(fallbackReply?.response?.version, "2.9.4-safari");
 
   // Clean up content script interval/listeners cleanly
   if (typeof cnCtx.__NMCGEN_BRIDGE_TEARDOWN__ === "function") {
@@ -2797,7 +2814,7 @@ assert.ok(
 // Batch Flow Director supports cross-batch endPose continuity + 3-micro-beat continuous motion
 const batch2Director = buildFlowDirectorPromptsPrompt({
   projectName: "Panggung Terakhir",
-  sb: { ...v2Proj.storyboard!, genre: "umum", assets: [livingHostAsset] },
+  sb: { ...v2Proj.storyboard!, editStyle: "classic", genre: "umum", assets: [livingHostAsset] },
   segments: [
     {
       id: "b7",
@@ -3282,5 +3299,102 @@ const ultraSafeImg = buildUltraSafePolicyFallbackPrompt(
 );
 assert.equal(/realistic live-action|35mm film|natural skin texture|crows\s*zero|\bbrawl\b/i.test(ultraSafeImg), false, "Ultra-safe fallback must soften photorealism and strip triggers");
 assert.ok(ultraSafeImg.includes("stylized cinematic film concept art") && ultraSafeImg.includes("100% fictional non-real adult persona"));
+
+// 42. Audit Hardening (v2.9.4): Context-Aware Policy Guard, Unified Hybrid Default, POLICY_REJECTED Code & Subtitle Offset
+// 42a. Context-aware Policy Guard preserves domestic/non-violent idioms while still sanitizing graphic violence/weapons
+const domesticClean = sanitizePromptForFlowPolicy(
+  "Ibu memotong bawang dengan pisau dapur di meja kayu, menahan ikatan darah keluarga dan darah daging sendiri, sambil memeriksa tekanan darah ayah dan fighting back tears after fighting off sleep.",
+  { kind: "video" },
+);
+assert.equal(domesticClean.changed, false, `Domestic/non-violent idioms must NOT be rewritten: ${JSON.stringify(domesticClean)}`);
+assert.ok(domesticClean.prompt.includes("pisau dapur"));
+assert.ok(domesticClean.prompt.includes("ikatan darah"));
+assert.ok(domesticClean.prompt.includes("tekanan darah"));
+assert.ok(domesticClean.prompt.includes("darah daging"));
+assert.ok(domesticClean.prompt.includes("fighting back tears"));
+assert.ok(domesticClean.prompt.includes("fighting off sleep"));
+
+const englishIdiomsClean = sanitizePromptForFlowPolicy(
+  "She checks his blood pressure and speaks softly about their noble bloodline while cutting bread with a kitchen knife.",
+  { kind: "video" },
+);
+assert.equal(englishIdiomsClean.changed, false, `English domestic/idiom phrases must pass untouched: ${JSON.stringify(englishIdiomsClean)}`);
+
+const violentTriggered = sanitizePromptForFlowPolicy(
+  "Rival swings a bloody knife and pistol in a street fight, wajah berdarah sambil menusuk udara.",
+  { kind: "video" },
+);
+assert.equal(violentTriggered.changed, true, "Graphic violent weapons/blood/fighting must still be sanitized");
+assert.equal(/\bknife\b|\bpistol\b|\bbloody\b|\bberdarah\b|\bmenusuk\b/i.test(violentTriggered.prompt), false);
+
+// 42b. Structured extension error code POLICY_REJECTED triggers Policy Guard immediately even on short/localized errors
+assert.equal(isFlowPolicyRejectionError("Generasi diblokir sistem", "POLICY_REJECTED"), true);
+assert.equal(isFlowPolicyRejectionError("Network disconnected", "NETWORK_ERR"), false);
+
+// 42c. Unified default editStyle across all steps resolves to "hybrid"
+assert.equal(DEFAULT_EDIT_STYLE, "hybrid");
+assert.equal(resolveEditStyle(undefined), "hybrid");
+assert.equal(resolveEditStyle("microdrama"), "microdrama");
+assert.equal(resolveEditStyle("classic"), "classic");
+const freshHybridProj = createStoryboardProject("Uji Default Hybrid", { idea: "Ibu menyimpan rahasia surat lama." });
+assert.equal(freshHybridProj.storyboard?.editStyle, "hybrid", "New projects must default to hybrid editStyle");
+
+// 42d. Per-segment subtitleOffsetSec honors speech onset in both Cinema Merger timeline & exported SRT
+const offsetSegs: StorySegment[] = [
+  {
+    id: "off-1",
+    index: 1,
+    title: "Pintu Terbuka",
+    locationHint: "INT. RUANG TAMU - MALAM",
+    scriptContent: `Ibu: "Kau baru pulang jam segini?"`,
+    voLines: [{ id: "vo-off-1", kind: "dialogue", speaker: "Ibu", text: "Kau baru pulang jam segini?", delivery: "tegang" }],
+    targetPanels: 1,
+    shotType: "two-shot",
+    flowClipSec: 8,
+    multiShotBeats: true,
+    durationSec: 7.6,
+    subtitleOffsetSec: 1.4,
+    transitionOut: "l-cut",
+    lCutTailSec: 0.7,
+  },
+  {
+    id: "off-2",
+    index: 2,
+    title: "Reaksi Diam",
+    locationHint: "INT. RUANG TAMU - MALAM",
+    scriptContent: "[VISUAL ONLY] Anak menunduk memandang lantai.",
+    voLines: [],
+    targetPanels: 1,
+    shotType: "reaction-cu",
+    flowClipSec: 4,
+    multiShotBeats: false,
+    durationSec: 2.0,
+    visualOnly: true,
+    transitionOut: "cut",
+  },
+];
+const offsetTimeline = planMicrodramaMergeTimeline(
+  offsetSegs.map((s, i) => ({
+    id: `off-clip-${i + 1}`,
+    segment: s,
+    sourceDurationSec: s.flowClipSec ?? 4,
+    isLocationChangeAfter: false,
+  })),
+  { editStyle: "hybrid", dipDurationSec: 0.25 },
+);
+assert.equal(offsetTimeline.subtitles.length, 1);
+assert.ok(
+  Math.abs(offsetTimeline.subtitles[0].startSec - 1.4) < 0.01,
+  `Subtitle startSec must honor subtitleOffsetSec=1.4s, got ${offsetTimeline.subtitles[0].startSec}`,
+);
+assert.ok(
+  offsetTimeline.clips[0].lCutAudioOverhangSec <= 0.7 && offsetTimeline.clips[0].lCutAudioOverhangSec >= 0.35,
+  `Hybrid L-cut overhang must stay cleanly bounded by next shot duration, got ${offsetTimeline.clips[0].lCutAudioOverhangSec}`,
+);
+const offsetSrt = buildFlowSegmentsSrt(offsetSegs, 8);
+assert.ok(
+  offsetSrt.includes("00:00:01,400 -->"),
+  `Exported SRT must shift start timestamp by subtitleOffsetSec=1.4s, got:\n${offsetSrt}`,
+);
 
 console.log("nmcGen pipeline tests: all passed");

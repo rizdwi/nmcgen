@@ -70,11 +70,13 @@ export const projectDb = {
   del: (id: string) => runTx("readwrite", (s) => s.delete(id)),
 };
 
+const PROJECT_BGM_CLIP_ID = "__project_bgm__";
+
 export const clipVideoDb = {
   key: (projectId: string, clipId: string) => `${projectId}:${clipId}`,
   listByProject: async (projectId: string): Promise<StoredClipVideo[]> => {
     const all = await runTx<StoredClipVideo[]>("readonly", (s) => s.getAll(), CLIP_VIDEO_STORE);
-    return all.filter((item) => item.projectId === projectId);
+    return all.filter((item) => item.projectId === projectId && item.clipId !== PROJECT_BGM_CLIP_ID);
   },
   get: (projectId: string, clipId: string) =>
     runTx<StoredClipVideo | undefined>(
@@ -85,10 +87,35 @@ export const clipVideoDb = {
   put: (entry: StoredClipVideo) => runTx("readwrite", (s) => s.put(entry), CLIP_VIDEO_STORE),
   del: (projectId: string, clipId: string) =>
     runTx("readwrite", (s) => s.delete(`${projectId}:${clipId}`), CLIP_VIDEO_STORE),
+  getBgm: (projectId: string) =>
+    runTx<StoredClipVideo | undefined>(
+      "readonly",
+      (s) => s.get(`${projectId}:${PROJECT_BGM_CLIP_ID}`),
+      CLIP_VIDEO_STORE,
+    ),
+  putBgm: (projectId: string, blob: Blob, filename: string) =>
+    runTx(
+      "readwrite",
+      (s) =>
+        s.put({
+          id: `${projectId}:${PROJECT_BGM_CLIP_ID}`,
+          projectId,
+          clipId: PROJECT_BGM_CLIP_ID,
+          blob,
+          filename,
+          source: "flow-upload",
+          updatedAt: Date.now(),
+        } satisfies StoredClipVideo),
+      CLIP_VIDEO_STORE,
+    ),
+  delBgm: (projectId: string) =>
+    runTx("readwrite", (s) => s.delete(`${projectId}:${PROJECT_BGM_CLIP_ID}`), CLIP_VIDEO_STORE),
   delByProject: async (projectId: string): Promise<void> => {
-    const items = await clipVideoDb.listByProject(projectId);
-    for (const item of items) {
-      await runTx("readwrite", (s) => s.delete(item.id), CLIP_VIDEO_STORE);
+    const all = await runTx<StoredClipVideo[]>("readonly", (s) => s.getAll(), CLIP_VIDEO_STORE);
+    for (const item of all) {
+      if (item.projectId === projectId) {
+        await runTx("readwrite", (s) => s.delete(item.id), CLIP_VIDEO_STORE);
+      }
     }
   },
 };
@@ -223,6 +250,7 @@ export interface AiCallResponse {
   text?: string;
   image?: string;
   error?: string;
+  code?: string;
   usedModel?: string;
   fallbackNotes?: string[];
   discovered?: {
@@ -350,7 +378,7 @@ export async function probeGeminiExtensionBridge(): Promise<ExtensionBridgePing>
       : "";
   const timeoutMsg = marker
     ? `Script ekstensi v${marker} aktif di halaman ini, tetapi background ekstensi tidak membalas dalam 5 detik. Refresh tab nmcGen ini (atau reload ekstensi) lalu ulangi.`
-    : `Script ekstensi belum aktif di ${typeof window !== "undefined" ? window.location.origin : "halaman ini"}. Pasang/aktifkan ekstensi nmcGen Bridge v2.9.3 di Orion/Chrome lalu refresh halaman ini.`;
+    : `Script ekstensi belum aktif di ${typeof window !== "undefined" ? window.location.origin : "halaman ini"}. Pasang/aktifkan ekstensi nmcGen Bridge v2.9.4 di Orion/Chrome lalu refresh halaman ini.`;
   try {
     return await sendExtensionBridgeRequest<ExtensionBridgePing>(
       "PING_BRIDGE",
@@ -381,7 +409,7 @@ export async function callGeminiExtensionImage(payload: {
       ok: false,
       error: isStaleBridgeContextError(ping.error, ping.code)
         ? ping.error || STALE_BRIDGE_RECOVERY_MESSAGE
-        : `${ping.error} Pasang ekstensi nmcGen Bridge (v2.9.3) di Orion/Chrome lalu refresh halaman ini.`,
+        : `${ping.error} Pasang ekstensi nmcGen Bridge (v2.9.4) di Orion/Chrome lalu refresh halaman ini.`,
     };
   }
   if (target === "flow") {
@@ -427,6 +455,7 @@ export async function callGeminiExtensionImage(payload: {
     if (!res?.ok || !res.image) {
       return {
         ok: false,
+        code: res?.code,
         error:
           res?.error ||
           (target === "flow"
@@ -443,7 +472,7 @@ export async function callGeminiExtensionImage(payload: {
 
   try {
     const first = await dispatchOnce(safePrompt);
-    if (!first.ok && isFlowPolicyRejectionError(first.error)) {
+    if (!first.ok && isFlowPolicyRejectionError(first.error, first.code)) {
       const ultraSafePrompt = buildUltraSafePolicyFallbackPrompt(safePrompt, { kind: "image" });
       if (ultraSafePrompt && ultraSafePrompt !== safePrompt) {
         const retried = await dispatchOnce(ultraSafePrompt);
@@ -501,7 +530,7 @@ export async function callFlowExtensionVideo(payload: {
       ok: false,
       error: isStaleBridgeContextError(ping.error, ping.code)
         ? ping.error || STALE_BRIDGE_RECOVERY_MESSAGE
-        : `${ping.error} Pasang ekstensi nmcGen Bridge (v2.9.3) di Orion/Chrome lalu refresh halaman ini.`,
+        : `${ping.error} Pasang ekstensi nmcGen Bridge (v2.9.4) di Orion/Chrome lalu refresh halaman ini.`,
     };
   }
   if (!ping.flowTabConnected) {
@@ -529,7 +558,7 @@ export async function callFlowExtensionVideo(payload: {
   };
 
   const maybePolicyRetry = async (res: FlowExtensionVideoResponse): Promise<FlowExtensionVideoResponse> => {
-    if (res.ok || payload._policyRetried || !isFlowPolicyRejectionError(res.error)) {
+    if (res.ok || payload._policyRetried || !isFlowPolicyRejectionError(res.error, res.code)) {
       return res;
     }
     const ultraSafe = buildUltraSafePolicyFallbackPrompt(safePrompt, { kind: "video" });
@@ -686,13 +715,13 @@ export async function callFlowExtensionVideo(payload: {
       "GENERATE_VIDEO_JOB",
       requestPayload,
       jobTimeoutMs + 60_000,
-      `Ekstensi Google Flow v${ping.version || "lama"} tidak membalas. Update ekstensi ke v2.9.3 di Pengaturan AI agar hasil MP4 otomatis terpasang dan antrean berlanjut.`,
+      `Ekstensi Google Flow v${ping.version || "lama"} tidak membalas. Update ekstensi ke v2.9.4 di Pengaturan AI agar hasil MP4 otomatis terpasang dan antrean berlanjut.`,
     );
     if (!res?.ok || !res.videoDataUrl) {
       return maybePolicyRetry({
         ok: false,
         code: res?.code,
-        error: res?.error || "Ekstensi gagal mengambil berkas video MP4 dari Google Flow. Update ke v2.9.3 di Pengaturan AI.",
+        error: res?.error || "Ekstensi gagal mengambil berkas video MP4 dari Google Flow. Update ke v2.9.4 di Pengaturan AI.",
       });
     }
     return {
@@ -751,13 +780,13 @@ export async function callGeminiExtensionText(payload: {
       ok: false,
       error: isStaleBridgeContextError(ping.error, ping.code)
         ? ping.error || STALE_BRIDGE_RECOVERY_MESSAGE
-        : `${ping.error} Pasang ekstensi nmcGen Bridge v2.9.3 di Orion/Chrome lalu buka https://gemini.google.com/app (atau isi Gemini API Key di Pengaturan AI).`,
+        : `${ping.error} Pasang ekstensi nmcGen Bridge v2.9.4 di Orion/Chrome lalu buka https://gemini.google.com/app (atau isi Gemini API Key di Pengaturan AI).`,
     };
   }
   if (!isBridgeVersionAtLeast(ping.version, 2, 8)) {
     return {
       ok: false,
-      error: `Ekstensi Bridge masih versi v${ping.version || "lama"}. Unduh & update ke v2.9.3 di Pengaturan AI agar Gemini Web bisa generate teks/cerita otomatis (atau isi Gemini API Key).`,
+      error: `Ekstensi Bridge masih versi v${ping.version || "lama"}. Unduh & update ke v2.9.4 di Pengaturan AI agar Gemini Web bisa generate teks/cerita otomatis (atau isi Gemini API Key).`,
     };
   }
   if (!ping.tabConnected) {

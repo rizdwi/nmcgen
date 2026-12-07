@@ -157,6 +157,7 @@ export interface StorySegment {
   multiShotBeats?: boolean; // true = 8s clip contains 2-3 internal shot-reverse-shot cuts in ONE Veo pass
   durationSec?: number; // seconds of this shot kept in the final edit (1.3..8.0s; omit = classic full clip)
   trimStartSec?: number; // start offset in seconds when trimming generated Flow clip during merge
+  subtitleOffsetSec?: number; // speech onset offset in seconds before burn-in subtitle appears (default ~0.12s)
   lCutTailSec?: number; // audio overhang in seconds carried onto the next shot's reaction face (L-cut)
   transitionOut?: ShotTransition; // how this shot hands off to the next one in the merge
   visualOnly?: boolean; // montage / insert / reaction shot with intentionally zero dialogue
@@ -445,12 +446,6 @@ export interface NmcSettings {
 export interface RuntimeStatus {
   mode: "local-hybrid" | "web-serverless";
   isServerless: boolean;
-  localFfmpeg: boolean;
-  localFfprobe: boolean;
-  localPython: boolean;
-  localPyCapCut: boolean;
-  ffmpegVersion?: string;
-  defaultCapCutDir?: string;
   supabaseConnected?: boolean;
   workersAiBinding?: boolean;
   serverKeys: {

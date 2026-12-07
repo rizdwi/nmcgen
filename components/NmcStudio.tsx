@@ -96,10 +96,6 @@ export default function NmcStudio() {
       setRuntime({
         mode: "web-serverless",
         isServerless: true,
-        localFfmpeg: false,
-        localFfprobe: false,
-        localPython: false,
-        localPyCapCut: false,
         serverKeys: { cloudflareAi: false, gemini: false, geminiImage: false, openai: false },
       });
     }

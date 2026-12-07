@@ -32,6 +32,7 @@ import {
 import {
   countDistinctLocations,
   extractVoLinesFromSegment,
+  resolveEditStyle,
   voBudgetStatus,
 } from "./flowContinuity.ts";
 import {
@@ -106,12 +107,14 @@ export function trimCandidates<T extends { id: string }>(
 export function createEmptyStoryboard(options: {
   idea?: string;
   genre?: StoryGenre;
+  editStyle?: StoryboardData["editStyle"];
   aspectRatio?: AspectRatio;
   visualStyle?: string;
 } = {}): StoryboardData {
   return {
     step: "script",
     genre: options.genre ?? "umum",
+    editStyle: options.editStyle ?? "hybrid",
     idea: options.idea ?? "",
     aspectRatio: options.aspectRatio ?? "16:9",
     visualStyle: options.visualStyle?.trim() || DEFAULT_VISUAL_STYLE,
@@ -130,6 +133,7 @@ export function createStoryboardProject(
   options: {
     idea?: string;
     genre?: StoryGenre;
+    editStyle?: StoryboardData["editStyle"];
     aspectRatio?: AspectRatio;
     visualStyle?: string;
   } = {},
@@ -576,7 +580,8 @@ export function auditStoryCoherence(
   // Genre-aware voice/dialogue audit: narrator-heavy genres & microdrama visual-only montage shots do not require speech on every shot
   const quoteMatches = text.match(/["“][^"”\n]{4,}["”]/g) ?? [];
   const narratorHits = text.match(/\b(narator|voice\s*over|\bvo\b)\s*:/gi) ?? [];
-  const minDialogueRatio = sb.editStyle === "microdrama" ? 0.35 : sb.editStyle === "hybrid" ? 0.45 : 0.75;
+  const resolvedEditStyle = resolveEditStyle(sb.editStyle);
+  const minDialogueRatio = resolvedEditStyle === "microdrama" ? 0.35 : resolvedEditStyle === "hybrid" ? 0.45 : 0.75;
   if (rule.requireDialogueQuotes && quoteMatches.length < Math.max(2, Math.floor(segs.length * minDialogueRatio))) {
     warnings.push(
       `Untuk tema ${rule.label}, dialog tokoh masih terlalu sedikit. Tambahkan dialog tektokan atau ucapan bermakna di segmen percakapan.`,

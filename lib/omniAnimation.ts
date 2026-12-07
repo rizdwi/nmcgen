@@ -28,6 +28,7 @@ import {
   inferMicrodramaShotDefaults,
   isSameLocation,
   isValidShotType,
+  resolveEditStyle,
   resolveSegmentTimesOfDay,
   SHOT_TYPE_CATALOG,
   voBudgetStatus,
@@ -439,10 +440,11 @@ export function buildOmniClipPlans(
   const plans: OmniClipPlan[] = [];
 
   if (options.mode === "ingredients") {
-    const isMicrodrama = sb.editStyle === "microdrama";
-    const isHybrid = sb.editStyle === "hybrid";
+    const resolvedStyle = resolveEditStyle(sb.editStyle);
+    const isMicrodrama = resolvedStyle === "microdrama";
+    const isHybrid = resolvedStyle === "hybrid";
     const resolvedSegments =
-      isMicrodrama || isHybrid ? inferMicrodramaShotDefaults(segments, sb.editStyle!) : segments;
+      isMicrodrama || isHybrid ? inferMicrodramaShotDefaults(segments, resolvedStyle) : segments;
     const defaultFlowSourceDur = isMicrodrama && options.durationSec === undefined ? 4 : durationSec;
     const safeDuration = clampOmniDuration(defaultFlowSourceDur, "ingredients");
     const timesOfDay = resolveSegmentTimesOfDay(resolvedSegments);
@@ -493,7 +495,7 @@ export function buildOmniClipPlans(
         isMicrodrama || isHybrid
           ? clampShotDuration(
               seg.durationSec,
-              sb.editStyle!,
+              resolvedStyle,
               seg.multiShotBeats ? Math.min(clipFlowDurationSec, 7.6) : shotMeta?.defaultDurationSec ?? 3.0,
             )
           : Number(seg.durationSec) > 0

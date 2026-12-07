@@ -1,6 +1,7 @@
 "use client";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
+  EditStyle,
   NmcProject,
   OmniAnimationMode,
   OmniResolution,
@@ -47,6 +48,7 @@ import {
   clampShotDuration,
   parseFlowDirectorPromptsResponse,
   planMicrodramaMergeTimeline,
+  resolveEditStyle,
   SHOT_TYPE_CATALOG,
   SHOT_TYPE_LIST,
 } from "@/lib/flowContinuity";
@@ -127,8 +129,35 @@ function base64DataUrlToBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: mime });
 }
 
-/** Extracts a crisp JPEG of the final visible frame (~0.14s before end) of a rendered MP4 for seamless clip-to-clip relay. */
-async function extractVideoLastFrameDataUrl(blob: Blob): Promise<string | null> {
+/**
+ * Computes the exact timestamp (in seconds) where Estafet Frame Akhir should capture
+ * the handoff frame so it matches the real edited cut point (`trimStartSec + playDurationSec - 0.08`)
+ * in Microdrama/Hybrid mode instead of grabbing a discarded raw tail frame at 8.0s.
+ */
+function computePlanRelayExtractTimeSec(
+  plan: OmniClipPlan | undefined,
+  seg: StorySegment | undefined,
+  editStyle: EditStyle,
+): number | undefined {
+  const trimStart = Math.max(0, Number(seg?.trimStartSec ?? plan?.trimStartSec) || 0);
+  const explicitDur = Number(seg?.durationSec);
+  const targetDur =
+    editStyle === "microdrama" || editStyle === "hybrid"
+      ? clampShotDuration(
+          Number.isFinite(explicitDur) && explicitDur > 0 ? explicitDur : plan?.targetTrimSec,
+          editStyle,
+          plan?.targetTrimSec ?? plan?.durationSec ?? 3.2,
+        )
+      : Number.isFinite(explicitDur) && explicitDur > 0
+        ? explicitDur
+        : undefined;
+  if (targetDur === undefined && trimStart <= 0.05) return undefined;
+  const playDur = targetDur ?? plan?.durationSec ?? 8;
+  return Math.max(0.12, trimStart + playDur - 0.08);
+}
+
+/** Extracts a crisp JPEG at the clip's exact cut-point (`targetTimeSec`) or final visible frame (~0.14s before end) for seamless clip-to-clip relay. */
+async function extractVideoLastFrameDataUrl(blob: Blob, targetTimeSec?: number): Promise<string | null> {
   if (typeof document === "undefined") return null;
   return new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
@@ -152,8 +181,12 @@ async function extractVideoLastFrameDataUrl(blob: Blob): Promise<string | null> 
     video.onerror = () => finish(null);
     video.onloadedmetadata = () => {
       const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+      const desired =
+        typeof targetTimeSec === "number" && Number.isFinite(targetTimeSec) && targetTimeSec > 0
+          ? Math.max(0, Math.min(Math.max(0, dur - 0.08), targetTimeSec))
+          : Math.max(0, dur - 0.14);
       try {
-        video.currentTime = Math.max(0, dur - 0.14);
+        video.currentTime = desired;
       } catch {
         finish(null);
       }
@@ -211,8 +244,9 @@ export default function AnimateStep({
   onBackToVo,
 }: AnimateStepProps) {
   const genreRule = getGenreRulebook(sb.genre);
-  const isHybrid = sb.editStyle === "hybrid";
-  const isMicrodrama = sb.editStyle === "microdrama";
+  const editStyle = resolveEditStyle(sb.editStyle);
+  const isHybrid = editStyle === "hybrid";
+  const isMicrodrama = editStyle === "microdrama";
   const [flowModel, setFlowModel] = useState<FlowConnectorVideoModel>(() => loadPreferredFlowModel());
   const mode: OmniAnimationMode = "ingredients";
   const [relayMode, setRelayMode] = useState<"same-location" | "all-clips" | "off">("same-location");
@@ -223,13 +257,13 @@ export default function AnimateStep({
   const clipLastFramesRef = useRef<Record<string, string>>({});
   clipLastFramesRef.current = clipLastFrames;
   const [durationSec, setDurationSec] = useState<number>(() =>
-    clampOmniDuration(sb.editStyle === "microdrama" ? 4 : 8, "ingredients"),
+    clampOmniDuration(editStyle === "microdrama" ? 4 : 8, "ingredients"),
   );
   const [resolution, setResolution] = useState<OmniResolution>("720p");
 
-  // Pro Cinema Post-Production Merger controls (Single Music Bed + Auto-Ducking + Burn-in Subtitles + L-Cut + Dip-to-Black)
+  // Pro Cinema Post-Production & Live Preview controls (Single Music Bed + Auto-Ducking + Burn-in Subtitles + L-Cut + Dip-to-Black)
   const [bgmMode, setBgmMode] = useState<"ambient-pad" | "upload" | "none">(() =>
-    sb.editStyle === "microdrama" || sb.editStyle === "hybrid" ? "ambient-pad" : "none",
+    editStyle === "microdrama" || editStyle === "hybrid" ? "ambient-pad" : "none",
   );
   const [bgmFileName, setBgmFileName] = useState("");
   const bgmArrayBufferRef = useRef<ArrayBuffer | null>(null);
@@ -238,6 +272,10 @@ export default function AnimateStep({
   const [enableLCut, setEnableLCut] = useState(true);
   const [enableDipBlack, setEnableDipBlack] = useState(true);
   const burnSubtitles = sb.burnSubtitles ?? (isMicrodrama || isHybrid);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewStatus, setPreviewStatus] = useState("");
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewStopRef = useRef<(() => void) | null>(null);
   const [clipsHydrated, setClipsHydrated] = useState(false);
   const pendingAutoFlowRunRef = useRef<{ segmentId: string | null } | null>(null);
 
@@ -435,9 +473,16 @@ export default function AnimateStep({
           }
           return next;
         });
-        // Pre-extract last frames in background so Estafet Seamless works even after browser reload
+        // Pre-extract cut-point frames in background so Estafet Seamless matches trimmed shots even after reload
+        const curStyle = resolveEditStyle(latestSbRef.current.editStyle);
+        const curSegs = getStoryboardSegments(latestSbRef.current);
         for (const item of items) {
-          void extractVideoLastFrameDataUrl(item.blob).then((frameUrl) => {
+          const matchedPlan = plansRef.current.find((p) => p.id === item.clipId);
+          const matchedSeg = matchedPlan?.segmentId
+            ? curSegs.find((s) => s.id === matchedPlan.segmentId)
+            : undefined;
+          const cutSec = computePlanRelayExtractTimeSec(matchedPlan, matchedSeg, curStyle);
+          void extractVideoLastFrameDataUrl(item.blob, cutSec).then((frameUrl) => {
             if (!active || !frameUrl) return;
             clipLastFramesRef.current = { ...clipLastFramesRef.current, [item.clipId]: frameUrl };
             setClipLastFrames((prev) => ({ ...prev, [item.clipId]: frameUrl }));
@@ -448,8 +493,23 @@ export default function AnimateStep({
       .finally(() => {
         if (active) setClipsHydrated(true);
       });
+
+    // Hydrate persisted custom BGM audio from IndexedDB so it survives page reloads on mobile/Orion
+    clipVideoDb
+      .getBgm(project.id)
+      .then(async (bgmRecord) => {
+        if (!active || !bgmRecord?.blob) return;
+        const buf = await bgmRecord.blob.arrayBuffer();
+        if (!active || buf.byteLength === 0) return;
+        bgmArrayBufferRef.current = buf;
+        setBgmFileName(bgmRecord.filename || "bgm-tersimpan.mp3");
+        setBgmMode("upload");
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
+      previewStopRef.current?.();
     };
   }, [project.id]);
 
@@ -478,8 +538,13 @@ export default function AnimateStep({
     setClipState(plan.id, nextState);
     persistClipRecord(plan, nextState);
 
-    // Extract exact final frame right away so the next clip in Estafet Seamless starts pixel-exact
-    const lastFrameUrl = await extractVideoLastFrameDataUrl(blob).catch(() => null);
+    // Extract exact cut-point frame right away so the next clip in Estafet Seamless starts pixel-exact
+    const curStyle = resolveEditStyle(latestSbRef.current.editStyle);
+    const matchedSeg = plan.segmentId
+      ? getStoryboardSegments(latestSbRef.current).find((s) => s.id === plan.segmentId)
+      : undefined;
+    const cutSec = computePlanRelayExtractTimeSec(plan, matchedSeg, curStyle);
+    const lastFrameUrl = await extractVideoLastFrameDataUrl(blob, cutSec).catch(() => null);
     if (lastFrameUrl) {
       clipLastFramesRef.current = { ...clipLastFramesRef.current, [plan.id]: lastFrameUrl };
       setClipLastFrames((prev) => ({ ...prev, [plan.id]: lastFrameUrl }));
@@ -715,12 +780,16 @@ export default function AnimateStep({
     const planIdx = plansRef.current.findIndex((p) => p.id === plan.id);
     const prevPlan = planIdx > 0 ? plansRef.current[planIdx - 1] : null;
 
-    // Estafet Seamless: Clip 2..N start from the pixel-exact LAST FRAME of Clip N-1 (same-location or all-clips mode)
+    // Estafet Seamless: Clip 2..N start from the pixel-exact cut-point frame of Clip N-1 (same-location or all-clips mode)
     let relayStartFrame: string | null = null;
     if (isClipRelayEligible(plan, Boolean(prevPlan)) && prevPlan) {
       relayStartFrame = clipLastFramesRef.current[prevPlan.id] ?? null;
       if (!relayStartFrame && clipStatesRef.current[prevPlan.id]?.blob) {
-        relayStartFrame = await extractVideoLastFrameDataUrl(clipStatesRef.current[prevPlan.id].blob!).catch(
+        const prevSeg = prevPlan.segmentId
+          ? getStoryboardSegments(latestSbRef.current).find((s) => s.id === prevPlan.segmentId)
+          : undefined;
+        const cutSec = computePlanRelayExtractTimeSec(prevPlan, prevSeg, editStyle);
+        relayStartFrame = await extractVideoLastFrameDataUrl(clipStatesRef.current[prevPlan.id].blob!, cutSec).catch(
           () => null,
         );
         if (relayStartFrame) {
@@ -1246,6 +1315,19 @@ export default function AnimateStep({
   const handlePatchSegmentMeta = (segmentId: string, patch: Partial<StorySegment>) => {
     const nextSegs = segments.map((s) => (s.id === segmentId ? { ...s, ...patch } : s));
     onPatchSb({ segments: nextSegs });
+    if (patch.durationSec !== undefined || patch.trimStartSec !== undefined) {
+      const updatedSeg = nextSegs.find((s) => s.id === segmentId);
+      const matchedPlan = plansRef.current.find((p) => p.segmentId === segmentId);
+      const clipBlob = matchedPlan ? clipStatesRef.current[matchedPlan.id]?.blob : undefined;
+      if (matchedPlan && clipBlob) {
+        const cutSec = computePlanRelayExtractTimeSec(matchedPlan, updatedSeg, editStyle);
+        void extractVideoLastFrameDataUrl(clipBlob, cutSec).then((frameUrl) => {
+          if (!frameUrl) return;
+          clipLastFramesRef.current = { ...clipLastFramesRef.current, [matchedPlan.id]: frameUrl };
+          setClipLastFrames((prev) => ({ ...prev, [matchedPlan.id]: frameUrl }));
+        });
+      }
+    }
   };
 
   const handleUploadBgm = async (file: File | null) => {
@@ -1256,37 +1338,71 @@ export default function AnimateStep({
       setBgmFileName(file.name);
       setBgmMode("upload");
       setGlobalError("");
-      setGlobalNotice(`Musik bed "${file.name}" terpasang. Auto-ducking otomatis mengecilkan musik saat dialog.`);
+      await clipVideoDb.putBgm(project.id, file, file.name).catch(() => {});
+      setGlobalNotice(
+        `Musik bed "${file.name}" terpasang & tersimpan lokal di browser. Auto-ducking otomatis mengecilkan musik saat dialog.`,
+      );
     } catch (err) {
       setGlobalError(`Gagal membaca berkas audio: ${(err as Error).message}`);
     }
   };
 
-  // Pro Cinema Merger: exact per-shot trimming (2-4.5s microdrama), real L-cut audio overlap,
-  // intentional 0.25s dip-to-black on location switches, single BGM bed with auto-ducking & mastering compressor,
-  // crisp bottom-third italic burn-in subtitles, optional episode stamp & end-card!
-  const handleMergeReadyClips = async () => {
-    if (readyClips.length < 2) return;
-    if (typeof MediaRecorder === "undefined") {
+  const handleClearBgm = async () => {
+    bgmArrayBufferRef.current = null;
+    setBgmFileName("");
+    setBgmMode(isMicrodrama || isHybrid ? "ambient-pad" : "none");
+    await clipVideoDb.delBgm(project.id).catch(() => {});
+    setGlobalNotice("Musik bed custom dihapus.");
+  };
+
+  // Unified Cinema Engine powering BOTH Live Cinema Preview (before export) and Pro Cinema 1080p Merger:
+  // - Exact per-shot trimming (2-4.5s microdrama / 8s multi-shot hybrid) synced to `video.currentTime` (zero drift)
+  // - iOS WebKit / Orion user-gesture pre-unlock for seamless Clip 2..N playback
+  // - Real L-cut audio overlap, intentional 0.25s dip-to-black on location switches
+  // - Single BGM bed with auto-ducking & mastering compressor, burn-in subtitles (honoring per-clip onset offset), episode badge & end-card!
+  const runCinemaSession = async (sessionMode: "preview" | "export") => {
+    const isExport = sessionMode === "export";
+    if (isExport && readyClips.length < 2) return;
+    if (!isExport && readyClips.length < 1) return;
+    if (isExport && typeof MediaRecorder === "undefined") {
       setGlobalError("Browser ini tidak mendukung penggabungan video (MediaRecorder tidak tersedia).");
       return;
     }
 
-    setMergingClips(true);
-    setGlobalError("");
-    setGlobalNotice(`Menyiapkan & preload ${readyClips.length} klip Google Flow (1080p Pro Cinema Merger)...`);
+    // Stop any running preview before starting export or restarting preview
+    previewStopRef.current?.();
+    previewStopRef.current = null;
 
-    const mergeW = sb.aspectRatio === "9:16" ? 1080 : 1920;
-    const mergeH = sb.aspectRatio === "9:16" ? 1920 : 1080;
-    const canvas = document.createElement("canvas");
+    if (isExport) {
+      setMergingClips(true);
+      setGlobalError("");
+      setGlobalNotice(`Menyiapkan & preload ${readyClips.length} klip Google Flow (1080p Pro Cinema Merger)...`);
+    } else {
+      setPreviewPlaying(true);
+      setPreviewStatus("Memuat preview cinema...");
+      setGlobalError("");
+    }
+
+    const mergeW = isExport ? (sb.aspectRatio === "9:16" ? 1080 : 1920) : sb.aspectRatio === "9:16" ? 540 : 960;
+    const mergeH = isExport ? (sb.aspectRatio === "9:16" ? 1920 : 1080) : sb.aspectRatio === "9:16" ? 960 : 540;
+    const canvas = isExport ? document.createElement("canvas") : previewCanvasRef.current ?? document.createElement("canvas");
     canvas.width = mergeW;
     canvas.height = mergeH;
     const ctx = canvas.getContext("2d");
     if (!ctx) {
-      setMergingClips(false);
-      setGlobalError("Canvas 2D tidak tersedia untuk penggabungan.");
+      if (isExport) {
+        setMergingClips(false);
+        setGlobalError("Canvas 2D tidak tersedia untuk penggabungan.");
+      } else {
+        setPreviewPlaying(false);
+        setPreviewStatus("");
+      }
       return;
     }
+
+    // Create AudioContext immediately inside the click gesture (critical for iOS Safari / Orion!)
+    const audioCtx = new AudioContext();
+    await audioCtx.resume().catch(() => {});
 
     const paintVideoFrame = (video: HTMLVideoElement): boolean => {
       if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
@@ -1328,7 +1444,7 @@ export default function AnimateStep({
         ctx.restore();
       }
 
-      // Crisp bottom-third italic white burn-in subtitles (honoring L-cut carryover across cuts!)
+      // Crisp bottom-third italic white burn-in subtitles (honoring L-cut carryover & onset offset!)
       if (burnSubtitles) {
         const activeSub = subtitles.find((s) => timelineSec >= s.startSec && timelineSec <= s.endSec);
         if (activeSub && activeSub.lines.length > 0) {
@@ -1340,7 +1456,7 @@ export default function AnimateStep({
           ctx.textBaseline = "middle";
           ctx.fillStyle = "#ffffff";
           ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
-          ctx.lineWidth = Math.max(3, Math.round(fontSize * 0.12));
+          ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.12));
           ctx.lineJoin = "round";
           ctx.shadowColor = "rgba(0, 0, 0, 0.82)";
           ctx.shadowBlur = 10;
@@ -1374,8 +1490,23 @@ export default function AnimateStep({
       }
     };
 
-    // 1. Preload ALL ready <video> elements BEFORE starting MediaRecorder (zero black-frame flash!)
+    // Off-screen 1x1 DOM container so iOS WebKit / Orion keeps media elements decode-active & gesture-unlockable
+    const unlockHost = document.createElement("div");
+    unlockHost.style.cssText =
+      "position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0.001;pointer-events:none;overflow:hidden;";
+    document.body.appendChild(unlockHost);
+
+    // 1. Preload ALL ready <video> elements BEFORE starting playback/recorder (zero black-frame flash!)
     const preloadedVideos: HTMLVideoElement[] = [];
+    let aborted = false;
+    let activeAbortClip: (() => void) | null = null;
+    if (!isExport) {
+      previewStopRef.current = () => {
+        aborted = true;
+        activeAbortClip?.();
+      };
+    }
+
     try {
       for (let i = 0; i < readyClips.length; i++) {
         const clipUrl = readyClips[i].state.blobUrl!;
@@ -1383,7 +1514,10 @@ export default function AnimateStep({
         vid.src = clipUrl;
         vid.preload = "auto";
         vid.playsInline = true;
+        vid.setAttribute("playsinline", "");
+        vid.setAttribute("webkit-playsinline", "");
         vid.crossOrigin = "anonymous";
+        unlockHost.appendChild(vid);
         await new Promise<void>((resolve, reject) => {
           const timer = window.setTimeout(() => reject(new Error(`Timeout memuat Klip ${i + 1} saat preload.`)), 15_000);
           const done = () => {
@@ -1403,14 +1537,53 @@ export default function AnimateStep({
         });
         preloadedVideos.push(vid);
       }
+
+      // iOS WebKit / Orion gesture pre-unlock: prime clip 1..N while user gesture is still warm so async playback isn't blocked
+      for (let i = 1; i < preloadedVideos.length; i++) {
+        const v = preloadedVideos[i];
+        try {
+          v.muted = true;
+          const p = v.play();
+          if (p) await p.catch(() => {});
+          v.pause();
+          v.currentTime = 0;
+        } catch {
+          // non-fatal
+        } finally {
+          v.muted = false;
+        }
+      }
     } catch (err) {
       preloadedVideos.forEach((v) => {
         v.pause();
         v.removeAttribute("src");
         v.load();
       });
-      setGlobalError(`Penggabungan klip gagal: ${(err as Error).message}`);
-      setMergingClips(false);
+      unlockHost.remove();
+      void audioCtx.close().catch(() => {});
+      if (isExport) {
+        setGlobalError(`Penggabungan klip gagal: ${(err as Error).message}`);
+        setMergingClips(false);
+      } else {
+        setGlobalError(`Preview cinema gagal: ${(err as Error).message}`);
+        setPreviewPlaying(false);
+        setPreviewStatus("");
+        previewStopRef.current = null;
+      }
+      return;
+    }
+
+    if (aborted) {
+      preloadedVideos.forEach((v) => {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      });
+      unlockHost.remove();
+      void audioCtx.close().catch(() => {});
+      setPreviewPlaying(false);
+      setPreviewStatus("");
+      previewStopRef.current = null;
       return;
     }
 
@@ -1442,19 +1615,20 @@ export default function AnimateStep({
           transitionOut: effectiveTransition,
           lCutTailSec: enableLCut ? segBase.lCutTailSec ?? plan.lCutTailSec : 0,
         },
-        sourceDurationSec: Number.isFinite(preloadedVideos[idx].duration) && preloadedVideos[idx].duration > 0
-          ? preloadedVideos[idx].duration
-          : plan.durationSec,
+        sourceDurationSec:
+          Number.isFinite(preloadedVideos[idx].duration) && preloadedVideos[idx].duration > 0
+            ? preloadedVideos[idx].duration
+            : plan.durationSec,
         isLocationChangeAfter: enableDipBlack && isLocationChangeAfter,
       };
     });
 
     const timeline = planMicrodramaMergeTimeline(mergeInputs, {
-      editStyle: sb.editStyle ?? "classic",
+      editStyle,
       dipDurationSec: 0.25,
     });
 
-    // Seek Clip 0 to its trimStartSec and paint real first frame before starting recorder
+    // Seek Clip 0 to its trimStartSec and paint real first frame before starting
     if (timeline.clips[0] && timeline.clips[0].trimStartSec > 0.05) {
       await new Promise<void>((resolve) => {
         const v0 = preloadedVideos[0];
@@ -1467,17 +1641,18 @@ export default function AnimateStep({
     drawCinemaOverlays(0, timeline.subtitles, 0, timeline.clips.length === 1, 0);
 
     // 3. Build WebAudio Mastering Bus (Compressor + Ceiling Limiter + Auto-Ducked Single Continuous BGM Bed)
-    const audioCtx = new AudioContext();
-    await audioCtx.resume().catch(() => {});
-    const audioDest = audioCtx.createMediaStreamDestination();
-
+    const audioDest = isExport ? audioCtx.createMediaStreamDestination() : null;
     const masterComp = audioCtx.createDynamicsCompressor();
     masterComp.threshold.setValueAtTime(-14, audioCtx.currentTime);
     masterComp.knee.setValueAtTime(10, audioCtx.currentTime);
     masterComp.ratio.setValueAtTime(3.5, audioCtx.currentTime);
     masterComp.attack.setValueAtTime(0.005, audioCtx.currentTime);
     masterComp.release.setValueAtTime(0.12, audioCtx.currentTime);
-    masterComp.connect(audioDest);
+    if (audioDest) {
+      masterComp.connect(audioDest);
+    } else {
+      masterComp.connect(audioCtx.destination);
+    }
 
     // Optional continuous background music bed with smooth auto-ducking across the whole timeline
     const bgmStopCallbacks: Array<() => void> = [];
@@ -1554,44 +1729,53 @@ export default function AnimateStep({
       }
     }
 
-    const videoStream = canvas.captureStream(30);
-    const combinedStream = new MediaStream([
-      ...videoStream.getVideoTracks(),
-      ...audioDest.stream.getAudioTracks(),
-    ]);
-
-    const preferredMimes = [
-      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
-      "video/mp4",
-      "video/webm;codecs=vp9,opus",
-      "video/webm",
-    ];
-    const mime = preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) ?? "video/webm";
-    const isMp4 = mime.startsWith("video/mp4");
-    const recorder = new MediaRecorder(combinedStream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
-    const chunks: BlobPart[] = [];
-    recorder.ondataavailable = (ev) => {
-      if (ev.data.size > 0) chunks.push(ev.data);
-    };
-
-    const donePromise = new Promise<Blob>((resolve) => {
-      recorder.onstop = () => resolve(new Blob(chunks, { type: isMp4 ? "video/mp4" : "video/webm" }));
-    });
-
-    recorder.start();
+    let recorder: MediaRecorder | null = null;
+    let isMp4 = false;
+    let donePromise: Promise<Blob> | null = null;
+    if (isExport && audioDest) {
+      const videoStream = canvas.captureStream(30);
+      const combinedStream = new MediaStream([
+        ...videoStream.getVideoTracks(),
+        ...audioDest.stream.getAudioTracks(),
+      ]);
+      const preferredMimes = [
+        "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+        "video/mp4",
+        "video/webm;codecs=vp9,opus",
+        "video/webm",
+      ];
+      const mime = preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) ?? "video/webm";
+      isMp4 = mime.startsWith("video/mp4");
+      recorder = new MediaRecorder(combinedStream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+      donePromise = new Promise<Blob>((resolve) => {
+        recorder!.onstop = () => resolve(new Blob(chunks, { type: isMp4 ? "video/mp4" : "video/webm" }));
+      });
+      recorder.start();
+    }
 
     const activeLCutTimers: number[] = [];
 
     try {
       const fadeSec = 0.055;
       for (let i = 0; i < timeline.clips.length; i++) {
+        if (aborted) break;
         const tClip = timeline.clips[i];
         const prevClip = i > 0 ? timeline.clips[i - 1] : undefined;
         const video = preloadedVideos[i];
         const isLast = i === timeline.clips.length - 1;
-        setGlobalNotice(
-          `Menggabungkan shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${tClip.lCutAudioOverhangSec > 0 ? " · L-Cut" : ""}${tClip.dipBlackOutSec > 0 ? " · Dip Hitam" : ""})...`,
-        );
+        if (isExport) {
+          setGlobalNotice(
+            `Menggabungkan shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${tClip.lCutAudioOverhangSec > 0 ? " · L-Cut" : ""}${tClip.dipBlackOutSec > 0 ? " · Dip Hitam" : ""})...`,
+          );
+        } else {
+          setPreviewStatus(
+            `Preview Shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${tClip.lCutAudioOverhangSec > 0 ? " · L-Cut" : ""})`,
+          );
+        }
 
         if (i > 0 && tClip.trimStartSec > 0.05) {
           await new Promise<void>((resolve) => {
@@ -1617,7 +1801,8 @@ export default function AnimateStep({
 
           let raf = 0;
           let finished = false;
-          const startedPerf = performance.now();
+          let startedPerf = performance.now();
+          let lastUiTick = 0;
           const dipInHalf = prevClip && prevClip.dipBlackOutSec > 0 ? prevClip.dipBlackOutSec / 2 : 0;
           const dipOutHalf = tClip.dipBlackOutSec > 0 ? tClip.dipBlackOutSec / 2 : 0;
 
@@ -1625,7 +1810,7 @@ export default function AnimateStep({
             if (finished) return;
             finished = true;
             cancelAnimationFrame(raf);
-            if (keepAudioForLCut && tClip.lCutAudioOverhangSec > 0.05 && !isLast) {
+            if (!aborted && keepAudioForLCut && tClip.lCutAudioOverhangSec > 0.05 && !isLast) {
               // REAL L-CUT: visual cuts immediately to next shot while this clip's dialogue tail smoothly finishes underneath!
               const overhang = tClip.lCutAudioOverhangSec;
               const tNow = audioCtx.currentTime;
@@ -1655,13 +1840,31 @@ export default function AnimateStep({
                 // ignore
               }
             }
+            activeAbortClip = null;
             resolve();
           };
 
+          activeAbortClip = () => finishVisualClip(false);
+
           const drawLoop = () => {
-            if (finished) return;
-            const elapsed = (performance.now() - startedPerf) / 1000;
+            if (finished || aborted) {
+              finishVisualClip(false);
+              return;
+            }
+            // Zero-drift clock: lock elapsed time to actual video playback position (`video.currentTime - trimStartSec`)
+            const mediaElapsed = Number.isFinite(video.currentTime)
+              ? Math.max(0, video.currentTime - tClip.trimStartSec)
+              : 0;
+            const perfElapsed = (performance.now() - startedPerf) / 1000;
+            const elapsed = mediaElapsed > 0.02 ? mediaElapsed : perfElapsed;
             const globalTime = tClip.timelineStartSec + Math.min(elapsed, tClip.playDurationSec);
+
+            if (!isExport && performance.now() - lastUiTick > 180) {
+              lastUiTick = performance.now();
+              setPreviewStatus(
+                `Shot ${i + 1}/${timeline.clips.length} · ${globalTime.toFixed(1)}s / ${timeline.totalDurationSec.toFixed(1)}s`,
+              );
+            }
 
             // Calculate intentional dip-to-black alpha (ONLY on location transitions!)
             let dipAlpha = 0;
@@ -1688,9 +1891,10 @@ export default function AnimateStep({
           };
           video.onerror = () => {
             finishVisualClip(false);
-            reject(new Error(`Gagal membaca Klip ${i + 1} saat penggabungan.`));
+            reject(new Error(`Gagal membaca Klip ${i + 1} saat ${isExport ? "penggabungan" : "preview"}.`));
           };
           video.onplay = () => {
+            startedPerf = performance.now();
             paintVideoFrame(video);
             raf = requestAnimationFrame(drawLoop);
           };
@@ -1701,18 +1905,20 @@ export default function AnimateStep({
         });
       }
 
-      if (recorder.state !== "inactive") recorder.stop();
-      const mergedBlob = await donePromise;
-      const slug =
-        (project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen") +
-        `-microdrama-cinema.${isMp4 ? "mp4" : "webm"}`;
-      downloadBlob(mergedBlob, slug);
-      setGlobalNotice(
-        `Video Pro Cinema 1080p (${timeline.clips.length} shot · ${timeline.totalDurationSec.toFixed(1)} dtk · ${isMp4 ? "MP4" : "WebM"}) berhasil diunduh!`,
-      );
+      if (isExport && recorder && donePromise) {
+        if (recorder.state !== "inactive") recorder.stop();
+        const mergedBlob = await donePromise;
+        const slug =
+          (project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen") +
+          `-microdrama-cinema.${isMp4 ? "mp4" : "webm"}`;
+        downloadBlob(mergedBlob, slug);
+        setGlobalNotice(
+          `Video Pro Cinema 1080p (${timeline.clips.length} shot · ${timeline.totalDurationSec.toFixed(1)} dtk · ${isMp4 ? "MP4" : "WebM"}) berhasil diunduh!`,
+        );
+      }
     } catch (err) {
-      if (recorder.state !== "inactive") recorder.stop();
-      setGlobalError(`Penggabungan klip gagal: ${(err as Error).message}`);
+      if (recorder && recorder.state !== "inactive") recorder.stop();
+      setGlobalError(`${isExport ? "Penggabungan klip" : "Preview cinema"} gagal: ${(err as Error).message}`);
     } finally {
       activeLCutTimers.forEach((t) => window.clearTimeout(t));
       bgmStopCallbacks.forEach((fn) => fn());
@@ -1721,10 +1927,27 @@ export default function AnimateStep({
         v.removeAttribute("src");
         v.load();
       });
+      unlockHost.remove();
       void audioCtx.close().catch(() => {});
-      setMergingClips(false);
+      if (isExport) {
+        setMergingClips(false);
+      } else {
+        setPreviewPlaying(false);
+        setPreviewStatus("");
+        previewStopRef.current = null;
+      }
     }
   };
+
+  const handleToggleCinemaPreview = () => {
+    if (previewPlaying) {
+      previewStopRef.current?.();
+      return;
+    }
+    void runCinemaSession("preview");
+  };
+
+  const handleMergeReadyClips = () => runCinemaSession("export");
 
   const handleDownloadSrt = () => {
     const srt = buildFlowSegmentsSrt(segments, safeDuration);
@@ -1960,9 +2183,21 @@ export default function AnimateStep({
                   </h3>
                 </div>
                 <div className="actionGroup">
-                  <span className="metaTag mono">
-                    Klip {Math.min(playlistIdx + 1, readyClips.length)} / {readyClips.length}
+                  <span className="metaTag mono" data-tone={previewPlaying ? "ok" : undefined}>
+                    {previewPlaying
+                      ? previewStatus || "Memutar Preview Cinema..."
+                      : `Klip ${Math.min(playlistIdx + 1, readyClips.length)} / ${readyClips.length}`}
                   </span>
+                  <button
+                    type="button"
+                    className={`btn btnSm ${previewPlaying ? "btnDanger" : ""}`}
+                    disabled={mergingClips}
+                    onClick={handleToggleCinemaPreview}
+                    title="Putar preview langsung hasil potongan microdrama/hybrid lengkap dengan L-cut, dip hitam, musik bed auto-duck, subtitle burn-in, badge episode, dan end-card sebelum ekspor 1080p"
+                  >
+                    <PlayIcon size={13} />
+                    <span>{previewPlaying ? "Stop Preview" : "Preview Cinema"}</span>
+                  </button>
                   <button
                     type="button"
                     className="btn btnSm"
@@ -1990,12 +2225,18 @@ export default function AnimateStep({
               </div>
 
               <div className="omniReelStage">
+                <canvas
+                  ref={previewCanvasRef}
+                  className="omniVideoPlayer"
+                  style={{ display: previewPlaying ? "block" : "none" }}
+                />
                 <video
                   key={readyClips[Math.min(playlistIdx, readyClips.length - 1)]?.state.blobUrl}
                   src={readyClips[Math.min(playlistIdx, readyClips.length - 1)]?.state.blobUrl}
                   controls
                   playsInline
                   className="omniVideoPlayer"
+                  style={{ display: previewPlaying ? "none" : "block" }}
                   onEnded={() => {
                     if (playlistIdx + 1 < readyClips.length) {
                       setPlaylistIdx(playlistIdx + 1);
@@ -2060,6 +2301,19 @@ export default function AnimateStep({
                     <UploadIcon size={12} />
                     <span>{bgmFileName ? "Ganti BGM" : "Upload BGM"}</span>
                   </button>
+
+                  {bgmFileName ? (
+                    <button
+                      type="button"
+                      className="btn btnGhost btnSm"
+                      disabled={mergingClips}
+                      onClick={() => void handleClearBgm()}
+                      title="Hapus file BGM tersimpan dari proyek ini"
+                    >
+                      <TrashIcon size={12} />
+                      <span>Hapus BGM</span>
+                    </button>
+                  ) : null}
 
                   {bgmMode !== "none" ? (
                     <label className="inlineControl">
@@ -2133,8 +2387,15 @@ export default function AnimateStep({
                   <button
                     key={item.plan.id}
                     type="button"
-                    className={i === Math.min(playlistIdx, readyClips.length - 1) ? "btn btnPrimary btnSm" : "btn btnSm"}
-                    onClick={() => setPlaylistIdx(i)}
+                    className={
+                      !previewPlaying && i === Math.min(playlistIdx, readyClips.length - 1)
+                        ? "btn btnPrimary btnSm"
+                        : "btn btnSm"
+                    }
+                    onClick={() => {
+                      previewStopRef.current?.();
+                      setPlaylistIdx(i);
+                    }}
                   >
                     Klip {i + 1}: {item.plan.label.slice(0, 28)}
                   </button>
@@ -2253,7 +2514,7 @@ export default function AnimateStep({
                 </div>
                 <p className="fieldHint" style={{ margin: 0 }}>
                   Otomatis beralih ke mode <strong>Video (Veo · Ingredients to Video · 1–3 Aset · x1)</strong>, upload
-                  aset 1x lalu ganti prompt per segmen lewat ekstensi <strong>v2.9.3</strong>, otomatis kembali ke
+                  aset 1x lalu ganti prompt per segmen lewat ekstensi <strong>v2.9.4</strong>, otomatis kembali ke
                   nmcGen untuk memasang MP4 secara bertahap (chunked), lalu melanjutkan klip berikutnya dalam antrean.
                 </p>
               </section>
@@ -2418,7 +2679,7 @@ export default function AnimateStep({
                                   const v = parseFloat(e.target.value);
                                   if (Number.isFinite(v)) {
                                     handlePatchSegmentMeta(segObj.id, {
-                                      durationSec: clampShotDuration(v, sb.editStyle ?? "classic", plan.durationSec),
+                                      durationSec: clampShotDuration(v, editStyle, plan.durationSec),
                                     });
                                   }
                                 }}
@@ -2427,6 +2688,38 @@ export default function AnimateStep({
                                 s
                               </span>
                             </label>
+                            {!segObj.visualOnly && ((plan.voWords ?? 0) > 0 || segObj.subtitleOffsetSec !== undefined) ? (
+                              <label
+                                className="inlineControl"
+                                title="Jeda awal munculnya subtitle burn-in & .srt (detik dari awal shot) agar tepat saat karakter mulai berbicara"
+                              >
+                                <span className="fieldLabel mono" style={{ fontSize: 11 }}>
+                                  Sub:
+                                </span>
+                                <input
+                                  aria-label={`Offset Subtitle Klip ${idx + 1}`}
+                                  type="number"
+                                  step={0.1}
+                                  min={0}
+                                  max={4}
+                                  className="input inputSm mono"
+                                  style={{ width: 58, fontSize: 11.5 }}
+                                  value={segObj.subtitleOffsetSec ?? 0.12}
+                                  disabled={flowBridgeQueueRunning}
+                                  onChange={(e) => {
+                                    const v = parseFloat(e.target.value);
+                                    if (Number.isFinite(v)) {
+                                      handlePatchSegmentMeta(segObj.id, {
+                                        subtitleOffsetSec: Math.max(0, Math.min(4, Math.round(v * 100) / 100)),
+                                      });
+                                    }
+                                  }}
+                                />
+                                <span className="fieldLabel mono" style={{ fontSize: 11 }}>
+                                  s
+                                </span>
+                              </label>
+                            ) : null}
                             <select
                               aria-label={`Transisi Keluar Klip ${idx + 1}`}
                               className="select inputSm"

@@ -156,7 +156,10 @@ const VIOLENCE_AND_SAFETY_RULES: PolicyRule[] = [
   },
   {
     tag: "violence-blood",
-    pattern: /\b(?:bloodstained|blood-?soaked|bloody|bleeding|bleeds?|blood|gore|gory|berdarah|darah)\b/gi,
+    // Protect non-violent idioms ("ikatan darah", "tekanan darah", "darah daging", "bloodline", "blood pressure", "blood test")
+    // while strictly rewriting graphic bleeding/gore terms.
+    pattern:
+      /(?<!\b(?:ikatan|hubungan|tekanan|donor|tes|cek|golongan|tumpah|satu)\s)\b(?:bloodstained|blood-?soaked|bloody|bleeding|bleeds?|gore|gory|berdarah|darah\s+(?:segar|mengalir|kental|berceceran)|berlumuran\s+darah|genangan\s+darah|cipratan\s+darah|tetesan\s+darah|blood(?!line|s?\s*(?:pressure|test|type|relation|donor|sugar))|darah(?!\s+(?:daging|tinggi|rendah|muda|biru|sehat)))\b/gi,
     replacement: "sweat and chalk dust",
   },
   {
@@ -166,7 +169,7 @@ const VIOLENCE_AND_SAFETY_RULES: PolicyRule[] = [
   },
   {
     tag: "violence-lethal",
-    pattern: /\b(?:stab(?:s|bing|bed)?|slash(?:es|ing|ed)?|chok(?:es|ing|ed|e)|strangl(?:es|ing|ed|e)|tortur(?:es|ing|ed|e)|mutilat(?:es|ing|ed|e)|murder(?:s|ing|ed)?|kill(?:s|ing|ed)?|assassinate(?:s|d)?|suicide|self-?harm|membunuh|bunuh|menusuk|tusuk|mencekik|cekik)\b/gi,
+    pattern: /\b(?:stab(?:s|bing|bed)?|slash(?:es|ing|ed)?|chok(?:es|ing|ed|e)|strangl(?:es|ing|ed|e)|tortur(?:es|ing|ed|e)|mutilat(?:es|ing|ed|e)|murder(?:s|ing|ed)?|kill(?:s|ing|ed)?|assassinate(?:s|d)?|suicide|self-?harm|membunuh|bunuh|menusuk|tusuk|menikam|tikam|menggorok|mencekik|cekik)\b/gi,
     replacement: "dramatic choreographed confrontation",
   },
   {
@@ -176,12 +179,16 @@ const VIOLENCE_AND_SAFETY_RULES: PolicyRule[] = [
   },
   {
     tag: "violence-weapon",
-    pattern: /\b(?:handguns?|pistols?|rifles?|shotguns?|machine\s+guns?|firearms?|switchblades?|machetes?|daggers?|knife\s+attack|shoot(?:s|ing)?\s+at|tembak|menembak|pisau)\b/gi,
+    // Protect innocent domestic kitchen knives ("pisau dapur", "pisau roti", "kitchen knife", "chef's knife");
+    // strictly rewrite firearms, combat blades, and bare/violent knife usage.
+    pattern:
+      /\b(?:handguns?|pistols?|rifles?|shotguns?|machine\s+guns?|firearms?|switchblades?|machetes?|daggers?|knife\s+attack|shoot(?:s|ing)?\s+at|tembak|menembak|menodong(?:kan)?\s+pisau|mengacungkan\s+pisau)\b|(?<!\b(?:kitchen|butter|bread|chef'?s?|paring|steak|carving|fruit|table|utility|craft|palette)\s)\bkni(?:fe|ves)\b|\bpisau\b(?!\s+(?:dapur|roti|buah|mentega|kue|cukur))/gi,
     replacement: "wooden training bo staff",
   },
   {
     tag: "violence-fight-bare",
-    pattern: /\b(?:fights?|fighting)\b/gi,
+    // Protect emotional/figurative expressions ("fighting back tears", "fight off sleep", "fighting for breath").
+    pattern: /\b(?:fights?|fighting)(?!\s+(?:back\s+tears|tears|off\s+sleep|sleep|the\s+urge|for\s+(?:breath|air)))\b/gi,
     replacement: "martial arts sparring",
   },
   {
@@ -285,10 +292,11 @@ export function sanitizePromptForFlowPolicy(
  * Detects Google Flow (Veo / Nano Banana) & Gemini policy / safety rejection messages
  * (including "violate our policies about generating prominent people" and refund notices).
  */
-export function isFlowPolicyRejectionError(errorText: string | undefined): boolean {
+export function isFlowPolicyRejectionError(errorText: string | undefined, code?: string): boolean {
+  if (code === "POLICY_REJECTED") return true;
   const txt = String(errorText || "");
   if (!txt.trim()) return false;
-  return /violate(?:s|d)?\s+(?:our\s+)?polic|prominent\s+people|generating\s+prominent|safety\s+polic|content\s+polic|blocked\s+by\s+safety|safety\s+filter|prohibited\s+content|PROHIBITED_CONTENT|IMAGE_SAFETY|HARM_CATEGORY|refunded\s+for\s+this\s+generation|depicting\s+real\s+people|public\s+figures?|policy\s+violation|melanggar\s+kebijakan/i.test(
+  return /violate(?:s|d)?\s+(?:our\s+)?polic|prominent\s+people|generating\s+prominent|safety\s+polic|content\s+polic|blocked\s+by\s+safety|safety\s+filter|prohibited\s+content|PROHIBITED_CONTENT|IMAGE_SAFETY|HARM_CATEGORY|refunded\s+for\s+this\s+generation|depicting\s+real\s+people|public\s+figures?|policy\s+violation|unable\s+to\s+generate|couldn'?t\s+generate|can'?t\s+(?:generate|create)\s+image|tidak\s+dapat\s+membuat\s+gambar|melanggar\s+kebijakan/i.test(
     txt,
   );
 }

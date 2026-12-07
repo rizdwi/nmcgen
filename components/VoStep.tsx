@@ -19,6 +19,7 @@ import {
   isSameLocation,
   parseVoExtractionResponse,
   reconcileVoiceCast,
+  resolveEditStyle,
   voBudgetStatus,
 } from "@/lib/flowContinuity";
 import {
@@ -66,8 +67,9 @@ export default function VoStep({
   const [showScriptSnippet, setShowScriptSnippet] = useState(true);
 
   const segments = useMemo(() => getStoryboardSegments(sb), [sb]);
-  const isHybrid = sb.editStyle === "hybrid";
-  const isMicrodrama = sb.editStyle === "microdrama";
+  const editStyle = resolveEditStyle(sb.editStyle);
+  const isHybrid = editStyle === "hybrid";
+  const isMicrodrama = editStyle === "microdrama";
   const defaultClipBudgetSec = isMicrodrama ? 4 : TARGET_FLOW_CLIP_SEC;
   const genreRule = getGenreRulebook(sb.genre);
   const voiceCast = useMemo(
@@ -134,7 +136,7 @@ export default function VoStep({
         storySpine: sb.storySpine,
         genre: sb.genre,
         genreLabel: genreRule.label,
-        editStyle: sb.editStyle,
+        editStyle,
       });
       const res = await callAi(textProfile, "text", built);
       if (res.discovered) onSyncDiscoveredModels(textProfile.id, res.discovered);

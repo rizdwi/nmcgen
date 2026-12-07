@@ -30,6 +30,7 @@ import {
 import {
   inferMicrodramaShotDefaults,
   isSameLocation,
+  resolveEditStyle,
   SHOT_TYPE_CATALOG,
 } from "@/lib/flowContinuity";
 import CharacterAnchorModal, { type CharacterAnchorSaveDraft } from "./CharacterAnchorModal";
@@ -124,7 +125,7 @@ export default function ScriptStep({
   }, [anchorModalOpen]);
 
   const activeGenre: StoryGenre = sb.genre ?? "umum";
-  const editStyle: EditStyle = sb.editStyle ?? "hybrid";
+  const editStyle: EditStyle = resolveEditStyle(sb.editStyle);
   const isHybrid = editStyle === "hybrid";
   const isMicrodrama = editStyle === "microdrama";
   const genreRule = getGenreRulebook(activeGenre);
@@ -211,6 +212,7 @@ export default function ScriptStep({
       targetPanels: clampTargetPanels(s.targetPanels),
     }));
     onPatchSb({
+      editStyle,
       segments: normalized,
       scriptText: formatSegmentsToScript(normalized),
       scriptApproved: false,
@@ -245,6 +247,7 @@ export default function ScriptStep({
     const { storySpine: parsedSpine, continuityNotes: parsedContinuity, cleanScript } = extractStorySpineFromScript(value);
     const parsed = parseScriptIntoSegments(cleanScript, segments, 2);
     onPatchSb({
+      editStyle,
       scriptText: value,
       ...(parsedSpine ? { storySpine: parsedSpine } : {}),
       ...(parsedContinuity ? { continuityNotes: parsedContinuity } : {}),
@@ -462,7 +465,7 @@ export default function ScriptStep({
       });
       if (finalized.notAScript) {
         setError(
-          `AI tidak mengembalikan format SEGMEN 1–${targetSegments} (kemungkinan prompt terpotong di tab Gemini Web). Pastikan ekstensi nmcGen Bridge sudah v2.9.3 atau refresh halaman lalu klik Generate sekali lagi.`,
+          `AI tidak mengembalikan format SEGMEN 1–${targetSegments} (kemungkinan prompt terpotong di tab Gemini Web). Pastikan ekstensi nmcGen Bridge sudah v2.9.4 atau refresh halaman lalu klik Generate sekali lagi.`,
         );
         return;
       }
@@ -567,7 +570,7 @@ export default function ScriptStep({
       });
       if (finalized.notAScript) {
         setError(
-          `AI tidak mengembalikan format SEGMEN 1–${targetSegments}. Pastikan tab Gemini Web bersih & ekstensi sudah v2.9.3 lalu ulangi.`,
+          `AI tidak mengembalikan format SEGMEN 1–${targetSegments}. Pastikan tab Gemini Web bersih & ekstensi sudah v2.9.4 lalu ulangi.`,
         );
         return;
       }
