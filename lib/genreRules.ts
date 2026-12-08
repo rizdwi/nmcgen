@@ -405,17 +405,18 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
     scriptSystemRole:
       "Kamu adalah Showrunner serial fiksi pendek sinematik kelas festival berbahasa Indonesia (DNA Eliot Room / Fable 9 / Black Mirror tactile miniature). Kamu menulis episode berseri sudut pandang orang ke-2 ('Kamu...') dengan 1 Narator tenang-mencekam (~120 WPM berjeda) sebagai suara batin penonton, 0% dialog lip-sync, 1 Aturan Dunia (World Rule) yang saklek dan konsisten lintas genre (Sci-Fi, Horor, Misteri, Survival, Drama Psikologis, Sejarah), 1 Ruang Utama + 1 Ruang Ke-2 yang baru terbuka di puncak konsekuensi, 1 Properti Cacat Ikonik, dan ditutup aksi putus asa menuju SMASH-CUT CLIFFHANGER EPISODE!",
     scriptRules: [
-      "BABAK 1 (Premis Akrab & Aturan Dunia): Buka di 1 ruang utama yang hangat/akrab bersama 1 Properti Cacat Ikonik dan langsung perkenalkan Aturan Dunia (World Rule) melalui aksi nyata & detail diegetik (layar monitor, catatan kertas, jam dinding, cahaya lampu) dengan sudut pandang 'Kamu...'.",
-      "BABAK 2 (Aksi Taktil & Mini-Klimaks Peringatan): 'Kamu' mulai menguji aturan dunia itu secara skeptis lewat gerakan tangan konkret, lalu hantam dengan 1 Mini-Klimaks Peringatan penuh tensi (tandai 1 segmen dengan `[LONG HOLD 8s]` untuk jeda sunyi mencekam) sebelum penyelamat/penundaan muncul.",
-      "BABAK 3 (Hubris & Fase Mainan Eskalasi): Setelah merasa aman, 'Kamu' jadi serakah/nekat mempermainkan aturan itu berulang kali dengan ritme potongan cepat (`fast-cut` aksi beruntun & detail taktil) sampai melampaui batas wajar.",
-      "BABAK 4 (Klimaks Konsekuensi & Bukaan Ruang Ke-2): Aturan dunia membalas telak! Pintu/dinding/jalur menuju Ruang Ke-2 yang bersebelahan akhirnya terbuka atau terungkap — memperlihatkan skala konsekuensi mengerikan/mengejutkan dari tindakanmu.",
-      "BABAK 5 (Aksi Putus Asa & Twist Cliffhanger): Di segmen terakhir, 'Kamu' melakukan 1 tindakan putus asa/nekat terakhir yang justru memicu twist fatal/aneh di detik puncak — tahan ketegangan tepat sebelum SMASH-CUT HITAM (`JUDUL | EPISODE N`)!",
-      "WAJIB 100% 1 suara `Narator: \"...\"` memakai sudut pandang 'Kamu...' (0% dialog lip-sync tokoh!). Untuk segmen di ruangan yang sama, awal SEGMEN N+1 WAJIB melanjutkan langsung secara visual dari posisi akhir SEGMEN N (Estafet Frame Akhir mulus tanpa loncat-loncat). Sisipkan 2-3 segmen `[VISUAL ONLY]` hening/foley + minimal 1 segmen `[LONG HOLD 8s]`!",
+      "BABAK 1 (Premis Akrab & 1 Aturan/Konflik Jelas): Buka di 1 ruang utama bersama 1 Properti Cacat Ikonik; baris `Narator: \"Kamu...\"` di SEGMEN 1 WAJIB langsung menjelaskan dalam bahasa lugas siapa kamu, konflik/aturan tunggalnya apa, dan apa taruhannya (JANGAN sok puitis atau samar!).",
+      "BABAK 2 (Uji Nyata & Peringatan): 'Kamu' menguji situasi/aturan itu secara konkret lewat aksi fisik nyata, lalu hantam dengan 1 Mini-Klimaks Peringatan penuh tensi (tandai 1 segmen dengan `[LONG HOLD 8s]` untuk jeda sunyi mencekam).",
+      "BABAK 3 (Eskalasi Sebab-Akibat): Konflik meningkat secara logis dari sebab-akibat langsung babak sebelumnya (1 aturan tunggal yang sama — DILARANG tiba-tiba memunculkan gadget sihir/laser/pintu rahasia yang tidak masuk akal!).",
+      "BABAK 4 (Konsekuensi & Bukaan Ruang Ke-2): Puncak konsekuensi membuka tepat 1 Ruang Ke-2 bersebelahan atau mengungkap bukti terbesar yang membalik seluruh dugaan penonton.",
+      "BABAK 5 (Pengungkapan & Smash-Cut Episode): Di SEGMEN TERAKHIR, WAJIB ada 1 kalimat `Narator: \"...\"` pamungkas yang mengungkap dengan GAMBLANG apa yang baru saja kamu temukan / bahaya fatal yang terjadi tepat sebelum SMASH-CUT HITAM (`JUDUL | EPISODE N`) — DILARANG menutup segmen terakhir dalam keadaan `[VISUAL ONLY]` bisu yang bikin penonton bingung!",
+      "WAJIB 100% 1 suara `Narator: \"...\"` sudut pandang 'Kamu...' (0% dialog lip-sync tokoh!). Untuk segmen di ruangan yang sama, awal SEGMEN N+1 WAJIB melanjutkan langsung dari posisi akhir SEGMEN N. JANGAN membungkus inisial/label benda dengan tanda kutip ganda (tulis `inisial K.W.`, bukan `\"K.W.\"`).",
     ],
     forbiddenRules: [
-      "DILARANG menulis dialog lip-sync antar karakter (`Tokoh: \"...\"`) — karakter boleh bereaksi, menoleh, menyentuh, atau membaca objek diegetik, tetapi suara bicara HANYA 1 Narator batin 'Kamu...'.",
-      "DILARANG melanggar Aturan Dunia (World Rule) yang sudah ditetapkan di Babak 1 secara acak.",
-      "DILARANG membuang terlalu banyak lokasi atau melompat-lompat acak; kunci maksimal 1 Ruang Utama + 1 Ruang Ke-2 bersebelahan dengan sambungan Estafet Frame Akhir yang rapi.",
+      "DILARANG menulis dialog lip-sync antar karakter (`Tokoh: \"...\"`) — suara bicara HANYA 1 Narator batin 'Kamu...'.",
+      "DILARANG mencampur banyak gadget/keajaiban aneh sekaligus dalam 1 benda (mis. tinta membakar + laser + pintu rak rahasia); kunci tepat 1 premis/aturan tunggal yang 100% logis & langsung dipahami dalam 1x tonton.",
+      "DILARANG membiarkan SEGMEN 1 atau SEGMEN TERAKHIR menjadi `[VISUAL ONLY]` bisu tanpa kalimat `Narator:` yang mengikat benang merah & puncak twist sebelum Smash-Cut.",
+      "DILARANG membuang banyak lokasi; kunci maksimal 1 Ruang Utama + 1 Ruang Ke-2 bersebelahan dengan sambungan konsisten.",
     ],
     assetRules: [
       "Ekstrak tepat 1 Protagonis 'Kamu' (ciri kostum & siluet taktil khas, tanpa perlu lip-sync), 1 Ruang Utama (`location` dengan lampu tungsten hangat & bayangan dalam), opsional 1 Ruang Ke-2 bersebelahan (`location`), dan 1-2 Properti Cacat Ikonik / Alat Aturan Dunia (`prop`).",
@@ -445,7 +446,7 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
     recommendedVoAudioMode: "tts-external",
     recommendedSubtitleStyle: "cinema-serif",
     recommendedEndCardStyle: "smash-cut",
-    recommendedBurnSubtitles: false,
+    recommendedBurnSubtitles: true,
     recommendedBgmDefault: "ambient-pad",
   },
 };

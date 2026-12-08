@@ -457,10 +457,13 @@ export function isClipRelayEligibleForPlans(
   // always relay from Clip N-1's ending frame even if sub-layer location hints vary!
   if (genre === "pov-explainer") return true;
   if (!plan.sameLocationAsPrev) return false;
-  // POV: Series uses 0% lip-sync diegetic storytelling inside the same room —
-  // relay seamlessly across ALL same-room shots (including tactile inserts, tracking, reactions & holds)
-  // so lighting, room geometry, and prop state never reset or jump-cut!
-  if (genre === "pov-series") return true;
+  // POV: Series relays seamlessly across same-room shots (including pushing INTO an insert-macro),
+  // EXCEPT when pulling back OUT of a face-free `insert-macro` into a character-visible shot —
+  // there we MUST switch back to Ingredients (+ same-room spatial bridge) so Veo re-locks exact faces & outfits!
+  if (genre === "pov-series") {
+    if (prevPlan.shotType === "insert-macro" && plan.shotType !== "insert-macro") return false;
+    return true;
+  }
   if (isFaceFreeShotType(prevPlan.shotType)) return false;
   if (isFaceFreeShotType(plan.shotType)) return false;
   return true;

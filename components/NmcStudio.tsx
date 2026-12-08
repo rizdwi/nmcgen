@@ -806,6 +806,7 @@ export default function NmcStudio() {
             project={project}
             sb={sb}
             textProfile={textProfile}
+            profiles={settings.profiles}
             runtime={runtime}
             onSyncDiscoveredModels={handleSyncDiscoveredModels}
             preferredMode={preferredAnimateMode}

@@ -11,6 +11,7 @@ import {
   arcRoleForSegment,
   auditFlowClipPlan,
   buildContinuityBible,
+  buildContinuityCast,
   buildFlowDirectorPromptsPrompt,
   buildFlowIngredientsPrompt,
   buildFlowSegmentsSrt,
@@ -20,6 +21,7 @@ import {
   chunkKineticSubtitleCues,
   DEFAULT_EDIT_STYLE,
   extractVoForAllSegments,
+  extractVoLinesFromSegment,
   inferMicrodramaShotDefaults,
   isSameLocation,
   parseFlowDirectorPromptsResponse,
@@ -66,6 +68,7 @@ import {
   isSecondPersonPovGenre,
   STORY_EMOTION_OPTIONS,
   STORY_GENRE_LIST,
+  STORY_GENRES,
 } from "./genreRules.ts";
 import {
   adaptCharacterDescForMedium,
@@ -3983,8 +3986,9 @@ assert.equal(
   "Explicit relayMode='off' must still disable Estafet for POV: Explainer",
 );
 
-// 45b. POV: Series stays Estafet relay-eligible across ALL same-room shots (including face-free inserts/tracking),
-//      and only switches back to Ingredients on genuine Room 1 -> Room 2 transitions!
+// 45b. POV: Series stays Estafet relay-eligible across same-room shots (including pushing INTO insert-macro
+//      and reaction-cu -> tracking-action), EXCEPT pulling back OUT of a face-free insert-macro into a character shot
+//      (which MUST re-lock exact faces/outfits via Ingredients + same-room spatial bridge!) and Room 1 -> Room 2 transitions!
 assert.equal(
   isClipRelayEligibleForPlans(
     { sameLocationAsPrev: true, shotType: "insert-macro", visualOnly: true },
@@ -3993,7 +3997,17 @@ assert.equal(
     "pov-series",
   ),
   true,
-  "POV: Series same-room insert-macro must stay Estafet relay-eligible (no jump cut reset)",
+  "POV: Series same-room push INTO insert-macro must stay Estafet relay-eligible (no jump cut reset)",
+);
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: true, shotType: "tracking-action", visualOnly: false },
+    { shotType: "reaction-cu", visualOnly: false },
+    "same-location",
+    "pov-series",
+  ),
+  true,
+  "POV: Series same-room reaction-cu -> tracking-action must stay Estafet relay-eligible",
 );
 assert.equal(
   isClipRelayEligibleForPlans(
@@ -4002,8 +4016,8 @@ assert.equal(
     "same-location",
     "pov-series",
   ),
-  true,
-  "POV: Series clip right after same-room insert-macro must stay Estafet relay-eligible",
+  false,
+  "POV: Series pulling back OUT of a face-free insert-macro must switch back to Ingredients to re-lock exact character faces & outfits",
 );
 assert.equal(
   isClipRelayEligibleForPlans(
@@ -4118,8 +4132,8 @@ const povSerDirBuilt = buildFlowDirectorPromptsPrompt({
 });
 assert.ok(
   povSerDirBuilt.prompt.includes("SAME ROOM, DIRECT ESTAFET FROM CLIP 1'S FINAL FRAME") &&
-    povSerDirBuilt.prompt.includes("SAME ROOM, DIRECT ESTAFET FROM CLIP 2'S FINAL FRAME"),
-  "POV: Series director prompt must tag same-room insert & post-insert clips as DIRECT ESTAFET",
+    povSerDirBuilt.prompt.includes("SAME LOCATION AFTER/INTO INSERT (Ingredients — Re-Lock Exact Character Faces & Outfits)"),
+  "POV: Series director prompt must tag push-into insert-macro as DIRECT ESTAFET and pull-out post-insert shot as Ingredients re-lock",
 );
 assert.ok(
   povSerDirBuilt.prompt.includes("Smooth Continuous Camera Move from Clip 1 End Frame"),
@@ -4413,6 +4427,212 @@ assert.ok(
 assert.ok(
   animateStepSrc.includes("stoppingRecorder") && animateStepSrc.includes("verifiedDurSec"),
   "AnimateStep merger must preserve premature-stop detection and post-export duration verification",
+);
+
+// =========================================================================
+// 48. EPISODE 1 EVALUATION FIXES: ANTI-MORPH POST-MACRO RE-LOCK, COMPACT OUTFIT LOCK,
+//     QUOTE VO LEAK FILTER, CLEAR 1-RULE STORY PROMPT, SUBTITLES DEFAULT & STEP 4 TTS GUARD
+// =========================================================================
+
+// 48a. extractVoLinesFromSegment must NOT extract prop initials ("K.W."), engraved notes, or [VISUAL ONLY] lines
+const kiranaAsset: StoryAsset = {
+  id: "char-kirana",
+  name: "Kirana",
+  category: "character",
+  roleInScript: "Protagonis 'Kamu' — mahasiswi peneliti",
+  visualDesc:
+    "Indonesian woman in her early twenties, slender build, neat high ponytail dark brown hair, wearing a rolled-sleeve red-and-navy plaid flannel shirt over a cream t-shirt and dark jeans, handcrafted claymation studio lighting",
+  approved: true,
+  isAnchor: true,
+  candidates: [{ id: "c-kirana", dataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRg==", model: "test", createdAt: 1 }],
+  selectedCandidateId: "c-kirana",
+};
+
+const segWithPropInitials: StorySegment = {
+  id: "ep1-s1",
+  index: 1,
+  title: "Pulpen di Meja Profesor",
+  locationHint: "INT. RUANG KERJA PROFESOR - MALAM",
+  targetPanels: 1,
+  scriptContent:
+    'Kirana menatap pulpen merah berukir inisial "K.W." di samping map bertuliskan aturan baku: "Jangan pernah mencoret nama yang masih hidup."\nNarator (pelan, mencekam): "Kamu baru saja menemukan pulpen merah profesor yang hilang setahun lalu."',
+  visualOnly: false,
+  shotType: "establishing-aerial",
+};
+const extractedEp1S1 = extractVoLinesFromSegment(segWithPropInitials, [kiranaAsset]);
+assert.equal(extractedEp1S1.length, 1, `Expected ONLY the explicit Narator line, got: ${JSON.stringify(extractedEp1S1)}`);
+assert.equal(extractedEp1S1[0].kind, "narration");
+assert.ok(extractedEp1S1[0].text.includes("pulpen merah profesor"));
+
+const segVisualOnlyWithInitials: StorySegment = {
+  id: "ep1-s3",
+  index: 3,
+  title: "Ujung Pena Berpijar",
+  locationHint: "INT. RUANG KERJA PROFESOR - MALAM",
+  targetPanels: 1,
+  scriptContent:
+    '[VISUAL ONLY] Close-up jari Kirana memutar badan pulpen merah berukir "K.W." di atas kertas catatan yang mulai menghitam.',
+  visualOnly: true,
+  shotType: "insert-macro",
+};
+assert.equal(
+  extractVoLinesFromSegment(segVisualOnlyWithInitials, [kiranaAsset]).length,
+  0,
+  "[VISUAL ONLY] segment with quoted prop initials must extract 0 VO lines",
+);
+
+// Legacy polluted "K.W." dialogue stored in voLines must be filtered out of burned-in subtitles while real dialogue stays!
+const legacyPollutedTimeline = planMicrodramaMergeTimeline(
+  [
+    {
+      id: "legacy-s1",
+      sourceDurationSec: 4,
+      segment: {
+        ...segWithPropInitials,
+        voLines: [
+          { id: "v1", kind: "narration", text: "Kamu menemukan pulpen merah profesor." },
+          { id: "v2", kind: "dialogue", speaker: "Kirana", text: "K.W." },
+        ],
+      },
+    },
+    {
+      id: "legacy-s2",
+      sourceDurationSec: 4,
+      segment: {
+        id: "leg-2",
+        index: 2,
+        title: "Peringatan",
+        locationHint: "INT. RUANG KERJA PROFESOR - MALAM",
+        targetPanels: 1,
+        scriptContent: 'Kirana: "Diam!"',
+        voLines: [{ id: "v3", kind: "dialogue", speaker: "Kirana", text: "Diam!" }],
+      },
+    },
+  ],
+  { editStyle: "hybrid", useExternalTts: true },
+);
+assert.equal(
+  legacyPollutedTimeline.subtitles.some((c) => c.rawText === "K.W."),
+  false,
+  "Legacy polluted prop-initial dialogue ('K.W.') must be filtered out of subtitle cues",
+);
+assert.ok(
+  legacyPollutedTimeline.subtitles.some((c) => c.rawText.includes("pulpen merah profesor")) &&
+    legacyPollutedTimeline.subtitles.some((c) => c.rawText === "Diam!"),
+  "Genuine narration and short real dialogue ('Diam!') must be preserved in subtitle cues",
+);
+
+// 48b. buildContinuityCast preserves hair & signature outfit (plaid flannel + ponytail) instead of truncating at 55 chars
+const castLook = buildContinuityCast([kiranaAsset]);
+assert.equal(castLook.length, 1);
+assert.ok(
+  /plaid flannel/i.test(castLook[0].look) && /ponytail/i.test(castLook[0].look),
+  `buildContinuityCast must preserve signature hair & outfit, got: ${castLook[0].look}`,
+);
+
+// 48c. buildFlowIngredientsPrompt keeps Character lock on tracking-action (skips ONLY on insert-macro) + injects same-room spatial bridge after insert-macro
+const povEp1Proj = createStoryboardProject("Pulpen Merah Profesor", {
+  genre: "pov-series",
+  visualStyle: VISUAL_STYLE_PRESETS.find((p) => p.id === "cutaway-diorama")!.prompt,
+  aspectRatio: "9:16",
+});
+assert.equal(
+  STORY_GENRES["pov-series"].recommendedBurnSubtitles,
+  true,
+  "POV: Series must enable burned-in subtitles by default so story narration is always legible",
+);
+assert.equal(
+  povEp1Proj.storyboard!.burnSubtitles,
+  true,
+  "New POV: Series projects must inherit burnSubtitles: true",
+);
+povEp1Proj.storyboard!.assets = [kiranaAsset];
+const ep1Clip3Macro: StorySegment = {
+  ...segVisualOnlyWithInitials,
+  flowShot: {
+    startPose: "Close-up of the red fountain pen resting beside the handwritten notebook",
+    actionPrompt: "Red ink seeps smoothly across the notebook page as Kirana's fingertips steady the pen.",
+    endPose: "Notebook page soaked with glowing crimson ink beside the red pen on the wooden desk",
+    sfx: "scratching nib, faint paper sizzle",
+  },
+};
+const ep1Clip4Track: StorySegment = {
+  id: "ep1-s4",
+  index: 4,
+  title: "Langkah Menuju Rak",
+  locationHint: "INT. RUANG KERJA PROFESOR - MALAM",
+  targetPanels: 1,
+  scriptContent: 'Narator: "Kamu mendongak saat bayangan di belakang rak buku mulai bergerak."',
+  visualOnly: false,
+  shotType: "tracking-action",
+  flowShot: {
+    startPose: "Kirana standing beside the wooden desk holding the red pen, looking toward the shadowed bookshelf",
+    actionPrompt: "Kirana turns cautiously from the wooden desk and steps toward the tall dark bookshelf in the study.",
+    endPose: "Kirana pausing inches from the tall wooden bookshelf as a faint crack opens",
+    sfx: "creaking floorboards, muffled wooden rumble",
+  },
+};
+const macroPromptEp1 = buildFlowIngredientsPrompt({
+  sb: povEp1Proj.storyboard!,
+  segment: ep1Clip3Macro,
+  totalSegments: 5,
+  ingredients: [{ category: "character", name: "Kirana", desc: kiranaAsset.visualDesc }],
+  durationSec: 4,
+  deliveryMode: "relay-frame",
+});
+assert.equal(
+  macroPromptEp1.includes("Character lock:"),
+  false,
+  "Pure insert-macro hands/prop shot should still omit full Character lock",
+);
+const postMacroTrackPrompt = buildFlowIngredientsPrompt({
+  sb: povEp1Proj.storyboard!,
+  segment: ep1Clip4Track,
+  prevSegment: ep1Clip3Macro,
+  totalSegments: 5,
+  ingredients: [{ category: "character", name: "Kirana", desc: kiranaAsset.visualDesc }],
+  durationSec: 4,
+  deliveryMode: "ingredients",
+});
+assert.ok(
+  postMacroTrackPrompt.includes("Character lock:") && /plaid flannel/i.test(postMacroTrackPrompt),
+  `tracking-action after insert-macro MUST include full Character lock with outfit, got: ${postMacroTrackPrompt}`,
+);
+assert.ok(
+  postMacroTrackPrompt.includes("Same-room continuous cut from previous shot") &&
+    postMacroTrackPrompt.includes("ZERO teleporting"),
+  `Post-insert-macro Ingredients pull-back MUST include same-room spatial bridge, got: ${postMacroTrackPrompt}`,
+);
+
+// 48d. Short 5-segment POV: Series script prompt enforces 1 logical world rule, concise silent cap & clear ending reveal before Smash-Cut
+const ep1ScriptPrompt = buildGenerateScriptPrompt({
+  projectName: "Pulpen Merah Profesor",
+  idea: "Kamu menemukan pulpen merah profesor yang hilang di ruang kerjanya.",
+  genre: "pov-series",
+  visualStyle: povEp1Proj.storyboard!.visualStyle,
+  aspectRatio: "9:16",
+  targetSegments: 5,
+  editStyle: "hybrid",
+});
+assert.ok(
+  ep1ScriptPrompt.prompt.includes("1 ATURAN DUNIA / KONFLIK TUNGGAL"),
+  "POV: Series script prompt must enforce 1 clear logical world-rule/conflict (anti-random-gadget mashup)",
+);
+assert.ok(
+  ep1ScriptPrompt.prompt.includes("RITME RINGKAS (4–7 SEGMEN)"),
+  "5-segment POV: Series script prompt must cap [VISUAL ONLY] to max 1 middle segment and mandate spoken S1 & finale",
+);
+assert.ok(
+  ep1ScriptPrompt.prompt.includes("ENDING TWIST JELAS SEBELUM SMASH-CUT"),
+  "POV: Series script prompt must mandate a clear final Narator twist reveal before Smash-Cut",
+);
+
+// 48e. AnimateStep Step 4 includes Zero-Silent-Movie Voice Guard (1-tap Gemini TTS + Veo-native switch)
+assert.ok(
+  animateStepSrc.includes("handleQuickGenerateAllTts") &&
+    animateStepSrc.includes("Buat Suara TTS") &&
+    animateStepSrc.includes("Pakai Suara Veo"),
+  "AnimateStep must provide inline 1-tap TTS generation and Veo-native fallback when external TTS audio is missing",
 );
 
 console.log("nmcGen pipeline tests: all passed");

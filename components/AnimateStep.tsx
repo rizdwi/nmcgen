@@ -16,11 +16,14 @@ import type {
   SubtitleStyle,
 } from "@/lib/types";
 import { getGenreRulebook } from "@/lib/genreRules";
+import { buildTtsDeliveryInstruction, defaultTtsVoiceForGenre } from "@/lib/audioUtils";
 import {
   callAi,
   callFlowExtensionVideo,
+  callTts,
   clipVideoDb,
   downloadBlob,
+  measureAudioBlobDuration,
   probeGeminiExtensionBridge,
   type ExtensionBridgePing,
 } from "@/lib/storage";
@@ -50,6 +53,7 @@ import {
   buildFlowDirectorPromptsPrompt,
   buildFlowSegmentsSrt,
   clampShotDuration,
+  extractVoLinesFromSegment,
   parseFlowDirectorPromptsResponse,
   planMicrodramaMergeTimeline,
   resolveEditStyle,
@@ -76,6 +80,7 @@ interface AnimateStepProps {
   project: NmcProject;
   sb: StoryboardData;
   textProfile?: ProviderProfile;
+  profiles?: ProviderProfile[];
   runtime: RuntimeStatus | null;
   onSyncDiscoveredModels?: (
     profileId: string,
@@ -323,6 +328,7 @@ export default function AnimateStep({
   project,
   sb,
   textProfile,
+  profiles = [],
   onSyncDiscoveredModels,
   preferredMode,
   onConsumePreferredMode,
@@ -331,6 +337,7 @@ export default function AnimateStep({
   onConsumeAutoAnimate,
   onPatchSb,
   onBackToAssets,
+  onBackToVo,
 }: AnimateStepProps) {
   const genreRule = getGenreRulebook(sb.genre);
   const editStyle = resolveEditStyle(sb.editStyle);
@@ -342,6 +349,7 @@ export default function AnimateStep({
   const isClipRelayEligible = (plan: OmniClipPlan, prevPlan: OmniClipPlan | null | undefined) =>
     isClipRelayEligibleForPlans(plan, prevPlan, relayMode, sb.genre);
   const [directingBusy, setDirectingBusy] = useState(false);
+  const [ttsGeneratingBusy, setTtsGeneratingBusy] = useState(false);
   const [clipLastFrames, setClipLastFrames] = useState<Record<string, string>>({});
   const clipLastFramesRef = useRef<Record<string, string>>({});
   const setClipLastFrameEntry = (clipId: string, frameUrl: string) => {
@@ -394,7 +402,7 @@ export default function AnimateStep({
   );
   const burnSubtitles =
     sb.burnSubtitles ??
-    (sb.genre === "pov-series" ? false : sb.genre === "pov-explainer" ? true : isMicrodrama || isHybrid);
+    (sb.genre === "pov-explainer" || sb.genre === "pov-series" ? true : isMicrodrama || isHybrid);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewStatus, setPreviewStatus] = useState("");
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1539,6 +1547,99 @@ export default function AnimateStep({
     setMasterVoName("");
     await clipVideoDb.delMasterVo(project.id).catch(() => {});
     setGlobalNotice("Track Master VO Utuh dihapus.");
+  };
+
+  const getSegmentSpokenInfo = (seg: StorySegment): { text: string; delivery?: string } => {
+    if (seg.visualOnly) return { text: "" };
+    const stored = (seg.voLines ?? []).filter((l) => l.text.trim());
+    const lines = stored.length > 0 ? stored : extractVoLinesFromSegment(seg, sb.assets ?? []);
+    const isPov = sb.genre === "pov-explainer" || sb.genre === "pov-series";
+    const preferred = isPov ? lines.filter((l) => l.kind === "narration") : lines;
+    const picked = preferred.length > 0 ? preferred : lines;
+    return {
+      text: picked.map((l) => l.text.trim()).filter(Boolean).join(" "),
+      delivery: picked.find((l) => l.delivery?.trim())?.delivery?.trim(),
+    };
+  };
+
+  const narratedSegments = useMemo(
+    () => segments.filter((s) => Boolean(getSegmentSpokenInfo(s).text)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [segments, sb.assets, sb.genre],
+  );
+
+  const handleQuickGenerateAllTts = async () => {
+    if (ttsGeneratingBusy || narratedSegments.length === 0) return;
+    const effectiveProfiles = profiles.length > 0 ? profiles : textProfile ? [textProfile] : [];
+    const ttsProvider = sb.ttsProvider || "gemini";
+    const activeVoice = sb.ttsVoice?.trim() || defaultTtsVoiceForGenre(sb.genre);
+    setTtsGeneratingBusy(true);
+    setGlobalError("");
+    let workingSegments = [...segments];
+    let doneCount = 0;
+    try {
+      for (let i = 0; i < narratedSegments.length; i++) {
+        const seg = narratedSegments[i];
+        const { text, delivery } = getSegmentSpokenInfo(seg);
+        if (!text) continue;
+        setGlobalNotice(
+          `Membuat suara Narator TTS ${i + 1}/${narratedSegments.length} (Segmen ${seg.index} · ${activeVoice})...`,
+        );
+        const styleInstruction = buildTtsDeliveryInstruction({
+          genre: sb.genre,
+          delivery,
+          narratorVoice: sb.narratorVoice,
+        });
+        const res = await callTts({
+          profiles: effectiveProfiles,
+          provider: ttsProvider,
+          text,
+          voice: activeVoice,
+          styleInstruction,
+        });
+        if (!res.ok || !res.blob) {
+          throw new Error(`Segmen ${seg.index}: ${res.error || "Gagal membuat suara TTS."}`);
+        }
+        const ext = res.mimeType?.includes("mpeg") ? "mp3" : "wav";
+        const fname = `vo-seg-${String(seg.index).padStart(2, "0")}-${activeVoice.toLowerCase()}.${ext}`;
+        await clipVideoDb.putVoAudio(project.id, seg.id, res.blob, fname);
+        const arr = await res.blob.arrayBuffer();
+        if (arr.byteLength > 0) {
+          segVoBuffersRef.current = { ...segVoBuffersRef.current, [seg.id]: arr };
+          setSegVoCount(Object.keys(segVoBuffersRef.current).length);
+        }
+        const measuredSec = await measureAudioBlobDuration(res.blob).catch(() => null);
+        if (measuredSec && measuredSec >= 0.8) {
+          const syncedDur = clampShotDuration(
+            measuredSec + (sb.genre === "pov-explainer" ? 0.25 : 0.35),
+            "hybrid",
+            seg.durationSec ?? 4.0,
+          );
+          const syncedFlowClipSec: 4 | 6 | 8 = syncedDur > 6.1 ? 8 : syncedDur > 4.1 ? 6 : 4;
+          workingSegments = workingSegments.map((s) =>
+            s.id === seg.id
+              ? { ...s, ttsDurationSec: measuredSec, durationSec: syncedDur, flowClipSec: syncedFlowClipSec }
+              : s,
+          );
+        }
+        doneCount += 1;
+        onPatchSb({
+          voAudioMode: "tts-external",
+          ttsProvider,
+          ttsVoice: activeVoice,
+          segments: workingSegments,
+        });
+      }
+      setGlobalNotice(
+        `Suara Narator TTS (${doneCount}/${narratedSegments.length} segmen · ${activeVoice}) siap! Sekarang tekan Gabung untuk mencampur narasi + foley video.`,
+      );
+    } catch (err) {
+      setGlobalError(
+        `Gagal membuat suara TTS: ${(err as Error).message}. Anda bisa cek kunci API di Pengaturan atau klik "Pakai Suara Veo".`,
+      );
+    } finally {
+      setTtsGeneratingBusy(false);
+    }
   };
 
   // Unified Cinema Engine powering BOTH Live Cinema Preview (before export) and Pro Cinema Merger:
@@ -2850,8 +2951,12 @@ export default function AnimateStep({
           setGlobalNotice("");
         } else {
           const durShown = verifiedDurSec > 0 ? verifiedDurSec : timeline.totalDurationSec;
+          const silentTtsHint =
+            useExternalTts && decodedSegVoMap.size === 0 && !decodedMasterVo && narratedSegments.length > 0
+              ? ' (Catatan: Suara Narator TTS belum dibuat — klik "Buat Suara TTS" di atas lalu Gabung ulang agar narasi masuk.)'
+              : "";
           setGlobalNotice(
-            `Video Pro Cinema ${exportLabel} (${timeline.clips.length}/${plans.length} klip · ${durShown.toFixed(1)} dtk · ${isMp4 ? "MP4" : "WebM"}${decodedMasterVo ? " · Master VO" : decodedSegVoMap.size > 0 ? ` · ${decodedSegVoMap.size} TTS` : ""}${endCardStyle === "smash-cut" ? " · Smash-Cut Card" : ""}) berhasil diunduh!${missingCount > 0 ? ` (Catatan: ${missingCount} klip belum dirender sehingga tidak ikut tergabung.)` : ""}`,
+            `Video Pro Cinema ${exportLabel} (${timeline.clips.length}/${plans.length} klip · ${durShown.toFixed(1)} dtk · ${isMp4 ? "MP4" : "WebM"}${decodedMasterVo ? " · Master VO" : decodedSegVoMap.size > 0 ? ` · ${decodedSegVoMap.size} TTS` : ""}${endCardStyle === "smash-cut" ? " · Smash-Cut Card" : ""}) berhasil diunduh!${missingCount > 0 ? ` (Catatan: ${missingCount} klip belum dirender sehingga tidak ikut tergabung.)` : ""}${silentTtsHint}`,
           );
         }
       }
@@ -2980,6 +3085,42 @@ export default function AnimateStep({
           <button type="button" className="alertDismissBtn" onClick={() => setGlobalNotice("")} aria-label="Tutup">
             ×
           </button>
+        </div>
+      ) : null}
+
+      {useExternalTts && segVoCount === 0 && !masterVoName && narratedSegments.length > 0 ? (
+        <div className="alertBox alertBoxRow" data-tone="warn" role="status" style={{ flexWrap: "wrap", gap: 8 }}>
+          <span>
+            Suara Narator TTS belum dibuat ({narratedSegments.length} segmen bernarasi — video akan hening tanpa suara).
+          </span>
+          <div className="actionGroup" style={{ gap: 6, marginLeft: "auto" }}>
+            <button
+              type="button"
+              className="btn btnPrimary btnSm"
+              disabled={ttsGeneratingBusy || mergingClips || flowBridgeQueueRunning}
+              onClick={() => void handleQuickGenerateAllTts()}
+              title="Buat suara narator Gemini TTS otomatis untuk semua segmen bernarasi"
+            >
+              {ttsGeneratingBusy ? "Membuat TTS..." : `Buat Suara TTS (${narratedSegments.length})`}
+            </button>
+            <button
+              type="button"
+              className="btn btnSm"
+              disabled={ttsGeneratingBusy || mergingClips || flowBridgeQueueRunning}
+              onClick={() => {
+                onPatchSb({ voAudioMode: "veo-native" });
+                setGlobalNotice(
+                  "Mode suara diubah ke Suara Veo Langsung — klik Prompt AI lalu render ulang agar Google Flow membacakan narasi otomatis.",
+                );
+              }}
+              title="Ganti ke mode Suara Veo Langsung (tanpa TTS terpisah)"
+            >
+              Pakai Suara Veo
+            </button>
+            <button type="button" className="btn btnSm" onClick={onBackToVo} title="Buka Tahap 2: Audio & Suara">
+              Buka Audio
+            </button>
+          </div>
         </div>
       ) : null}
 

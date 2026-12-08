@@ -589,7 +589,15 @@ export function planMicrodramaMergeTimeline(
 
     const playDurationSec = Math.round(Math.max(1.0, Math.min(maxAvail, requestedDur)) * 100) / 100;
     const isLast = i === inputs.length - 1;
-    const spokenLines = seg.visualOnly ? [] : (seg.voLines ?? []).filter((l) => clean(l.text));
+    const spokenLines = seg.visualOnly
+      ? []
+      : (seg.voLines ?? []).filter((l) => {
+          const t = clean(l.text);
+          if (!t) return false;
+          // Drop legacy polluted prop-initial/label codes (e.g. "K.W.", "X-9") mistakenly extracted as dialogue
+          if (l.kind === "dialogue" && /^[A-Z0-9][A-Z0-9.\-_]{0,5}$/.test(t)) return false;
+          return true;
+        });
     const hasDialogue = spokenLines.length > 0;
 
     const transitionOut: ShotTransition = isLast
@@ -806,16 +814,26 @@ const NON_SPEAKER_WORDS = new Set([
  * Fast, offline VO extraction from one script segment.
  * Recognizes `Nama: "dialog"`, `Nama (berbisik): "dialog"`, `NARASI: ...` / `VO: ...` and bare quotes.
  */
+const NON_SPOKEN_QUOTE_CONTEXT_RE =
+  /(?:berukir|bertuliskan|berlabel|berjudul|bernama|berinisial|inisial|tulisan|label|tanda|catatan|aturan(?:\s+baku)?|papan|stempel|pulpen|map|kotak|kertas|layar|tombol|plakat|dinding|prasasti|kata|judul|kartu|ukiran)\s*(?:inisial|aturan|baku|teks|kata)?\s*:?\s*$/i;
+const SPEAKING_VERB_BEFORE_QUOTE_RE =
+  /(?:ujar(?:nya)?|kata(?:nya)?|bisik(?:nya)?|seru(?:nya)?|tanya(?:nya)?|jawab(?:nya)?|gumam(?:nya)?|teriak(?:nya)?|sahut(?:nya)?|ucap(?:nya)?|desis(?:nya)?|bentak(?:nya)?|balas(?:nya)?|berkata|berbisik|berseru|bertanya|menjawab|berteriak|bergumam)\s*[,:\-]?\s*$/i;
+
 export function extractVoLinesFromSegment(segment: StorySegment, assets: StoryAsset[] = []): SegmentVoLine[] {
   const raw = String(segment.scriptContent ?? "").replace(/\r\n?/g, "\n");
   if (!raw.trim()) return [];
+  const isMarkedVisualOnly = Boolean(segment.visualOnly) || VISUAL_ONLY_HINT_RE.test(raw);
   const characterNames = assets
     .filter((a) => a.category === "character")
     .map((a) => a.name.trim())
     .filter(Boolean);
 
+  const lines = raw.split("\n");
+  const hasExplicitNarrator = lines.some((ln) => NARRATOR_LABEL_RE.test(ln.trim().replace(/^[-*•]\s*/, "")));
+  if (isMarkedVisualOnly && !hasExplicitNarrator) return [];
+
   const out: SegmentVoLine[] = [];
-  for (const line of raw.split("\n")) {
+  for (const line of lines) {
     const trimmed = line.trim().replace(/^[-*•]\s*/, "");
     if (!trimmed) continue;
 
@@ -825,6 +843,7 @@ export function extractVoLinesFromSegment(segment: StorySegment, assets: StoryAs
       if (text) out.push({ id: uid(), kind: "narration", delivery: clean(nar[1]) || undefined, text });
       continue;
     }
+    if (isMarkedVisualOnly) continue;
 
     const consumed: Array<[number, number]> = [];
     for (const m of trimmed.matchAll(SPEAKER_LINE_RE)) {
@@ -836,13 +855,18 @@ export function extractVoLinesFromSegment(segment: StorySegment, assets: StoryAs
       out.push({ id: uid(), kind: "dialogue", speaker, delivery: clean(m[2]) || undefined, text });
     }
 
-    // Bare quotes not attached to "Name:" -> attribute to the nearest mentioned character (if any)
+    // Bare quotes not attached to "Name:" -> skip engraved/prop labels ("K.W.", diegetic notes)
     for (const q of trimmed.matchAll(QUOTED_RE)) {
       const start = q.index ?? 0;
       if (consumed.some(([a, b]) => start >= a && start < b)) continue;
       const text = clean(q[1]);
       if (!text) continue;
       const before = trimmed.slice(0, start);
+      const hasSpeakVerb = SPEAKING_VERB_BEFORE_QUOTE_RE.test(before);
+      // Skip short initials/labels ("K.W.", "X", "EPISODE 1") and non-spoken engraved/note text
+      if (!hasSpeakVerb && (text.length < 6 || countWords(text) < 2)) continue;
+      if (!hasSpeakVerb && NON_SPOKEN_QUOTE_CONTEXT_RE.test(before)) continue;
+      if (hasExplicitNarrator && !hasSpeakVerb) continue;
       const speaker =
         characterNames
           .map((n) => ({ n, at: before.toLowerCase().lastIndexOf(n.toLowerCase()) }))
@@ -1243,6 +1267,60 @@ function clipClean(text: string, max: number): string {
   return out;
 }
 
+/** Compacts a character visualDesc while ALWAYS preserving hair & signature outfit (`wearing ...`) cues so Veo never invents random clothes. */
+function compactCharacterLook(raw: string, max = 104): string {
+  const normalized = clean(raw)
+    .replace(/,?\s*(?:clean architectural cutaway|handcrafted claymation|soft natural studio daylight|dramatic warm practical tungsten|subtle depth of field)[^.;]*/gi, "")
+    .replace(/[,;:\s]+$/, "");
+  if (!normalized) return "";
+  if (normalized.length <= max) return normalized;
+  const clauses = normalized.split(/\s*,\s*/).filter(Boolean);
+  if (clauses.length >= 2) {
+    const decadeMap: Record<string, string> = {
+      twenties: "20s",
+      thirties: "30s",
+      forties: "40s",
+      fifties: "50s",
+      sixties: "60s",
+    };
+    const compactId = (s: string) =>
+      clean(
+        s.replace(
+          /\s+in\s+(?:her|his|their)\s+(early|mid|late)\s+(twenties|thirties|forties|fifties|sixties)/i,
+          (_, p1: string, p2: string) => ` (${p1.toLowerCase()} ${decadeMap[p2.toLowerCase()] || p2})`,
+        ),
+      );
+    const compactOutfit = (s: string) =>
+      clean(
+        s
+          .replace(/\s+(?:over|paired with|with matching)\s+[^,;]+$/i, "")
+          .replace(/\bwearing\s+(?:a|an)\s+/i, "wearing "),
+      );
+    const first = compactId(clauses[0]);
+    const outfitIdx = clauses.findIndex((c, idx) => idx > 0 && /\b(?:wearing|shirt|flannel|jacket|blazer|hoodie|vest|coat|sweater|dress|scarf|kebaya|uniform)\b/i.test(c));
+    const hairIdx = clauses.findIndex((c, idx) => idx > 0 && idx !== outfitIdx && /\b(?:hair|ponytail|braid|hijab|bun|mustache|beard|glasses)\b/i.test(c));
+    const picked = [first];
+    if (hairIdx > 0) picked.push(clauses[hairIdx]);
+    if (outfitIdx > 0) picked.push(compactOutfit(clauses[outfitIdx]));
+    const joined = picked.join(", ");
+    if (joined.length <= max) return joined;
+    // Allocate balanced budgets across identity + hair + primary outfit so none of the three vanish
+    if (hairIdx > 0 && outfitIdx > 0) {
+      const idPart = clipClean(first, Math.min(30, Math.round(max * 0.29)));
+      const hairPart = clipClean(clauses[hairIdx], Math.min(20, Math.round(max * 0.2)));
+      const outfitBudget = Math.max(46, max - idPart.length - hairPart.length - 4);
+      const outfitPart = clipClean(compactOutfit(clauses[outfitIdx]), outfitBudget);
+      return clipClean(`${idPart}, ${hairPart}, ${outfitPart}`, max);
+    }
+    if (outfitIdx > 0) {
+      const idPart = clipClean(first, 34);
+      const outfitPart = clipClean(compactOutfit(clauses[outfitIdx]), Math.max(46, max - idPart.length - 2));
+      return clipClean(`${idPart}, ${outfitPart}`, max);
+    }
+  }
+  return clipClean(normalized, max);
+}
+
 export function buildContinuityCast(assets: StoryAsset[]): ContinuityCastMember[] {
   const chars = assets.filter((a) => a.category === "character");
   const approved = chars.filter((a) => a.approved);
@@ -1250,7 +1328,7 @@ export function buildContinuityCast(assets: StoryAsset[]): ContinuityCastMember[
   return [...pool]
     .sort((a, b) => Number(Boolean(b.isAnchor)) - Number(Boolean(a.isAnchor)))
     .slice(0, 4)
-    .map((a) => ({ name: a.name.trim(), look: clipClean(a.visualDesc || a.roleInScript || "", 55) }));
+    .map((a) => ({ name: a.name.trim(), look: compactCharacterLook(a.visualDesc || a.roleInScript || "", 104) }));
 }
 
 /** Compact global film bible repeated verbatim across clips without crowding out scene action. */
@@ -1395,19 +1473,19 @@ export function buildFlowIngredientsPrompt(params: {
   const shot = segment.flowShot;
   const hasDirectedShot = Boolean(shot && clean(shot.actionPrompt));
 
-  // 1. Short visual anchor line + compact Character Appearance/Wardrobe lock (skipped for face-free macro/aerial inserts!)
+  // 1. Short visual anchor line + compact Character Appearance/Wardrobe lock (skipped ONLY for pure hands/prop insert-macro shots!)
   const shotMeta = segment.shotType && isValidShotType(segment.shotType) ? SHOT_TYPE_CATALOG[segment.shotType] : undefined;
-  const faceFreeInsert = Boolean(shotMeta && !shotMeta.faceVisible);
+  const skipCharLock = shotMeta?.id === "insert-macro";
   const charIngredients = ingredients.filter((ing) => ing.category === "character");
   const visualMedium = detectVisualMedium(sb.visualStyle);
-  const castLookLocks = faceFreeInsert
+  const castLookLocks = skipCharLock
     ? ""
     : (
         charIngredients.length > 0
-          ? charIngredients.slice(0, 2).map((c) => ({ name: c.name, look: clipClean(c.desc, 74) }))
+          ? charIngredients.slice(0, 2).map((c) => ({ name: c.name, look: compactCharacterLook(c.desc, 124) }))
           : buildContinuityCast(sb.assets ?? [])
               .slice(0, 2)
-              .map((c) => ({ name: c.name, look: clipClean(c.look, 74) }))
+              .map((c) => ({ name: c.name, look: compactCharacterLook(c.look, 124) }))
       )
         .filter((c) => c.name && c.look)
         .map((c) => `${c.name} (${adaptCharacterDescForMedium(c.look, sb.visualStyle)})`)
@@ -1650,6 +1728,8 @@ export function buildFlowDirectorPromptsPrompt(params: {
         : isPovSeries
           ? "SAME ROOM"
           : "SAME LOCATION";
+      const prevWasMacroInsert = prevInBatch?.shotType === "insert-macro";
+      const povSeriesNeedsRelock = isPovSeries && prevWasMacroInsert && s.shotType !== "insert-macro";
       const relayTag =
         idx === 0
           ? s.index === 1
@@ -1660,7 +1740,7 @@ export function buildFlowDirectorPromptsPrompt(params: {
           : isPovExplainer
             ? `${samePlaceLabel}, DIRECT ESTAFET FROM CLIP ${params.segments[idx - 1].index}'S FINAL FRAME`
             : isSameLocation(params.segments[idx - 1], s)
-              ? !isPovSeries && (prevWasFaceFree || curIsFaceFree)
+              ? povSeriesNeedsRelock || (!isPovSeries && (prevWasFaceFree || curIsFaceFree))
                 ? "SAME LOCATION AFTER/INTO INSERT (Ingredients — Re-Lock Exact Character Faces & Outfits)"
                 : `${samePlaceLabel}, DIRECT ESTAFET FROM CLIP ${params.segments[idx - 1].index}'S FINAL FRAME`
               : "LOCATION TRANSITION (Ingredients)";

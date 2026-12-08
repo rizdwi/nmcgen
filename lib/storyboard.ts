@@ -924,12 +924,17 @@ function buildFlowContinuousStoryRules(
     ];
   }
   if (genre === "pov-series") {
+    const maxSilentRule =
+      segCount <= 7
+        ? "RITME RINGKAS (4–7 SEGMEN): Maksimal hanya 1 segmen tengah yang boleh `[VISUAL ONLY]` hening/foley; SEGMEN 1 dan SEGMEN TERAKHIR WAJIB memiliki baris `Narator: \"...\"` yang jelas agar penonton 100% paham konflik & puncak twist!"
+        : "KONTRAS RITME FAST-CUT vs LONG HOLD 8s: Sisipkan 2 segmen tengah `[VISUAL ONLY]` hening/foley dan tandai minimal 1 segmen peringatan dengan `[LONG HOLD 8s]`, tetapi SEGMEN 1 dan SEGMEN TERAKHIR WAJIB tetap bernarasi jelas!";
     return [
       `RUANG UTAMA + BUKAAN RUANG KE-2 (${segCount} SEGMEN): Kunci 1 Ruang Utama yang hangat-claustrophobic untuk Babak 1–3, lalu buka tepat 1 Ruang Ke-2 bersebelahan di Babak 4 sebagai puncak konsekuensi! Tulis header lokasi PERSIS IDENTIK huruf-per-huruf untuk semua segmen di ruangan yang sama agar Estafet Frame Akhir menyambung mulus.`,
       `ESTAFET VISUAL REAL-TIME (AKHIR SEGMEN N -> AWAL SEGMEN N+1 — ANTI-LOMPAT): Untuk semua segmen di ruangan yang sama, kalimat pertama SEGMEN N+1 WAJIB melanjutkan LANGSUNG dari posisi tangan, tubuh, objek, dan keadaan akhir SEGMEN N (kamera meluncur mulus dari frame akhir video sebelumnya — DILARANG loncat acak antar sudut/momen atau time-skip mendadak!).`,
-      "100% NARATOR BATIN ORANG KE-2 ('Kamu...', 0% LIP-SYNC): Gunakan HANYA `Narator: \"...\"` tenang-mencekam (~120 WPM, 6–13 kata per segmen bernarasi) sebagai suara batin penonton. DILARANG menulis dialog lip-sync karakter — gunakan aksi tangan, ekspresi sunyi, catatan, layar, jam, dan pergeseran cahaya (diegetic storytelling)!",
-      "KONTRAS RITME FAST-CUT vs LONG HOLD 8s: Sisipkan 2–3 segmen `[VISUAL ONLY]` hening/foley dan tandai minimal 1 segmen puncak peringatan di Babak 2/3 dengan `[LONG HOLD 8s]` agar kontras potongan cepat (1.8–2.6s) vs jeda 8 detik terasa seperti serial festival!",
-      "PROPERTI CACAT IKONIK & SMASH-CUT CLIFFHANGER: Pertahankan 1 Properti Cacat Ikonik dari Segmen 1 sampai Segmen akhir, dan tutup segmen terakhir di detik puncak aksi putus asa tepat sebelum SMASH-CUT HITAM (`JUDUL | EPISODE N`)!",
+      "1 ATURAN DUNIA / KONFLIK TUNGGAL YANG LOGIS (ANTI-GADGET ACAK): Pegang tepat 1 premis sederhana yang langsung dipahami penonton awam dalam 1 kalimat (DILARANG menumpuk keajaiban/gadget aneh sekaligus seperti tinta membakar + laser + pintu rak rahasia dalam 1 benda!).",
+      "100% NARATOR BATIN ORANG KE-2 ('Kamu...', 0% LIP-SYNC): Gunakan HANYA `Narator: \"...\"` lugas-mencekam (~120 WPM, 8–14 kata per segmen bernarasi). DILARANG menulis dialog lip-sync karakter dan DILARANG memakai tanda kutip ganda untuk inisial/label benda di dalam prosa (tulis `inisial K.W.` tanpa tanda kutip!).",
+      maxSilentRule,
+      "ENDING TWIST JELAS SEBELUM SMASH-CUT: Pada SEGMEN TERAKHIR, WAJIB tutup dengan 1 kalimat `Narator: \"...\"` pamungkas yang mengungkap secara GAMBLANG apa yang baru terungkap atau bahaya fatal di detik puncak tepat sebelum SMASH-CUT HITAM (`JUDUL | EPISODE N`)!",
     ];
   }
   const isMicrodrama = editStyle === "microdrama";
