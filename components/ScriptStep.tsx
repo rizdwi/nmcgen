@@ -489,7 +489,7 @@ export default function ScriptStep({
       });
       if (finalized.notAScript) {
         setError(
-          `AI tidak mengembalikan format SEGMEN 1–${targetSegments} (kemungkinan prompt terpotong di tab Gemini Web). Pastikan ekstensi nmcGen Bridge sudah v2.9.4 atau refresh halaman lalu klik Generate sekali lagi.`,
+          `AI tidak mengembalikan format SEGMEN 1–${targetSegments} (kemungkinan prompt terpotong di tab Gemini Web). Pastikan ekstensi nmcGen Bridge sudah v2.9.5 atau refresh halaman lalu klik Generate sekali lagi.`,
         );
         return;
       }
@@ -598,7 +598,7 @@ export default function ScriptStep({
       });
       if (finalized.notAScript) {
         setError(
-          `AI tidak mengembalikan format SEGMEN 1–${targetSegments}. Pastikan tab Gemini Web bersih & ekstensi sudah v2.9.4 lalu ulangi.`,
+          `AI tidak mengembalikan format SEGMEN 1–${targetSegments}. Pastikan tab Gemini Web bersih & ekstensi sudah v2.9.5 lalu ulangi.`,
         );
         return;
       }

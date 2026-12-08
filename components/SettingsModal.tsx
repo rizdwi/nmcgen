@@ -242,9 +242,9 @@ export default function SettingsModal({
 
             <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
               {isFlowExt
-                ? "Gambar aset, storyboard, dan video di Tahap 4 langsung dijalankan lewat ekstensi nmcGen Bridge v2.9.4 menggunakan tab Google Flow (labs.google/fx/tools/flow atau flow.google.com) tanpa API key."
+                ? "Gambar aset, storyboard, dan video di Tahap 4 langsung dijalankan lewat ekstensi nmcGen Bridge v2.9.5 menggunakan tab Google Flow (labs.google/fx/tools/flow atau flow.google.com) tanpa API key."
                 : isExtensionImg
-                  ? "Naskah cerita, ekstrak aset, dan gambar cadangan langsung dijalankan lewat ekstensi nmcGen Bridge v2.9.4 menggunakan tab gemini.google.com/app yang sudah login, 100% model Gemini tanpa API key."
+                  ? "Naskah cerita, ekstrak aset, dan gambar cadangan langsung dijalankan lewat ekstensi nmcGen Bridge v2.9.5 menggunakan tab gemini.google.com/app yang sudah login, 100% model Gemini tanpa API key."
                   : isCloudflare
                     ? cfBindingActive
                       ? "Cloudflare Workers AI tersedia sebagai cadangan teks gratis melalui binding Worker jika sedang tidak memakai Gemini."
@@ -301,24 +301,24 @@ export default function SettingsModal({
 
             {isFlowExt ? (
               <div className="alertBox" data-tone="ok">
-                Mode utama <strong>Google Flow · Nano Banana</strong> (0 kredit, kuota harian besar) untuk gambar &amp; video. Pastikan ekstensi nmcGen Bridge <strong>v2.9.4</strong> aktif di Orion/Chrome dan tab <code>https://labs.google/fx/tools/flow</code> terbuka.{" "}
-                <a href="/extensions/nmcgen_orion_extension.zip" download style={{ textDecoration: "underline" }}>
-                  Unduh Ekstensi Orion v2.9.4 (.zip)
+                Mode utama <strong>Google Flow · Nano Banana</strong> (0 kredit, kuota harian besar) untuk gambar &amp; video. Pastikan ekstensi nmcGen Bridge <strong>v2.9.5</strong> aktif di Orion/Chrome dan tab <code>https://labs.google/fx/tools/flow</code> terbuka.{" "}
+                <a href="/extensions/nmcgen_orion_extension.zip?v=2.9.5" download="nmcgen_orion_extension.zip" style={{ textDecoration: "underline" }}>
+                  Unduh Ekstensi Orion v2.9.5 (.zip)
                 </a>{" "}
                 ·{" "}
-                <a href="/extensions/nmcgen_browser_extension.zip" download style={{ textDecoration: "underline" }}>
-                  Chrome/Edge v2.9.4 (.zip)
+                <a href="/extensions/nmcgen_browser_extension.zip?v=2.9.5" download="nmcgen_browser_extension.zip" style={{ textDecoration: "underline" }}>
+                  Chrome/Edge v2.9.5 (.zip)
                 </a>
               </div>
             ) : isExtensionImg ? (
               <div className="alertBox" data-tone="ok">
-                Mode <strong>Gemini Web Extension (Teks &amp; Gambar · Tanpa API Key)</strong>. Pastikan ekstensi nmcGen Bridge <strong>v2.9.4</strong> aktif di Orion/Chrome dan tab <code>https://gemini.google.com/app</code> terbuka.{" "}
-                <a href="/extensions/nmcgen_orion_extension.zip" download style={{ textDecoration: "underline" }}>
-                  Unduh Orion v2.9.4 (.zip)
+                Mode <strong>Gemini Web Extension (Teks &amp; Gambar · Tanpa API Key)</strong>. Pastikan ekstensi nmcGen Bridge <strong>v2.9.5</strong> aktif di Orion/Chrome dan tab <code>https://gemini.google.com/app</code> terbuka.{" "}
+                <a href="/extensions/nmcgen_orion_extension.zip?v=2.9.5" download="nmcgen_orion_extension.zip" style={{ textDecoration: "underline" }}>
+                  Unduh Orion v2.9.5 (.zip)
                 </a>{" "}
                 ·{" "}
-                <a href="/extensions/nmcgen_browser_extension.zip" download style={{ textDecoration: "underline" }}>
-                  Chrome/Edge v2.9.4 (.zip)
+                <a href="/extensions/nmcgen_browser_extension.zip?v=2.9.5" download="nmcgen_browser_extension.zip" style={{ textDecoration: "underline" }}>
+                  Chrome/Edge v2.9.5 (.zip)
                 </a>
               </div>
             ) : isCloudflare && cfBindingActive ? (

@@ -2358,10 +2358,18 @@ assert.ok(
   "Recovery message must instruct the user to refresh the nmcGen tab",
 );
 
-// --- 36. Extension ZIP Integrity, onConnect Contract & Live Chrome MV3 PING_BRIDGE Round-Trip (v2.9.4) ---
-function readZipEntries(zipPath: URL): Map<string, Buffer> {
+// --- 36. Extension ZIP Integrity, Orion iOS FAT ZIP Hygiene, onConnect Contract & Live Round-Trip (v2.9.5) ---
+function readZipEntries(zipPath: URL): {
+  entries: Map<string, Buffer>;
+  orderedNames: string[];
+  dirEntryCount: number;
+  maxExtraLen: number;
+} {
   const buf = readFileSync(zipPath);
   const entries = new Map<string, Buffer>();
+  const orderedNames: string[] = [];
+  let dirEntryCount = 0;
+  let maxExtraLen = 0;
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) {
@@ -2382,22 +2390,45 @@ function readZipEntries(zipPath: URL): Map<string, Buffer> {
     const localOffset = buf.readUInt32LE(pos + 42);
     const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
     pos += 46 + nameLen + extraLen + commentLen;
+    if (extraLen > maxExtraLen) maxExtraLen = extraLen;
+    orderedNames.push(name);
     assert.equal(name.includes("\\"), false, `ZIP entry "${name}" must use POSIX forward slashes`);
-    if (name.endsWith("/")) continue;
+    if (name.endsWith("/")) {
+      dirEntryCount += 1;
+      continue;
+    }
     const lhNameLen = buf.readUInt16LE(localOffset + 26);
     const lhExtraLen = buf.readUInt16LE(localOffset + 28);
+    if (lhExtraLen > maxExtraLen) maxExtraLen = lhExtraLen;
     const dataStart = localOffset + 30 + lhNameLen + lhExtraLen;
     const comp = buf.subarray(dataStart, dataStart + compSize);
     const raw = method === 0 ? comp : inflateRawSync(comp);
     entries.set(name, raw);
   }
-  return entries;
+  return { entries, orderedNames, dirEntryCount, maxExtraLen };
 }
 
 for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.zip"] as const) {
-  const files = readZipEntries(new URL(`../public/extensions/${zipFile}`, import.meta.url));
+  const { entries: files, orderedNames, dirEntryCount, maxExtraLen } = readZipEntries(
+    new URL(`../public/extensions/${zipFile}`, import.meta.url),
+  );
+  assert.equal(
+    dirEntryCount,
+    0,
+    `${zipFile} must NOT contain explicit directory entries (breaks Orion iOS Install from File)`,
+  );
+  assert.equal(
+    maxExtraLen,
+    0,
+    `${zipFile} must use pure FAT v2.0 ZIP with zero Unix extra fields (0x5455/0x7875)`,
+  );
+  assert.equal(
+    orderedNames[0],
+    "manifest.json",
+    `${zipFile} must place manifest.json cleanly as the first root entry`,
+  );
   const mf = JSON.parse(files.get("manifest.json")!.toString("utf8")) as { version: string };
-  assert.equal(mf.version, "2.9.4", `${zipFile} manifest.json must be v2.9.4`);
+  assert.equal(mf.version, "2.9.5", `${zipFile} manifest.json must be v2.9.5`);
   for (const [entryName, data] of files.entries()) {
     if (entryName.endsWith(".js")) {
       new vm.Script(data.toString("utf8"), { filename: `${zipFile}/${entryName}` });
@@ -2414,6 +2445,10 @@ for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.z
     );
   }
   assert.ok(
+    bgSrc.includes("quick: true") && bgSrc.includes("2600"),
+    `${zipFile}: background.js handlePingBridge must use bounded fast probe (<=2.6s) so frozen iOS tabs never cause 5s PING_BRIDGE timeout`,
+  );
+  assert.ok(
     flowSrc.includes("FLOW_POLICY_ERROR_RE") && flowSrc.includes('"POLICY_REJECTED"'),
     `${zipFile}: content_flow.js must detect Google Flow policy rejection and return POLICY_REJECTED`,
   );
@@ -2429,7 +2464,7 @@ for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.z
 
 // Live mock Chrome MV3 round-trip of real browser extension background.js + content_nmcgen.js
 {
-  const files = readZipEntries(new URL("../public/extensions/nmcgen_browser_extension.zip", import.meta.url));
+  const { entries: files } = readZipEntries(new URL("../public/extensions/nmcgen_browser_extension.zip", import.meta.url));
   const bgSrc = files.get("background.js")!.toString("utf8");
   const cnSrc = files.get("content_nmcgen.js")!.toString("utf8");
 
@@ -2554,7 +2589,7 @@ for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.z
   });
   cnCtx.globalThis = cnCtx;
   vm.runInContext(cnSrc, cnCtx, { filename: "browser/content_nmcgen.js" });
-  assert.equal(attrs.get("data-gemini-image-bridge"), "2.9.4-safari");
+  assert.equal(attrs.get("data-gemini-image-bridge"), "2.9.5-safari");
 
   // 36a. Normal Chrome MV3 Port round-trip
   winListeners.forEach((fn) =>
@@ -2575,7 +2610,7 @@ for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.z
     | { response?: { ok?: boolean; version?: string; flowTabConnected?: boolean } }
     | undefined;
   assert.equal(portReply?.response?.ok, true, "Chrome MV3 PING_BRIDGE via Port must succeed");
-  assert.equal(portReply?.response?.version, "2.9.4-safari");
+  assert.equal(portReply?.response?.version, "2.9.5-safari");
   assert.equal(portReply?.response?.flowTabConnected, true);
 
   // 36b. Port disconnects unexpectedly mid-request -> transparent fallback to chrome.runtime.sendMessage must STILL succeed!
@@ -2602,9 +2637,133 @@ for (const zipFile of ["nmcgen_browser_extension.zip", "nmcgen_orion_extension.z
     true,
     "Transient port disconnect must transparently fall back to runtime.sendMessage instead of CONTEXT_INVALIDATED",
   );
-  assert.equal(fallbackReply?.response?.version, "2.9.4-safari");
+  assert.equal(fallbackReply?.response?.version, "2.9.5-safari");
 
   // Clean up content script interval/listeners cleanly
+  if (typeof cnCtx.__NMCGEN_BRIDGE_TEARDOWN__ === "function") {
+    cnCtx.__NMCGEN_BRIDGE_TEARDOWN__(true);
+  }
+}
+
+// 36c. Live mock Orion iOS MV2 round-trip with a FROZEN background Flow tab (never responds to tabs.sendMessage!)
+{
+  const { entries: files } = readZipEntries(new URL("../public/extensions/nmcgen_orion_extension.zip", import.meta.url));
+  const bgSrc = files.get("background.js")!.toString("utf8");
+  const cnSrc = files.get("content_nmcgen.js")!.toString("utf8");
+
+  const msgListeners: Array<(msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown> = [];
+  const mockBrowser = {
+    runtime: {
+      lastError: null,
+      onMessage: { addListener: (fn: (msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown) => msgListeners.push(fn) },
+      onInstalled: { addListener: () => {} },
+      onConnect: { addListener: () => {} },
+      sendMessage: (msg: unknown) =>
+        new Promise((resolve) => {
+          for (const fn of msgListeners) fn(msg, { tab: { id: 201 } }, resolve);
+        }),
+    },
+    tabs: {
+      query: async () => [
+        { id: 201, active: true, windowId: 1, url: "https://nmcgen.rizdwi.workers.dev" },
+        { id: 202, active: false, windowId: 1, url: "https://labs.google/fx/tools/flow" },
+      ],
+      // Simulate iOS WebKit completely suspending background tab 202 (Promise never resolves!)
+      sendMessage: () => new Promise(() => {}),
+      executeScript: () => new Promise(() => {}),
+      update: async () => ({}),
+      create: async () => ({}),
+    },
+    windows: { update: async () => ({}) },
+  };
+  const bgCtx = vm.createContext({
+    browser: mockBrowser,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    console,
+    Promise,
+    Map,
+    Set,
+    Date,
+    Math,
+    URL,
+    Blob,
+    Uint8Array,
+    String,
+    Number,
+    Boolean,
+    Array,
+    Object,
+    RegExp,
+    Error,
+    JSON,
+  });
+  bgCtx.globalThis = bgCtx;
+  vm.runInContext(bgSrc, bgCtx, { filename: "orion/background.js" });
+
+  const attrs = new Map<string, string>();
+  const winListeners: Array<(ev: unknown) => void> = [];
+  const postedToPage: Array<Record<string, unknown>> = [];
+  const mockWin = {
+    location: { origin: "https://nmcgen.rizdwi.workers.dev" },
+    addEventListener: (ev: string, fn: (e: unknown) => void) => {
+      if (ev === "message") winListeners.push(fn);
+    },
+    removeEventListener: () => {},
+    postMessage: (data: Record<string, unknown>) => postedToPage.push(data),
+  };
+  const cnCtx = vm.createContext({
+    browser: mockBrowser,
+    window: mockWin,
+    document: {
+      documentElement: {
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        removeAttribute: (k: string) => attrs.delete(k),
+      },
+      addEventListener: () => {},
+    },
+    setTimeout,
+    clearTimeout,
+    console,
+    Promise,
+    Date,
+    Math,
+  });
+  cnCtx.globalThis = cnCtx;
+  vm.runInContext(cnSrc, cnCtx, { filename: "orion/content_nmcgen.js" });
+  assert.equal(attrs.get("data-gemini-image-bridge"), "2.9.5-orion");
+
+  const t0 = Date.now();
+  winListeners.forEach((fn) =>
+    fn({
+      source: mockWin,
+      origin: "https://nmcgen.rizdwi.workers.dev",
+      data: {
+        channel: "NMCGEN_GEMINI_IMAGE_BRIDGE_V1",
+        direction: "to-extension",
+        requestId: "req_orion_frozen",
+        action: "PING_BRIDGE",
+        payload: {},
+      },
+    }),
+  );
+  // Wait up to 2.2s for bounded fast probe to complete despite frozen iOS background tab
+  for (let w = 0; w < 24; w++) {
+    if (postedToPage.some((m) => m.requestId === "req_orion_frozen")) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const elapsedMs = Date.now() - t0;
+  const orionReply = postedToPage.find((m) => m.requestId === "req_orion_frozen") as
+    | { response?: { ok?: boolean; version?: string; flowTabConnected?: boolean } }
+    | undefined;
+  assert.equal(orionReply?.response?.ok, true, "Orion MV2 PING_BRIDGE must still reply ok:true when background Flow tab is frozen by iOS");
+  assert.equal(orionReply?.response?.version, "2.9.5-orion");
+  assert.equal(orionReply?.response?.flowTabConnected, true, "Open background Flow tab on Orion iOS must report connected (auto-wakes on generate)");
+  assert.ok(elapsedMs < 2400, `Orion PING_BRIDGE must return fast (<2.4s) even with frozen tab, took ${elapsedMs}ms`);
+
   if (typeof cnCtx.__NMCGEN_BRIDGE_TEARDOWN__ === "function") {
     cnCtx.__NMCGEN_BRIDGE_TEARDOWN__(true);
   }
