@@ -61,7 +61,6 @@ export default function AssetsStep({
   onSyncDiscoveredModels,
   onReExtractAssets,
   onApproveAllAndGoAnimateIngredients,
-  onBackToVo,
   onOpenSettings,
   externalBusy,
 }: AssetsStepProps) {
@@ -405,39 +404,14 @@ export default function AssetsStep({
         onChange={(e) => void handleBatchAssetImagesChange(e)}
       />
 
-      <div className="stepIntroRow">
-        <div>
-          <span className="stepKicker mono">TAHAP 3 DARI 4 · ASET ACC (INGREDIENTS)</span>
-          <h2 className="stepTitle">Aset &amp; Karakter Referensi Flow</h2>
-          <p className="stepSubtitle">
-            Siapkan <strong>1–3 gambar aset utama</strong> (Karakter Anchor, Lokasi, Properti) untuk{" "}
-            <strong>{projectName}</strong>. Aset ACC yang sama akan dikunci konsisten di setiap klip{" "}
-            <strong>Google Flow Ingredients to Video</strong> (hemat kuota gambar, tanpa panel storyboard).
-          </p>
-        </div>
-
-        <div className="actionGroup">
-          <span className="statusBadge" data-tone={allApproved ? "ok" : counts.approved > 0 ? "warn" : undefined}>
-            <CheckIcon size={13} />
-            <span>
-              {counts.approved}/{counts.total} ACC
-            </span>
+      <div className="compactHeaderRow">
+        <div className="metaInline">
+          <h2 className="compactStepTitle">Aset Referensi</h2>
+          <span className="statusBadge mono" data-tone={allApproved ? "ok" : counts.approved > 0 ? "warn" : undefined}>
+            {counts.approved}/{counts.total} ACC
           </span>
-          <button type="button" className="btn btnSm" onClick={onBackToVo} disabled={isBusy}>
-            Kembali ke VO
-          </button>
-          <button
-            type="button"
-            className="btn btnSm"
-            onClick={() => setShowScriptDrawer((v) => !v)}
-          >
-            {showScriptDrawer ? "Tutup Naskah" : "Lihat Naskah"}
-          </button>
         </div>
-      </div>
 
-      {/* Action toolbar */}
-      <div className="toolbarCard">
         <div className="actionGroup">
           <button
             type="button"
@@ -445,25 +419,50 @@ export default function AssetsStep({
             disabled={isBusy || sb.assets.length === 0}
             onClick={() => void handleBatchGenerate(true)}
           >
-            <SparklesIcon size={14} />
+            <SparklesIcon size={13} />
             <span>
               {counts.withImages < counts.total
-                ? `Generate Semua Gambar (${counts.total - counts.withImages} kosong)`
-                : "Semua Sudah Ada Gambar"}
+                ? `Generate (${counts.total - counts.withImages})`
+                : "Semua Ada"}
             </span>
           </button>
+          <button
+            type="button"
+            className="btn btnOk btnSm"
+            disabled={isBusy || counts.withImages === 0}
+            onClick={onApproveAllAndGoAnimateIngredients}
+          >
+            <span>Lanjut Video</span>
+            <ArrowRightIcon size={13} />
+          </button>
+        </div>
+      </div>
+
+      {/* Compact Secondary Tools Row */}
+      <div className="toolbarCard">
+        <div className="actionGroup" style={{ gap: 6 }}>
           <button
             type="button"
             className="btn btnSm"
             disabled={isBusy || !sb.scriptText.trim()}
             onClick={() => void onReExtractAssets()}
           >
-            <RefreshIcon size={14} />
-            <span>Ekstrak Ulang dari Naskah</span>
+            <RefreshIcon size={13} />
+            <span>Ekstrak Ulang</span>
           </button>
           <button type="button" className="btn btnSm" disabled={isBusy} onClick={handleAddManualAsset}>
-            <PlusIcon size={14} />
-            <span>Tambah Aset</span>
+            <PlusIcon size={13} />
+            <span>Aset</span>
+          </button>
+          <button
+            type="button"
+            className={`btn btnSm ${anchorCharacters.length > 0 ? "btnOk" : ""}`}
+            disabled={isBusy}
+            onClick={handleOpenCreateAnchor}
+            title="Buat karakter anchor dengan profil & foto terkunci"
+          >
+            <PlusIcon size={13} />
+            <span>Anchor{anchorCharacters.length > 0 ? ` (${anchorCharacters.length})` : ""}</span>
           </button>
           <button
             type="button"
@@ -472,73 +471,21 @@ export default function AssetsStep({
             onClick={() => batchImageInputRef.current?.click()}
             title="Unggah beberapa gambar sekaligus berurutan"
           >
-            <UploadIcon size={14} />
-            <span>Unggah Banyak</span>
+            <UploadIcon size={13} />
+            <span>Upload Banyak</span>
           </button>
           <button
             type="button"
-            className={`btn btnSm ${anchorCharacters.length === 0 ? "btnOk" : ""}`}
-            disabled={isBusy}
-            onClick={handleOpenCreateAnchor}
-            title="Buat dan kunci karakter anchor beserta sifat, suara, dan foto referensi"
+            className="btn btnGhost btnSm"
+            onClick={() => setShowScriptDrawer((v) => !v)}
           >
-            <PlusIcon size={14} />
-            <span>Buat Karakter Anchor</span>
-          </button>
-        </div>
-
-        <div className="actionGroup">
-          <button
-            type="button"
-            className="btn btnOk btnSm"
-            disabled={isBusy || counts.withImages === 0}
-            onClick={onApproveAllAndGoAnimateIngredients}
-            title={
-              counts.withImages > 0
-                ? "ACC semua aset bergambar lalu lanjut ke render Video Google Flow Ingredients"
-                : "Generate atau unggah minimal 1 gambar aset terlebih dahulu"
-            }
-          >
-            <SparklesIcon size={14} />
-            <span>ACC Aset &amp; Lanjut ke Video Flow Ingredients</span>
-            <ArrowRightIcon size={14} />
+            {showScriptDrawer ? "Tutup Naskah" : "Naskah"}
           </button>
         </div>
       </div>
 
-      {anchorCharacters.length > 0 ? (
-        <div className="anchorSummaryBar" role="region" aria-label="Karakter Anchor aktif">
-          <div style={{ minWidth: 200, flex: "1 1 260px" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <span className="statusBadge mono" data-tone="ok">
-                KARAKTER ANCHOR TERKUNCI ({anchorCharacters.length})
-              </span>
-              <strong>{anchorCharacters.map((a) => a.name).join(", ")}</strong>
-            </div>
-            <p className="fieldHint" style={{ margin: "3px 0 0" }}>
-              Wajah, kostum, sifat, dan profil suaranya otomatis dikunci di slot Ingredient #1 di semua klip Google Flow.
-            </p>
-          </div>
-          <div className="actionGroup">
-            <button
-              type="button"
-              className="btn btnSm"
-              disabled={isBusy}
-              onClick={() => handleOpenEditAnchor(anchorCharacters[0])}
-            >
-              <EditIcon size={13} />
-              <span>Edit Anchor</span>
-            </button>
-            <button type="button" className="btn btnSm" disabled={isBusy} onClick={handleOpenCreateAnchor}>
-              <PlusIcon size={13} />
-              <span>Tambah Anchor</span>
-            </button>
-          </div>
-        </div>
-      ) : null}
-
       {batchMsg || externalBusy ? (
-        <div className="alertBox" role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+        <div className="alertBox alertBoxRow" role="status">
           <span>{batchMsg || externalBusy}</span>
           {batchMsg ? (
             <button
@@ -555,24 +502,32 @@ export default function AssetsStep({
       ) : null}
 
       {error ? (
-        <div ref={errorBoxRef} className="alertBox" data-tone="error" role="alert">
-          <span>{error}</span>{" "}
-          <button type="button" className="btn btnSm" style={{ marginLeft: 8 }} onClick={onOpenSettings}>
-            Pengaturan AI
+        <div ref={errorBoxRef} className="alertBox alertBoxRow" data-tone="error" role="alert">
+          <span>
+            {error}{" "}
+            <button type="button" className="btn btnSm" style={{ marginLeft: 6 }} onClick={onOpenSettings}>
+              Pengaturan AI
+            </button>
+          </span>
+          <button type="button" className="alertDismissBtn" onClick={() => setError("")} aria-label="Tutup">
+            ×
           </button>
         </div>
       ) : null}
 
       {notice ? (
-        <div className="alertBox" data-tone="ok" role="status">
-          {notice}
+        <div className="alertBox alertBoxRow" data-tone="ok" role="status">
+          <span>{notice}</span>
+          <button type="button" className="alertDismissBtn" onClick={() => setNotice("")} aria-label="Tutup">
+            ×
+          </button>
         </div>
       ) : null}
 
       {showScriptDrawer ? (
         <section className="scriptPeekBox" aria-label="Pratinjau naskah acuan">
           <div className="panelHead">
-            <h3>Naskah Acuan (Read-only)</h3>
+            <h3>Naskah Acuan ({projectName})</h3>
             <button type="button" className="btn btnGhost btnSm" onClick={() => onPatchSb({ step: "script" })}>
               Edit Naskah
             </button>
@@ -583,10 +538,8 @@ export default function AssetsStep({
 
       {sb.assets.length === 0 ? (
         <div className="emptyPanel">
-          <h3>Belum ada aset terekstrak</h3>
-          <p>
-            Ekstrak karakter, lokasi, dan properti langsung dari naskah, atau buat Karakter Anchor terlebih dahulu agar wajah, gaya, dan sifat tokoh utama langsung terkunci di Google Flow.
-          </p>
+          <h3>Belum ada aset referensi</h3>
+          <p>Ekstrak karakter, lokasi, dan properti dari naskah untuk dipakai di Google Flow.</p>
           <div className="actionGroup" style={{ justifyContent: "center" }}>
             <button
               type="button"
@@ -594,16 +547,16 @@ export default function AssetsStep({
               disabled={isBusy || !sb.scriptText.trim()}
               onClick={() => void onReExtractAssets()}
             >
-              <SparklesIcon size={15} />
-              <span>Ekstrak Aset &amp; Karakter dari Naskah</span>
+              <SparklesIcon size={14} />
+              <span>Ekstrak dari Naskah</span>
             </button>
             <button
               type="button"
-              className="btn btnOk"
+              className="btn"
               disabled={isBusy}
               onClick={handleOpenCreateAnchor}
             >
-              <PlusIcon size={15} />
+              <PlusIcon size={14} />
               <span>Buat Karakter Anchor</span>
             </button>
           </div>
@@ -624,9 +577,7 @@ export default function AssetsStep({
               >
                 <div className="assetCardHeader">
                   <div className="assetTitleGroup">
-                    <span className="metaTag mono" title={`Nomor urut aset: #${assetIdx + 1}`}>
-                      #{String(assetIdx + 1).padStart(2, "0")}
-                    </span>
+                    <span className="metaTag mono">#{String(assetIdx + 1).padStart(2, "0")}</span>
                     <select
                       aria-label={`Kategori ${asset.name}`}
                       className="catSelect"
@@ -645,9 +596,8 @@ export default function AssetsStep({
                       <option value="location">Lokasi</option>
                       <option value="prop">Properti</option>
                     </select>
-                    <span className="metaTag mono">{aspect}</span>
                     {asset.category === "character" && asset.isAnchor ? (
-                      <span className="statusBadge mono" data-tone="ok" title="Dikunci sebagai Karakter Anchor utama">
+                      <span className="metaTag mono" data-tone="ok">
                         ANCHOR
                       </span>
                     ) : null}
@@ -659,8 +609,8 @@ export default function AssetsStep({
                     disabled={isBusy}
                     onClick={() => handleToggleAcc(asset)}
                   >
-                    <CheckIcon size={13} />
-                    <span>{asset.approved ? "ACC" : "Beri ACC"}</span>
+                    <CheckIcon size={12} />
+                    <span>{asset.approved ? "ACC" : "ACC?"}</span>
                   </button>
                 </div>
 
@@ -674,11 +624,11 @@ export default function AssetsStep({
                     />
                   ) : (
                     <div className="assetEmptyStage">
-                      <span>{cardBusy ? "Sedang menggambar..." : "Belum ada gambar referensi"}</span>
+                      <span>{cardBusy ? "Menggambar..." : "Belum ada gambar"}</span>
                     </div>
                   )}
                   {cardBusy && img ? (
-                    <div className="mediaBusyOverlay">Memproses gambar...</div>
+                    <div className="mediaBusyOverlay">Memproses...</div>
                   ) : null}
                 </div>
 
@@ -701,7 +651,7 @@ export default function AssetsStep({
                   </div>
                 ) : null}
 
-                {/* Name & script evidence */}
+                {/* Compact Name + Primary Actions */}
                 <div className="assetCardBody">
                   <input
                     aria-label="Nama aset"
@@ -709,74 +659,29 @@ export default function AssetsStep({
                     value={asset.name}
                     disabled={isBusy}
                     onChange={(e) => updateAsset(asset.id, { name: e.target.value })}
-                    placeholder="Nama karakter / lokasi / properti"
+                    placeholder="Nama aset..."
                   />
 
-                  <textarea
-                    aria-label={`Keterangan naskah ${asset.name}`}
-                    className="scriptEvidenceInput"
-                    rows={2}
-                    value={asset.roleInScript}
-                    disabled={isBusy}
-                    onChange={(e) => updateAsset(asset.id, { roleInScript: e.target.value })}
-                    placeholder="Deskripsi singkat sesuai naskah (bahasa Indonesia)..."
-                  />
-
-                  {/* Character Anchor controls + living personality badge */}
-                  {asset.category === "character" ? (
-                    <>
-                      {asset.anchorProfile?.personality || asset.anchorProfile?.speechStyle ? (
-                        <p className="fieldHint" style={{ margin: 0, fontSize: 11.5 }}>
-                          <strong>Kepribadian:</strong>{" "}
-                          {[asset.anchorProfile.personality, asset.anchorProfile.speechStyle]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </p>
-                      ) : null}
-                      <div className="anchorAssetBar">
-                        <button
-                          type="button"
-                          className={`btn btnSm ${asset.isAnchor ? "btnOk" : ""}`}
-                          disabled={isBusy}
-                          onClick={() => handleToggleAnchor(asset)}
-                          title="Kunci atau lepas karakter ini sebagai Karakter Anchor"
-                        >
-                          <CheckIcon size={12} />
-                          <span>{asset.isAnchor ? "Anchor Terkunci" : "Jadikan Anchor"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btnSm"
-                          disabled={isBusy}
-                          onClick={() => handleOpenEditAnchor(asset)}
-                          title="Buka Lembar Identitas Karakter Anchor untuk atur tampilan, sifat, gestur, dan suara"
-                        >
-                          <EditIcon size={12} />
-                          <span>Edit Anchor</span>
-                        </button>
-                      </div>
-                    </>
-                  ) : null}
-
-                  {/* Image actions */}
-                  <div className="assetActionRow">
+                  <div className="assetActionRow" style={{ gap: 4 }}>
                     <button
                       type="button"
                       className={`btn btnSm ${!img ? "btnPrimary" : ""}`}
+                      style={{ padding: "0 8px" }}
                       disabled={isBusy || (!asset.visualDesc.trim() && !asset.name.trim())}
                       onClick={() => void handleGenerateSingle(asset)}
                     >
-                      {img ? <RefreshIcon size={13} /> : <SparklesIcon size={13} />}
-                      <span>{img ? "Regenerate" : "Generate"}</span>
+                      {img ? <RefreshIcon size={12} /> : <SparklesIcon size={12} />}
+                      <span>{img ? "Ulang" : "Generate"}</span>
                     </button>
 
                     <button
                       type="button"
                       className="btn btnSm"
+                      style={{ padding: "0 8px" }}
                       disabled={isBusy}
                       onClick={() => uploadInputRefs.current[asset.id]?.click()}
                     >
-                      <UploadIcon size={13} />
+                      <UploadIcon size={12} />
                       <span>Upload</span>
                     </button>
                     <input
@@ -789,19 +694,46 @@ export default function AssetsStep({
                       onChange={(e) => void handleUploadAssetImage(asset.id, e)}
                     />
 
+                    {asset.category === "character" ? (
+                      <>
+                        <button
+                          type="button"
+                          className={`btn btnSm ${asset.isAnchor ? "btnOk" : "btnGhost"}`}
+                          style={{ padding: "0 7px" }}
+                          disabled={isBusy}
+                          onClick={() => handleToggleAnchor(asset)}
+                          title="Kunci / lepas Karakter Anchor"
+                        >
+                          <CheckIcon size={12} />
+                          <span>Anchor</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btnGhost btnSm btnIcon"
+                          style={{ minWidth: 30, padding: 0 }}
+                          disabled={isBusy}
+                          onClick={() => handleOpenEditAnchor(asset)}
+                          aria-label={`Edit profil ${asset.name}`}
+                          title="Edit profil karakter anchor"
+                        >
+                          <EditIcon size={12} />
+                        </button>
+                      </>
+                    ) : null}
+
                     <button
                       type="button"
                       className="btn btnGhost btnSm btnIcon"
-                      style={{ marginLeft: "auto" }}
+                      style={{ marginLeft: "auto", minWidth: 30, padding: 0 }}
                       disabled={isBusy}
                       aria-label={`Hapus aset ${asset.name}`}
                       onClick={() => handleDeleteAsset(asset.id)}
                     >
-                      <TrashIcon size={14} />
+                      <TrashIcon size={13} />
                     </button>
                   </div>
 
-                  {/* Inline quick FLUX.2 image edit */}
+                  {/* Inline quick image edit when image exists */}
                   {img ? (
                     <div className="inlineEditRow">
                       <input
@@ -818,7 +750,7 @@ export default function AssetsStep({
                             void handleQuickEditAsset(asset);
                           }
                         }}
-                        placeholder="Revisi gambar (mis. ganti jaket merah)..."
+                        placeholder="Revisi gambar cepat..."
                       />
                       <button
                         type="button"
@@ -832,16 +764,25 @@ export default function AssetsStep({
                   ) : null}
 
                   <details className="subtleDetails">
-                    <summary>Deskripsi Visual (EN)</summary>
+                    <summary>Detail &amp; Prompt (EN) · {aspect}</summary>
                     <div className="subtleDetailsBody">
+                      <textarea
+                        aria-label={`Keterangan naskah ${asset.name}`}
+                        className="scriptEvidenceInput"
+                        rows={2}
+                        value={asset.roleInScript}
+                        disabled={isBusy}
+                        onChange={(e) => updateAsset(asset.id, { roleInScript: e.target.value })}
+                        placeholder="Peran di naskah..."
+                      />
                       <textarea
                         aria-label={`Deskripsi visual ${asset.name}`}
                         className="textarea"
-                        style={{ minHeight: 68, fontSize: 12 }}
+                        style={{ minHeight: 64, fontSize: 12 }}
                         value={asset.visualDesc}
                         disabled={isBusy}
                         onChange={(e) => updateAsset(asset.id, { visualDesc: e.target.value, approved: false })}
-                        placeholder="Pure English physical description matching the script..."
+                        placeholder="Pure English physical description..."
                       />
                     </div>
                   </details>

@@ -40,7 +40,6 @@ import {
 } from "@/lib/flowContinuity";
 import {
   ArrowRightIcon,
-  CheckIcon,
   PlusIcon,
   RefreshIcon,
   SparklesIcon,
@@ -86,14 +85,13 @@ export default function VoStep({
   onSyncDiscoveredModels,
   onApproveVoAndExtractAssets,
   onGoToAssets,
-  onBackToScript,
   onOpenSettings,
   externalBusy,
 }: VoStepProps) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [showScriptSnippet, setShowScriptSnippet] = useState(true);
+  const [showScriptSnippet, setShowScriptSnippet] = useState(false);
   const [ttsBusySegId, setTtsBusySegId] = useState<string | null>(null);
   const [segAudioMap, setSegAudioMap] = useState<Record<string, StoredVoPreview>>({});
   const [masterVo, setMasterVo] = useState<StoredVoPreview | null>(null);
@@ -584,78 +582,62 @@ export default function VoStep({
         }}
       />
 
-      <div className="stepIntroRow">
-        <div>
-          <span className="stepKicker mono">TAHAP 2 DARI 4 · VO, STUDIO TTS &amp; PENGUNCI SUARA</span>
-          <h2 className="stepTitle">Voice-Over, Studio TTS Narator &amp; Continuity Lock</h2>
-          <p className="stepSubtitle">
-            {isExternalTts
-              ? "Mode Audio-First TTS aktif: suara Narator dibuat lewat TTS (Gemini/OpenAI) atau upload MP3/WAV sendiri, sedangkan Google Flow Veo fokus 100% animasi + tactile foley SFX (0% lip-sync glitch!)."
-              : "Atur dialog & narasi per segmen agar pas untuk klip Google Flow (ideal ≤15 kata/klip), lalu kunci warna suara tokoh & catatan visual agar tidak berubah antar-scene."}
-          </p>
-        </div>
-
-        <div className="actionGroup">
-          <span className="statusBadge" data-tone={overBudgetCount > 0 ? "warn" : totalVoLines > 0 ? "ok" : undefined}>
-            <CheckIcon size={13} />
-            <span>
-              {totalVoLines} baris VO
-              {isExternalTts ? ` · ${masterVo ? "Master VO siap" : `${readyTtsCount}/${segments.length} audio TTS`}` : ""}
-              {overBudgetCount > 0 ? ` · ${overBudgetCount} segmen kepanjangan` : ""}
-            </span>
+      <div className="compactHeaderRow">
+        <div className="metaInline">
+          <h2 className="compactStepTitle">VO &amp; Suara</h2>
+          <span className="statusBadge mono" data-tone={overBudgetCount > 0 ? "warn" : totalVoLines > 0 ? "ok" : undefined}>
+            {totalVoLines} baris
+            {isExternalTts ? ` · ${masterVo ? "Master VO" : `${readyTtsCount}/${segments.length} TTS`}` : ""}
+            {overBudgetCount > 0 ? ` · ${overBudgetCount} panjang` : ""}
           </span>
-          <button type="button" className="btn btnSm" onClick={onBackToScript} disabled={isBusy}>
-            Kembali ke Naskah
-          </button>
         </div>
-      </div>
 
-      {/* Action toolbar */}
-      <div className="toolbarCard">
         <div className="actionGroup">
           <button
             type="button"
             className="btn btnPrimary btnSm"
             disabled={isBusy || segments.length === 0}
             onClick={() => void handleAiBuildVo()}
-            title="AI menyusun narasi/dialog padat yang pas di tiap klip sekaligus mengunci suara & continuity"
           >
-            <SparklesIcon size={14} />
-            <span>Susun &amp; Padatkan VO (AI)</span>
+            <SparklesIcon size={13} />
+            <span>Susun VO (AI)</span>
           </button>
-          <button
-            type="button"
-            className="btn btnSm"
-            disabled={isBusy || segments.length === 0}
-            onClick={handleQuickExtractFromScript}
-            title="Ekstrak langsung kutipan dialog & baris NARASI dari naskah tanpa memanggil AI"
-          >
-            <RefreshIcon size={14} />
-            <span>Ambil Cepat dari Naskah</span>
-          </button>
-          <button
-            type="button"
-            className="btn btnGhost btnSm"
-            onClick={() => setShowScriptSnippet((v) => !v)}
-          >
-            {showScriptSnippet ? "Sembunyikan Cuplikan Naskah" : "Tampilkan Cuplikan Naskah"}
-          </button>
-        </div>
-
-        <div className="actionGroup">
           <button
             type="button"
             className="btn btnOk btnSm"
             disabled={isBusy}
             onClick={() => void handleContinueAssets()}
           >
-            <CheckIcon size={14} />
-            <span>
-              {sb.assets.length > 0 ? `Lanjut ke Aset ACC (${sb.assets.length})` : "ACC VO & Ekstrak Aset"}
-            </span>
-            <ArrowRightIcon size={14} />
+            <span>{sb.assets.length > 0 ? `Aset (${sb.assets.length})` : "Lanjut Aset"}</span>
+            <ArrowRightIcon size={13} />
           </button>
         </div>
+      </div>
+
+      {/* Compact secondary toolbar */}
+      <div className="toolbarCard">
+        <div className="actionGroup" style={{ gap: 6 }}>
+          <button
+            type="button"
+            className="btn btnSm"
+            disabled={isBusy || segments.length === 0}
+            onClick={handleQuickExtractFromScript}
+            title="Ambil kutipan dialog & narasi langsung dari naskah tanpa AI"
+          >
+            <RefreshIcon size={13} />
+            <span>Ambil dari Naskah</span>
+          </button>
+          <button
+            type="button"
+            className={`btn btnSm ${showScriptSnippet ? "" : "btnGhost"}`}
+            onClick={() => setShowScriptSnippet((v) => !v)}
+          >
+            {showScriptSnippet ? "Sembunyikan Naskah" : "Cuplikan Naskah"}
+          </button>
+        </div>
+        {visualOnlyCount > 0 ? (
+          <span className="metaTag mono">{visualOnlyCount} visual only</span>
+        ) : null}
       </div>
 
       {busy || externalBusy ? (
@@ -664,16 +646,24 @@ export default function VoStep({
         </div>
       ) : null}
       {error ? (
-        <div className="alertBox" data-tone="error" role="alert">
-          <span>{error}</span>{" "}
-          <button type="button" className="btn btnSm" style={{ marginLeft: 8 }} onClick={onOpenSettings}>
-            Pengaturan AI
+        <div className="alertBox alertBoxRow" data-tone="error" role="alert">
+          <span>
+            {error}{" "}
+            <button type="button" className="btn btnSm" style={{ marginLeft: 6 }} onClick={onOpenSettings}>
+              Pengaturan AI
+            </button>
+          </span>
+          <button type="button" className="alertDismissBtn" onClick={() => setError("")} aria-label="Tutup">
+            ×
           </button>
         </div>
       ) : null}
       {notice ? (
-        <div className="alertBox" data-tone="ok" role="status">
-          {notice}
+        <div className="alertBox alertBoxRow" data-tone="ok" role="status">
+          <span>{notice}</span>
+          <button type="button" className="alertDismissBtn" onClick={() => setNotice("")} aria-label="Tutup">
+            ×
+          </button>
         </div>
       ) : null}
 
@@ -683,20 +673,22 @@ export default function VoStep({
         ))}
       </datalist>
 
-      {/* Studio Audio-First TTS Narrator Engine Panel */}
-      <section className="panelCard" aria-label="Mode Sumber Audio dan Studio TTS Narator">
+      {/* Compact Audio Source & TTS Engine */}
+      <section className="panelCard" aria-label="Mode Sumber Audio dan Studio TTS">
         <div className="panelHead">
-          <h3>1. Sumber Suara &amp; Studio TTS Narator (Audio-First Engine)</h3>
+          <h3>Sumber Suara</h3>
           <span className="metaTag mono" data-tone={isExternalTts ? "ok" : undefined}>
-            {isExternalTts ? "Veo = 100% Foley SFX Only (0% Lip-Sync)" : "Veo Native Speech + Lip-Sync"}
+            {isExternalTts ? "Veo: Foley Only" : "Veo: Native Audio"}
           </span>
         </div>
 
-        <div className="fieldRow" style={{ flexWrap: "wrap", gap: 8 }}>
+        <div className="compactSegBar" role="radiogroup" aria-label="Mode Audio VO">
           <button
             type="button"
-            className={`btn btnSm ${isExternalTts ? "btnPrimary" : ""}`}
-            style={{ flex: "1 1 240px" }}
+            role="radio"
+            aria-checked={isExternalTts}
+            className="compactSegOption"
+            data-active={isExternalTts}
             disabled={isBusy}
             onClick={() =>
               onPatchSb({
@@ -706,25 +698,27 @@ export default function VoStep({
               })
             }
           >
-            TTS Narator + Veo Foley Only {isPovGenre ? "(Rekomendasi Utama)" : "(Suara 100% Konsisten)"}
+            TTS Narator (Foley Only)
           </button>
           <button
             type="button"
-            className={`btn btnSm ${!isExternalTts ? "btnPrimary" : ""}`}
-            style={{ flex: "1 1 200px" }}
+            role="radio"
+            aria-checked={!isExternalTts}
+            className="compactSegOption"
+            data-active={!isExternalTts}
             disabled={isBusy}
             onClick={() => onPatchSb({ voAudioMode: "veo-native" })}
           >
-            Suara Bawaan Veo {!isPovGenre ? "(Dialog Lip-Sync)" : "(Cadangan Tanpa TTS)"}
+            Suara Bawaan Veo
           </button>
         </div>
 
         {isExternalTts ? (
-          <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
-            <div className="fieldRow" style={{ flexWrap: "wrap", alignItems: "flex-end", gap: 10 }}>
-              <div className="fieldGroup" style={{ flex: "1 1 180px", margin: 0 }}>
+          <div style={{ display: "grid", gap: 8 }}>
+            <div className="compactFormGrid">
+              <div className="fieldGroup">
                 <label className="fieldLabel" htmlFor="vo-tts-provider">
-                  Mesin TTS AI
+                  Mesin TTS
                 </label>
                 <select
                   id="vo-tts-provider"
@@ -740,17 +734,17 @@ export default function VoStep({
                   }}
                 >
                   <option value="gemini">
-                    Gemini 2.5 Flash TTS {hasGeminiKey ? "✓ Siap" : "(Perlu Gemini API Key)"}
+                    Gemini TTS {hasGeminiKey ? "✓" : "(Perlu Key)"}
                   </option>
                   <option value="openai">
-                    OpenAI TTS (gpt-4o-mini-tts) {hasOpenAiKey ? "✓ Siap" : "(Perlu OpenAI API Key)"}
+                    OpenAI TTS {hasOpenAiKey ? "✓" : "(Perlu Key)"}
                   </option>
                 </select>
               </div>
 
-              <div className="fieldGroup" style={{ flex: "2 1 240px", margin: 0 }}>
+              <div className="fieldGroup">
                 <label className="fieldLabel" htmlFor="vo-tts-voice">
-                  Karakter Suara Narator ({genreRule.badge})
+                  Suara ({genreRule.badge})
                 </label>
                 <select
                   id="vo-tts-voice"
@@ -766,172 +760,151 @@ export default function VoStep({
                   ))}
                 </select>
               </div>
+            </div>
 
-              <div className="actionGroup" style={{ flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="btn btnPrimary btnSm"
-                  disabled={isBusy || totalVoLines === 0}
-                  onClick={() => void handleGenerateAllTts()}
-                  title="Generate audio TTS untuk semua segmen bernarasi sekaligus auto-sync durasi shot!"
-                >
-                  <SparklesIcon size={13} />
-                  <span>Generate TTS Semua Segmen ({readyTtsCount}/{segments.length})</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btnSm"
-                  disabled={isBusy}
-                  onClick={() => masterVoInputRef.current?.click()}
-                  title="Atau upload 1 file audio narasi utuh dari ElevenLabs / CapCut / rekaman sendiri"
-                >
-                  <UploadIcon size={13} />
-                  <span>{masterVo ? "Ganti Master VO Utuh" : "Upload 1 File VO Utuh"}</span>
-                </button>
-              </div>
+            <div className="actionGroup">
+              <button
+                type="button"
+                className="btn btnPrimary btnSm"
+                disabled={isBusy || totalVoLines === 0}
+                onClick={() => void handleGenerateAllTts()}
+              >
+                <SparklesIcon size={12} />
+                <span>Generate Semua TTS ({readyTtsCount}/{segments.length})</span>
+              </button>
+              <button
+                type="button"
+                className="btn btnSm"
+                disabled={isBusy}
+                onClick={() => masterVoInputRef.current?.click()}
+              >
+                <UploadIcon size={12} />
+                <span>{masterVo ? "Ganti VO Utuh" : "Upload VO Utuh"}</span>
+              </button>
             </div>
 
             {masterVo ? (
               <div
-                className="fieldRow"
+                className="actionGroup"
                 style={{
-                  alignItems: "center",
-                  padding: "8px 10px",
+                  justifyContent: "space-between",
+                  padding: "6px 8px",
                   borderRadius: 8,
                   border: "1px solid var(--border)",
-                  background: "var(--surface-2, rgba(255,255,255,0.03))",
+                  background: "var(--bg)",
                 }}
               >
                 <span className="metaTag mono" data-tone="ok">
-                  Master VO Utuh Aktif
-                </span>
-                <span className="fieldHint" style={{ margin: 0, flex: 1 }}>
                   {masterVo.filename}
                   {masterVo.durationSec ? ` (${masterVo.durationSec.toFixed(1)}s)` : ""}
                 </span>
-                <audio controls src={masterVo.blobUrl} style={{ height: 30, maxWidth: 220 }} />
+                <audio controls src={masterVo.blobUrl} style={{ height: 28, maxWidth: 200 }} />
                 <button
                   type="button"
-                  className="btn btnDanger btnSm"
+                  className="btn btnGhost btnSm btnIcon"
                   disabled={isBusy}
                   onClick={() => void handleDeleteMasterVo()}
+                  aria-label="Hapus Master VO"
                 >
                   <TrashIcon size={12} />
-                  <span>Hapus</span>
                 </button>
               </div>
-            ) : (
-              <p className="fieldHint" style={{ margin: 0 }}>
-                Tip Studio: Klik <strong>Generate TTS Semua Segmen</strong> agar setiap segmen punya suara narator
-                100% konsisten + durasi tiap shot otomatis sinkron ke panjang suara (Audio-First). Atau upload 1 file
-                MP3/WAV utuh (ElevenLabs / CapCut / rekaman sendiri) yang otomatis dicampur di Pro Cinema Merger Tahap 4!
-              </p>
-            )}
+            ) : null}
           </div>
         ) : null}
-      </section>
 
-      {/* Global Voice Lock & Continuity Rules */}
-      <section className="panelCard" aria-label="Pengunci suara dan aturan continuity global">
-        <div className="panelHead">
-          <h3>2. Pengunci Suara &amp; Continuity Global (Terkunci di Semua Klip)</h3>
-          {!isPovGenre ? (
-            <button type="button" className="btn btnSm" disabled={isBusy} onClick={handleAddVoice}>
-              <PlusIcon size={13} />
-              <span>Tambah Suara Karakter</span>
-            </button>
-          ) : null}
-        </div>
-
-        <div className="fieldRow" style={{ alignItems: "flex-start" }}>
-          <div className="fieldGroup" style={{ flex: "1 1 280px" }}>
-            <label className="fieldLabel" htmlFor="vo-narrator-voice">
-              Arahan Nada Narator (VO Off-Screen)
-            </label>
-            <input
-              id="vo-narrator-voice"
-              className="input inputSm"
-              value={sb.narratorVoice ?? DEFAULT_NARRATOR_VOICE}
-              disabled={isBusy}
-              onChange={(e) => onPatchSb({ narratorVoice: e.target.value })}
-              placeholder={DEFAULT_NARRATOR_VOICE}
-            />
-          </div>
-
-          <div className="fieldGroup" style={{ flex: "1 1 320px" }}>
-            <label className="fieldLabel" htmlFor="vo-continuity-notes">
-              Aturan Continuity Visual Tambahan (Opsional)
-            </label>
-            <input
-              id="vo-continuity-notes"
-              className="input inputSm"
-              value={sb.continuityNotes ?? ""}
-              disabled={isBusy}
-              onChange={(e) => onPatchSb({ continuityNotes: e.target.value })}
-              placeholder="Mis. Diorama potongan tanah hangat, cahaya studio cerah konsisten, tanpa teks layar..."
-            />
-          </div>
-        </div>
-
-        {!isPovGenre && voiceCast.length > 0 ? (
-          <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
-            <span className="fieldLabel">Suara Karakter (konsisten dari Klip 1 sampai Klip Akhir):</span>
-            {voiceCast.map((entry, idx) => (
-              <div key={`${entry.name}_${idx}`} className="fieldRow" style={{ alignItems: "center" }}>
+        {/* Collapsible Voice Cast & Continuity Settings */}
+        <details className="subtleDetails">
+          <summary>
+            Pengunci Suara &amp; Continuity{!isPovGenre ? ` (${voiceCast.length} tokoh)` : ""}
+          </summary>
+          <div className="subtleDetailsBody">
+            <div className="compactFormGrid">
+              <div className="fieldGroup">
+                <label className="fieldLabel" htmlFor="vo-narrator-voice">
+                  Nada Narator (EN)
+                </label>
                 <input
-                  aria-label={`Nama tokoh suara ${idx + 1}`}
+                  id="vo-narrator-voice"
                   className="input inputSm"
-                  style={{ maxWidth: 180 }}
-                  value={entry.name}
+                  value={sb.narratorVoice ?? DEFAULT_NARRATOR_VOICE}
                   disabled={isBusy}
-                  onChange={(e) => handleUpdateVoice(idx, { name: e.target.value })}
-                  placeholder="Nama Karakter"
+                  onChange={(e) => onPatchSb({ narratorVoice: e.target.value })}
+                  placeholder={DEFAULT_NARRATOR_VOICE}
                 />
-                <input
-                  aria-label={`Deskripsi suara ${entry.name || idx + 1}`}
-                  className="input inputSm"
-                  style={{ flex: 1 }}
-                  value={entry.voice}
-                  disabled={isBusy}
-                  onChange={(e) => handleUpdateVoice(idx, { voice: e.target.value })}
-                  placeholder="adult male Indonesian voice, slightly hoarse, calm"
-                />
-                <button
-                  type="button"
-                  className="btn btnDanger btnSm btnIcon"
-                  disabled={isBusy}
-                  onClick={() => handleDeleteVoice(idx)}
-                  aria-label={`Hapus suara ${entry.name || idx + 1}`}
-                  title="Hapus entri suara"
-                >
-                  <TrashIcon size={13} />
-                </button>
               </div>
-            ))}
+
+              <div className="fieldGroup">
+                <label className="fieldLabel" htmlFor="vo-continuity-notes">
+                  Continuity Visual (Opsional)
+                </label>
+                <input
+                  id="vo-continuity-notes"
+                  className="input inputSm"
+                  value={sb.continuityNotes ?? ""}
+                  disabled={isBusy}
+                  onChange={(e) => onPatchSb({ continuityNotes: e.target.value })}
+                  placeholder="Cahaya konsisten, tanpa teks layar..."
+                />
+              </div>
+            </div>
+
+            {!isPovGenre ? (
+              <div style={{ display: "grid", gap: 6 }}>
+                <div className="metaInline" style={{ justifyContent: "space-between", width: "100%" }}>
+                  <span className="fieldLabel">Suara Tokoh</span>
+                  <button type="button" className="btn btnSm" disabled={isBusy} onClick={handleAddVoice}>
+                    <PlusIcon size={12} />
+                    <span>Tokoh</span>
+                  </button>
+                </div>
+                {voiceCast.map((entry, idx) => (
+                  <div key={`${entry.name}_${idx}`} className="fieldRow" style={{ alignItems: "center", gap: 6 }}>
+                    <input
+                      aria-label={`Nama tokoh suara ${idx + 1}`}
+                      className="input inputSm"
+                      value={entry.name}
+                      disabled={isBusy}
+                      onChange={(e) => handleUpdateVoice(idx, { name: e.target.value })}
+                      placeholder="Nama Tokoh"
+                    />
+                    <div className="inlineEditRow">
+                      <input
+                        aria-label={`Deskripsi suara ${entry.name || idx + 1}`}
+                        className="input inputSm"
+                        value={entry.voice}
+                        disabled={isBusy}
+                        onChange={(e) => handleUpdateVoice(idx, { voice: e.target.value })}
+                        placeholder="adult male Indonesian voice..."
+                      />
+                      <button
+                        type="button"
+                        className="btn btnGhost btnSm btnIcon"
+                        disabled={isBusy}
+                        onClick={() => handleDeleteVoice(idx)}
+                        aria-label={`Hapus suara ${entry.name || idx + 1}`}
+                      >
+                        <TrashIcon size={12} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </div>
-        ) : !isPovGenre ? (
-          <p className="fieldHint" style={{ marginTop: 8, marginBottom: 0 }}>
-            Suara karakter otomatis muncul saat dialog ditambahkan atau diekstrak dari naskah.
-          </p>
-        ) : null}
+        </details>
       </section>
 
-      {/* Per-Segment VO Editor */}
+      {/* Per-Segment VO List */}
       <section className="panelCard" aria-label="Daftar VO dan dialog per segmen">
         <div className="panelHead">
-          <h3>3. Daftar VO &amp; Narasi Per-Segmen ({segments.length} {isMicrodrama || isPovGenre ? "Shot" : "Klip"} Flow)</h3>
-          <span className="fieldHint" style={{ margin: 0 }}>
-            {isExternalTts
-              ? `Audio-First TTS · ${readyTtsCount}/${segments.length} segmen punya audio · Veo fokus animasi & tactile foley`
-              : isHybrid
-                ? `Mode Hybrid Adaptive · dialog 8s multi-shot (maks ~16 kata) + ${visualOnlyCount}/${segments.length} shot Visual Only (4s fast-cut)`
-                : isMicrodrama
-                  ? `Mode Microdrama · ${visualOnlyCount}/${segments.length} shot Visual Only (montase/reaksi diam agar cerita bernapas)`
-                  : "1 Segmen = 1 Klip Flow Ingredients (8 detik · maksimal ideal ~15 kata)"}
+          <h3>VO Per-Segmen ({segments.length} {isMicrodrama || isPovGenre ? "shot" : "klip"})</h3>
+          <span className="metaTag mono">
+            {isExternalTts ? `${readyTtsCount}/${segments.length} audio` : isHybrid ? "Hybrid" : isMicrodrama ? "Fast-Cut" : "8s/klip"}
           </span>
         </div>
 
-        <div style={{ display: "grid", gap: 12 }}>
+        <div style={{ display: "grid", gap: 10 }}>
           {segments.map((seg, idx) => {
             const prevSeg = idx > 0 ? segments[idx - 1] : undefined;
             const sameLoc = isSameLocation(prevSeg, seg);
@@ -940,39 +913,23 @@ export default function VoStep({
             const stats = voBudgetStatus(lines, clipBudgetSec);
             const segAudio = segAudioMap[seg.id];
             const hasSpokenText = lines.some((l) => Boolean(l.text.trim()));
-            const actLabel =
-              seg.index === 1
-                ? genreRule.actTitles[0]
-                : segments.length >= 4 && seg.index === segments.length
-                  ? genreRule.actTitles[4]
-                  : segments.length >= 4 && seg.index === segments.length - 1
-                    ? genreRule.actTitles[3]
-                    : genreRule.actTitles[Math.min(seg.index - 1, genreRule.actTitles.length - 1)];
 
             return (
               <article key={seg.id} className="scriptSegmentCard">
                 <div className="scriptSegmentHead">
-                  <div className="metaInline">
+                  <div className="metaInline" style={{ gap: 5 }}>
                     <span className="frameIndexPill mono">
-                      KLIP {String(seg.index).padStart(2, "0")}
+                      {String(seg.index).padStart(2, "0")}
                     </span>
-                    <strong>{seg.title || `Segmen ${seg.index}`}</strong>
-                    {actLabel ? <span className="metaTag">{actLabel}</span> : null}
-                    {seg.suspenseHold ? (
-                      <span className="metaTag mono" data-tone="warn">
-                        LONG HOLD 8s
+                    <strong style={{ fontSize: 13 }}>{seg.title || `Segmen ${seg.index}`}</strong>
+                    {prevSeg && sameLoc ? (
+                      <span className="metaTag mono" data-tone="ok">
+                        Estafet
                       </span>
                     ) : null}
-                    {prevSeg ? (
-                      <span className="metaTag mono" data-tone={sameLoc ? "ok" : undefined}>
-                        {sameLoc ? "Sambung Lokasi Sama" : "Transisi Lokasi"}
-                      </span>
-                    ) : (
-                      <span className="metaTag mono">Klip Pembuka</span>
-                    )}
                   </div>
 
-                  <div className="actionGroup">
+                  <div className="actionGroup" style={{ gap: 5 }}>
                     <button
                       type="button"
                       className={`btn btnSm ${seg.visualOnly ? "btnOk" : "btnGhost"}`}
@@ -987,36 +944,27 @@ export default function VoStep({
                           ),
                         );
                       }}
-                      title="Tandai shot ini sebagai Visual Only (montase, insert benda, atau reaksi diam tanpa dialog)"
                     >
-                      {seg.visualOnly ? "Visual Only (Aktif)" : "Jadikan Visual Only"}
+                      {seg.visualOnly ? "Visual Only ✓" : "Visual Only"}
                     </button>
                     <span
-                      className="statusBadge mono"
+                      className="metaTag mono"
                       data-tone={seg.visualOnly ? "ok" : stats.over ? "warn" : stats.words > 0 ? "ok" : undefined}
-                      title={`Perkiraan durasi baca ~${stats.estSeconds} detik dari budget ${clipBudgetSec} detik`}
                     >
                       {seg.visualOnly
-                        ? `Visual Only (${clipBudgetSec}s)`
-                        : `${stats.words}/${stats.budget} kata ${stats.words > 0 ? `(~${stats.estSeconds}s)` : "(Hening/Visual)"}`}
+                        ? `${clipBudgetSec}s`
+                        : `${stats.words}/${stats.budget} kata`}
                     </span>
                   </div>
                 </div>
-
-                {seg.locationHint ? (
-                  <div className="fieldHint mono" style={{ margin: "2px 0 4px" }}>
-                    Lokasi: {seg.locationHint}
-                  </div>
-                ) : null}
 
                 {showScriptSnippet && seg.scriptContent.trim() ? (
                   <div
                     className="fieldHint"
                     style={{
-                      margin: "0 0 8px",
-                      padding: "8px 10px",
-                      borderRadius: 8,
-                      background: "var(--surface-2, rgba(255,255,255,0.03))",
+                      padding: "6px 8px",
+                      borderRadius: 6,
+                      background: "var(--surface)",
                       border: "1px solid var(--border)",
                       whiteSpace: "pre-wrap",
                     }}
@@ -1026,24 +974,24 @@ export default function VoStep({
                 ) : null}
 
                 {lines.length > 0 ? (
-                  <div style={{ display: "grid", gap: 8 }}>
+                  <div style={{ display: "grid", gap: 6 }}>
                     {lines.map((line) => (
                       <div
                         key={line.id}
                         style={{
                           display: "grid",
                           gap: 6,
-                          padding: 8,
-                          borderRadius: 8,
+                          padding: 7,
+                          borderRadius: 6,
                           border: "1px solid var(--border)",
-                          background: "var(--surface, transparent)",
+                          background: "var(--surface)",
                         }}
                       >
-                        <div className="fieldRow" style={{ alignItems: "center" }}>
+                        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                           <select
                             aria-label="Jenis suara"
                             className="select inputSm"
-                            style={{ maxWidth: 135 }}
+                            style={{ width: "auto" }}
                             value={line.kind}
                             disabled={isBusy}
                             onChange={(e) =>
@@ -1053,8 +1001,8 @@ export default function VoStep({
                               })
                             }
                           >
-                            <option value="narration">Narasi (VO)</option>
-                            <option value="dialogue">Dialog Tokoh</option>
+                            <option value="narration">Narasi</option>
+                            <option value="dialogue">Dialog</option>
                           </select>
 
                           {line.kind === "dialogue" ? (
@@ -1062,37 +1010,32 @@ export default function VoStep({
                               aria-label="Nama pembicara"
                               list="nmcgen-vo-speakers"
                               className="input inputSm"
-                              style={{ maxWidth: 165 }}
+                              style={{ flex: "1 1 110px" }}
                               value={line.speaker ?? ""}
                               disabled={isBusy}
                               onChange={(e) => handleUpdateLine(seg.id, line.id, { speaker: e.target.value })}
-                              placeholder="Nama Tokoh"
+                              placeholder="Tokoh"
                             />
                           ) : null}
 
                           <input
                             aria-label="Nada atau emosi bicara"
                             className="input inputSm"
-                            style={{ flex: 1, minWidth: 130 }}
+                            style={{ flex: "1 1 120px" }}
                             value={line.delivery ?? ""}
                             disabled={isBusy}
                             onChange={(e) => handleUpdateLine(seg.id, line.id, { delivery: e.target.value })}
-                            placeholder={
-                              isPovGenre
-                                ? "Nada narator (mis. santai penasaran, tenang mencekam, jeda tajam)"
-                                : "Nada bicara (mis. berbisik panik, tegas, pelan)"
-                            }
+                            placeholder="Nada (mis. tenang, tegang)"
                           />
 
                           <button
                             type="button"
-                            className="btn btnDanger btnSm btnIcon"
+                            className="btn btnGhost btnSm btnIcon"
                             disabled={isBusy}
                             onClick={() => handleDeleteLine(seg.id, line.id)}
                             aria-label="Hapus baris VO"
-                            title="Hapus baris"
                           >
-                            <TrashIcon size={13} />
+                            <TrashIcon size={12} />
                           </button>
                         </div>
 
@@ -1102,35 +1045,16 @@ export default function VoStep({
                           value={line.text}
                           disabled={isBusy}
                           onChange={(e) => handleUpdateLine(seg.id, line.id, { text: e.target.value })}
-                          placeholder={
-                            line.kind === "narration"
-                              ? "Tulis kalimat narasi VO singkat (Bahasa Indonesia)..."
-                              : "Tulis dialog lisan karakter (Bahasa Indonesia)..."
-                          }
+                          placeholder={line.kind === "narration" ? "Kalimat narasi..." : "Kalimat dialog..."}
                         />
                       </div>
                     ))}
                   </div>
-                ) : (
-                  <p className="fieldHint" style={{ margin: "4px 0 8px" }}>
-                    Klip ini hening (hanya suara ambien + tactile foley). Tambah Narasi VO atau Dialog jika perlu.
-                  </p>
-                )}
+                ) : null}
 
-                {/* Per-segment TTS Generate / Upload / Preview bar when External TTS mode is active */}
+                {/* Compact Per-Segment TTS bar */}
                 {isExternalTts && !seg.visualOnly ? (
-                  <div
-                    className="fieldRow"
-                    style={{
-                      marginTop: 8,
-                      padding: "6px 8px",
-                      borderRadius: 8,
-                      border: "1px dashed var(--border)",
-                      alignItems: "center",
-                      flexWrap: "wrap",
-                      gap: 8,
-                    }}
-                  >
+                  <div className="actionGroup" style={{ gap: 6 }}>
                     <button
                       type="button"
                       className="btn btnSm"
@@ -1139,11 +1063,7 @@ export default function VoStep({
                     >
                       <SparklesIcon size={12} />
                       <span>
-                        {ttsBusySegId === seg.id
-                          ? "Membuat TTS..."
-                          : segAudio
-                            ? "Buat Ulang TTS"
-                            : "Generate TTS"}
+                        {ttsBusySegId === seg.id ? "..." : segAudio ? "Ulang TTS" : "TTS"}
                       </span>
                     </button>
                     <button
@@ -1156,14 +1076,14 @@ export default function VoStep({
                       }}
                     >
                       <UploadIcon size={12} />
-                      <span>Upload MP3/WAV</span>
+                      <span>Audio</span>
                     </button>
                     {segAudio ? (
                       <>
-                        <audio controls src={segAudio.blobUrl} style={{ height: 28, maxWidth: 210 }} />
+                        <audio controls src={segAudio.blobUrl} style={{ height: 28, maxWidth: 190 }} />
                         {segAudio.durationSec || seg.ttsDurationSec ? (
                           <span className="metaTag mono" data-tone="ok">
-                            {(segAudio.durationSec ?? seg.ttsDurationSec)?.toFixed(1)}s · Auto-Sync
+                            {(segAudio.durationSec ?? seg.ttsDurationSec)?.toFixed(1)}s
                           </span>
                         ) : null}
                         <button
@@ -1171,65 +1091,56 @@ export default function VoStep({
                           className="btn btnGhost btnSm btnIcon"
                           disabled={isBusy}
                           onClick={() => void handleDeleteSegAudio(seg.id)}
-                          aria-label={`Hapus audio TTS Segmen ${seg.index}`}
-                          title="Hapus audio segmen"
+                          aria-label={`Hapus audio Segmen ${seg.index}`}
                         >
                           <TrashIcon size={12} />
                         </button>
                       </>
-                    ) : (
-                      <span className="fieldHint" style={{ margin: 0 }}>
-                        {masterVo ? "Memakai Master VO Utuh" : "Belum ada audio TTS segmen ini"}
-                      </span>
-                    )}
+                    ) : null}
                   </div>
                 ) : null}
 
                 {stats.over ? (
-                  <p className="fieldHint" style={{ color: "var(--warn, #e0a83b)", margin: "6px 0 0" }}>
-                    Catatan: Total {stats.words} kata melebihi batas nyaman {stats.budget} kata untuk klip {clipBudgetSec} detik —
-                    padatkan sedikit agar ritme tetap tajam.
+                  <p className="fieldHint" style={{ color: "var(--warn)" }}>
+                    Melebihi {stats.budget} kata untuk klip {clipBudgetSec}s — padatkan sedikit.
                   </p>
                 ) : null}
 
-                <div className="actionGroup" style={{ marginTop: 8 }}>
-                  <button
-                    type="button"
-                    className="btn btnSm"
-                    disabled={isBusy}
-                    onClick={() => handleAddLine(seg.id, "narration")}
-                  >
-                    <PlusIcon size={13} />
-                    <span>Tambah Narasi VO</span>
-                  </button>
-                  {!isPovGenre ? (
+                {!seg.visualOnly ? (
+                  <div className="actionGroup" style={{ gap: 6 }}>
                     <button
                       type="button"
-                      className="btn btnSm"
+                      className="btn btnGhost btnSm"
                       disabled={isBusy}
-                      onClick={() => handleAddLine(seg.id, "dialogue")}
+                      onClick={() => handleAddLine(seg.id, "narration")}
                     >
-                      <PlusIcon size={13} />
-                      <span>Tambah Dialog</span>
+                      <PlusIcon size={12} />
+                      <span>Narasi</span>
                     </button>
-                  ) : null}
-                </div>
+                    {!isPovGenre ? (
+                      <button
+                        type="button"
+                        className="btn btnGhost btnSm"
+                        disabled={isBusy}
+                        onClick={() => handleAddLine(seg.id, "dialogue")}
+                      >
+                        <PlusIcon size={12} />
+                        <span>Dialog</span>
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
               </article>
             );
           })}
         </div>
 
-        <div className="stepFooterBar">
-          <p className="fieldHint" style={{ margin: 0 }}>
-            {isExternalTts
-              ? "Mode Audio-First TTS aktif: prompt Google Flow Veo otomatis memakai Foley SFX ONLY (0% lip-sync), dan audio TTS otomatis dicampur + auto-ducking di Pro Cinema Merger Tahap 4."
-              : "Semua baris VO & pengunci suara di atas otomatis masuk ke prompt Google Flow Ingredients (Veo native audio + lip-sync)."}
-          </p>
+        <div className="stepFooterBar" style={{ justifyContent: "flex-end" }}>
           <div className="actionGroup">
             {sb.assets.length > 0 ? (
               <button
                 type="button"
-                className="btn"
+                className="btn btnSm"
                 disabled={isBusy}
                 onClick={() => void onApproveVoAndExtractAssets()}
               >
@@ -1242,12 +1153,7 @@ export default function VoStep({
               disabled={isBusy}
               onClick={() => void handleContinueAssets()}
             >
-              <CheckIcon size={15} />
-              <span>
-                {sb.assets.length > 0
-                  ? `ACC VO & Lanjut ke Aset ACC (${sb.assets.length})`
-                  : "ACC VO & Ekstrak Aset ACC"}
-              </span>
+              <span>{sb.assets.length > 0 ? `Lanjut ke Aset (${sb.assets.length})` : "Lanjut & Ekstrak Aset"}</span>
               <ArrowRightIcon size={15} />
             </button>
           </div>

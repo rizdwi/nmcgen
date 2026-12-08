@@ -930,32 +930,39 @@ video {
   }
 }
 
-/* Mobile breakpoint: clean reflow, >=44px touch targets, zero overflow */
+/* Mobile breakpoint: compact 2-row studio header, clean reflow, zero overflow */
 @media (max-width: 767px) {
   .topBar {
     flex-wrap: wrap;
-    padding: 8px 10px;
-    gap: 8px;
+    padding: 6px 10px;
+    gap: 6px;
+    min-height: 48px;
   }
 
   .topLeft {
-    width: 100%;
-    flex-wrap: wrap;
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
     gap: 6px;
   }
 
   .brandMark,
   .brandBtn {
     border-right: 0;
-    padding-right: 6px;
+    padding-right: 2px;
+  }
+
+  .brandBtn .brandTitle {
+    display: none;
   }
 
   .dashboardMain {
-    padding: 14px 12px 28px;
+    padding: 12px 12px 28px;
   }
 
   .dashboardHero {
     align-items: stretch;
+    gap: 10px;
+    padding-bottom: 12px;
   }
 
   .dashboardControls {
@@ -973,7 +980,7 @@ video {
   }
 
   .projectCardFooter .btn {
-    min-height: 44px;
+    min-height: 38px;
   }
 
   .projectSelectWrap {
@@ -983,9 +990,12 @@ video {
   }
 
   .projectSelect {
-    flex: 1 1 140px;
+    flex: 1 1 100px;
     max-width: 100%;
     min-width: 0;
+    min-height: 36px;
+    padding: 4px 8px;
+    font-size: 13px;
   }
 
   .topCenter {
@@ -994,23 +1004,31 @@ video {
   }
 
   .topRight {
-    order: 3;
-    flex: 1 1 auto;
+    order: 2;
+    flex: 0 0 auto;
     justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 6px;
+    flex-wrap: nowrap;
+    gap: 5px;
   }
 
   .btn,
-  .projectSelect,
   .input,
   .select {
-    min-height: 44px;
+    min-height: 38px;
+  }
+
+  .btnSm,
+  .inputSm {
+    min-height: 34px;
+  }
+
+  .btnLg {
+    min-height: 42px;
   }
 
   .segBtn {
-    min-height: 38px;
-    padding: 6px 10px;
+    min-height: 32px;
+    padding: 4px 8px;
   }
 
   .fieldRow {
@@ -3570,6 +3588,137 @@ details[open] > .animateDetailsSummary::before {
   }
 }
 
+/* ==========================================================================
+   COMPACT STUDIO UI UTILITIES (v3 Clean Pass)
+   ========================================================================== */
+
+.compactHeaderRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.compactStepTitle {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.compactFormGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 10px;
+}
+
+.compactSegBar {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.compactSegOption {
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  border-radius: 4px;
+  padding: 6px 8px;
+  min-height: 32px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-align: center;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.compactSegOption:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.compactSegOption[data-active="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.stepperInputGroup {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.stepperInputGroup .select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.alertBoxRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.alertDismissBtn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  padding: 2px 6px;
+  font-size: 14px;
+  line-height: 1;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.alertDismissBtn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.saveDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+
+.saveDot[data-state="saving"] {
+  background: var(--warn);
+}
+
+.saveDot[data-state="error"] {
+  background: var(--danger);
+}
+
+.compactClipPillRow {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 5px;
+  padding-bottom: 2px;
+}
+
+.compactSubGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.topBarHideMobile {
+  display: inline;
+}
+
 @media (max-width: 1024px) {
   .scriptLayout,
   .frameEditorGrid,
@@ -3580,14 +3729,53 @@ details[open] > .animateDetailsSummary::before {
   .stepperNav {
     order: 3;
     width: 100%;
-    justify-content: flex-start;
-    overflow-x: auto;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    padding: 3px;
+  }
+
+  .stepperArrow {
+    display: none;
+  }
+
+  .stepperBtn {
+    justify-content: center;
+    padding: 5px 4px;
+    font-size: 11.5px;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .stepperNum {
+    width: 18px;
+    height: 18px;
+    font-size: 10.5px;
+    flex-shrink: 0;
   }
 }
 
 @media (max-width: 767px) {
+  .topBarHideMobile {
+    display: none;
+  }
+
   .studioMainScroll {
-    padding: 14px 12px 36px;
+    padding: 10px 10px 32px;
+  }
+
+  .stepContainer {
+    gap: 10px;
+  }
+
+  .panelCard {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .toolbarCard {
+    padding: 8px 10px;
+    gap: 8px;
   }
 
   .continueRow,
@@ -3604,10 +3792,12 @@ details[open] > .animateDetailsSummary::before {
   }
 
   .animateEngineTab,
-  .omniClipCard .btn,
-  .animateGuideBar .btn,
+  .animateGuideBar .btn {
+    min-height: 38px;
+  }
+
   .animateDetailsSummary {
-    min-height: 44px;
+    min-height: 30px;
   }
 
   .segmentStripSheetWrap {

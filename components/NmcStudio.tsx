@@ -34,7 +34,7 @@ import ProjectDashboard, { type ProjectMetaDraft } from "./ProjectDashboard";
 import ScriptStep from "./ScriptStep";
 import SettingsModal from "./SettingsModal";
 import VoStep from "./VoStep";
-import { CheckIcon, DashboardIcon, SlidersIcon } from "./Icons";
+import { CheckIcon, SlidersIcon } from "./Icons";
 
 export default function NmcStudio() {
   const [screen, setScreen] = useState<"dashboard" | "studio">("dashboard");
@@ -55,12 +55,18 @@ export default function NmcStudio() {
   const [preferredAnimateMode, setPreferredAnimateMode] = useState<OmniAnimationMode | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestProjectRef = useRef<NmcProject | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const userTouchedImageProfileRef = useRef(false);
   const runtimeReconciledRef = useRef(false);
 
   useEffect(() => {
     latestProjectRef.current = project;
   }, [project]);
+
+  const currentStepKey = project?.storyboard?.step;
+  useEffect(() => {
+    mainScrollRef.current?.scrollTo({ top: 0 });
+  }, [currentStepKey, project?.id]);
 
   const refreshRuntime = useCallback(async () => {
     try {
@@ -563,17 +569,13 @@ export default function NmcStudio() {
             type="button"
             className="brandBtn"
             onClick={handleBackToDashboard}
-            title="Kembali ke Dashboard Proyek"
+            title="Kembali ke Daftar Proyek"
+            aria-label="Daftar Proyek"
           >
             <span className="brandGlyph mono" aria-hidden="true">
               nG
             </span>
             <h1 className="brandTitle">nmcGen</h1>
-          </button>
-
-          <button type="button" className="btn btnSm" onClick={handleBackToDashboard}>
-            <DashboardIcon size={14} />
-            <span>Dashboard</span>
           </button>
 
           <select
@@ -590,7 +592,7 @@ export default function NmcStudio() {
           </select>
         </div>
 
-        {/* Center: Clean 4-Step Flow Ingredients Stepper */}
+        {/* Center: Compact 4-Step Stepper (all 4 steps fit cleanly on mobile) */}
         <nav className="stepperNav" aria-label="Tahapan Produksi Video Flow">
           <button
             type="button"
@@ -641,7 +643,7 @@ export default function NmcStudio() {
               )}
             </span>
             <span>
-              Aset ACC
+              Aset
               {assetCounts.total > 0 ? ` (${assetCounts.approved}/${assetCounts.total})` : ""}
             </span>
           </button>
@@ -659,21 +661,41 @@ export default function NmcStudio() {
             onClick={() => handleNavigateStep("animate")}
           >
             <span className="stepperNum mono">4</span>
-            <span>Video Flow</span>
+            <span>Video</span>
           </button>
         </nav>
 
         <div className="topRight">
-          <span className="saveStateText" aria-live="polite" title={saveError || undefined}>
-            {saveState === "saving"
-              ? "Menyimpan..."
-              : saveState === "error"
-                ? "Gagal sinkron"
+          <span
+            className="metaInline"
+            aria-live="polite"
+            title={
+              saveError ||
+              (saveState === "saving"
+                ? "Menyimpan..."
                 : supabaseConnected
-                  ? "Tersimpan"
-                  : "Lokal"}
+                  ? "Tersimpan di Cloud"
+                  : "Tersimpan lokal")
+            }
+            style={{ gap: 5 }}
+          >
+            <span className="saveDot" data-state={saveState} aria-hidden="true" />
+            <span className="saveStateText topBarHideMobile">
+              {saveState === "saving"
+                ? "Menyimpan..."
+                : saveState === "error"
+                  ? "Gagal sinkron"
+                  : supabaseConnected
+                    ? "Tersimpan"
+                    : "Lokal"}
+            </span>
           </span>
-          <button type="button" className="btn btnGhost btnSm" onClick={handleExportJson} title="Backup JSON proyek">
+          <button
+            type="button"
+            className="btn btnGhost btnSm topBarHideMobile"
+            onClick={handleExportJson}
+            title="Backup JSON proyek"
+          >
             JSON
           </button>
           <button
@@ -681,9 +703,10 @@ export default function NmcStudio() {
             className="btn btnSm"
             onClick={() => setSettingsOpen(true)}
             aria-label="Pengaturan AI"
+            title="Pengaturan AI & Ekstensi"
           >
             <SlidersIcon size={14} />
-            <span>
+            <span className="topBarHideMobile">
               {imageProfile.kind === "FlowWebExtension"
                 ? "Flow · Nano Banana"
                 : imageProfile.kind === "GeminiWebExtension"
@@ -696,27 +719,36 @@ export default function NmcStudio() {
         </div>
       </header>
 
-      <main className="studioMainScroll">
+      <main ref={mainScrollRef} className="studioMainScroll">
         {loadError ? (
           <div className="stepNoticeWrap">
-            <div className="alertBox" data-tone="error" role="alert">
-              {loadError}
+            <div className="alertBox alertBoxRow" data-tone="error" role="alert">
+              <span>{loadError}</span>
+              <button type="button" className="alertDismissBtn" onClick={() => setLoadError("")} aria-label="Tutup">
+                ×
+              </button>
             </div>
           </div>
         ) : null}
 
         {saveState === "error" && saveError ? (
           <div className="stepNoticeWrap">
-            <div className="alertBox" data-tone="error" role="alert">
-              Gagal sinkron: {saveError}
+            <div className="alertBox alertBoxRow" data-tone="error" role="alert">
+              <span>Gagal sinkron: {saveError}</span>
+              <button type="button" className="alertDismissBtn" onClick={() => setSaveError("")} aria-label="Tutup">
+                ×
+              </button>
             </div>
           </div>
         ) : null}
 
         {stepNotice ? (
           <div className="stepNoticeWrap">
-            <div className="alertBox" data-tone="warn" role="alert">
-              {stepNotice}
+            <div className="alertBox alertBoxRow" data-tone="warn" role="alert">
+              <span>{stepNotice}</span>
+              <button type="button" className="alertDismissBtn" onClick={() => setStepNotice("")} aria-label="Tutup">
+                ×
+              </button>
             </div>
           </div>
         ) : null}

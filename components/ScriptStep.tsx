@@ -629,24 +629,17 @@ export default function ScriptStep({
 
   return (
     <div className="stepContainer">
-      <div className="stepIntroRow">
-        <div>
-          <span className="stepKicker mono">TAHAP 1 DARI 4 · NASKAH PER-SEGMEN</span>
-          <h2 className="stepTitle">Ide Cerita &amp; Naskah Per-Segmen</h2>
-          <p className="stepSubtitle">
-            Susun <strong>{targetSegments} {isMicrodrama ? "shot" : "segmen"}</strong> (~{estTotalSec} detik) yang rapi
-            dan mengalir mulus.{" "}
-            {isHybrid
-              ? "Mode Hybrid Adaptive: dialog 2 arah dirender 8 dtk multi-shot (2–3 cut internal dalam 1 klip Veo), sedangkan insert/aksi/reaksi dirender 4 dtk lalu dipotong 2–3 dtk."
-              : isMicrodrama
-                ? "Mode Fast-Cut Murni: 1 segmen = 1 shot tajam 2–4,5 detik (L-cut, reaksi wajah & insert bebas drift)."
-                : "Mode Sinematik Klasik: 1 segmen = 1 klip utuh 8 detik di Google Flow."}
-          </p>
+      <div className="compactHeaderRow">
+        <div className="metaInline">
+          <h2 className="compactStepTitle">Naskah</h2>
+          <span className="metaTag mono">
+            {genreRule.badge} · {targetSegments} {isMicrodrama ? "shot" : "segmen"} (~{estTotalSec}s)
+          </span>
         </div>
         {sb.scriptApproved ? (
           <span className="statusBadge" data-tone="ok">
-            <CheckIcon size={13} />
-            <span>Naskah ACC</span>
+            <CheckIcon size={12} />
+            <span>ACC</span>
           </span>
         ) : null}
       </div>
@@ -657,216 +650,31 @@ export default function ScriptStep({
         </div>
       ) : null}
       {error ? (
-        <div className="alertBox" data-tone="error" role="alert">
-          <span>{error}</span>{" "}
-          <button type="button" className="btn btnSm" style={{ marginLeft: 8 }} onClick={onOpenSettings}>
-            Pengaturan AI
+        <div className="alertBox alertBoxRow" data-tone="error" role="alert">
+          <span>
+            {error}{" "}
+            <button type="button" className="btn btnSm" style={{ marginLeft: 6 }} onClick={onOpenSettings}>
+              Pengaturan AI
+            </button>
+          </span>
+          <button type="button" className="alertDismissBtn" onClick={() => setError("")} aria-label="Tutup">
+            ×
           </button>
         </div>
       ) : null}
       {notice ? (
-        <div className="alertBox" data-tone="ok" role="status">
-          {notice}
+        <div className="alertBox alertBoxRow" data-tone="ok" role="status">
+          <span>{notice}</span>
+          <button type="button" className="alertDismissBtn" onClick={() => setNotice("")} aria-label="Tutup">
+            ×
+          </button>
         </div>
       ) : null}
 
       <div className="scriptLayout">
-        {/* Left column: Story Setup */}
-        <section className="panelCard" aria-label="Pengaturan ide dan gaya visual">
-          <div className="panelHead">
-            <h3>1. Bahan Cerita &amp; Gaya</h3>
-          </div>
-
-          <div className="fieldGroup">
-            <label className="fieldLabel" htmlFor="sb-project-name">
-              Judul Proyek
-            </label>
-            <input
-              id="sb-project-name"
-              className="input"
-              value={projectName}
-              disabled={isBusy}
-              onChange={(e) => onRenameProject(e.target.value)}
-              placeholder="Contoh: Kenapa Langit Berwarna Biru?"
-            />
-          </div>
-
-          {/* Theme / Genre Rulebook Selector */}
-          <div className="fieldGroup">
-            <span className="fieldLabel">Jenis Tema Video (Aturan Narasi Otomatis)</span>
-            <div className="genrePickerGrid" role="radiogroup" aria-label="Pilih tema video">
-              {STORY_GENRE_LIST.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={activeGenre === g.id}
-                  className="genreChipBtn"
-                  data-active={activeGenre === g.id}
-                  disabled={isBusy}
-                  onClick={() => handleSelectGenre(g.id)}
-                >
-                  <strong>{g.badge}</strong>
-                  <span>{g.label}</span>
-                </button>
-              ))}
-            </div>
-            <div className="genreRuleBox">
-              <div className="metaInline" style={{ justifyContent: "space-between", width: "100%" }}>
-                <strong>Aturan {genreRule.label}</strong>
-                <span className="metaTag mono">{genreRule.voiceBalanceLabel}</span>
-              </div>
-              <p className="fieldHint" style={{ margin: 0 }}>
-                Peta alur ({targetSegments} segmen): <strong>{targetActPlan.summary}</strong>. {genreRule.summary}
-              </p>
-              {activeGenre === "pov-series" ? (
-                <div
-                  className="fieldRow"
-                  style={{
-                    marginTop: 8,
-                    paddingTop: 8,
-                    borderTop: "1px dashed var(--border)",
-                    alignItems: "flex-end",
-                    flexWrap: "wrap",
-                    gap: 8,
-                  }}
-                >
-                  <div className="fieldGroup" style={{ flex: "0 0 110px", margin: 0 }}>
-                    <label className="fieldLabel" htmlFor="sb-episode-num">
-                      Episode #
-                    </label>
-                    <input
-                      id="sb-episode-num"
-                      type="number"
-                      min={1}
-                      max={999}
-                      className="input inputSm mono"
-                      value={sb.episodeNumber ?? 1}
-                      disabled={isBusy}
-                      onChange={(e) => {
-                        const ep = Math.max(1, Math.min(999, Math.round(Number(e.target.value) || 1)));
-                        onPatchSb({
-                          episodeNumber: ep,
-                          episodeBadge: `EPISODE ${ep}`,
-                        });
-                      }}
-                    />
-                  </div>
-                  <div className="fieldGroup" style={{ flex: "1 1 260px", margin: 0 }}>
-                    <label className="fieldLabel" htmlFor="sb-world-rule">
-                      Aturan Dunia (World Rule — Kunci Konsistensi Serial)
-                    </label>
-                    <input
-                      id="sb-world-rule"
-                      className="input inputSm"
-                      value={sb.seriesWorldRule ?? ""}
-                      disabled={isBusy}
-                      onChange={(e) => onPatchSb({ seriesWorldRule: e.target.value })}
-                      placeholder="Mis. Setiap kali tombol merah ditekan, 1 benda di ruangan berubah ukuran 2x lipat..."
-                    />
-                  </div>
-                </div>
-              ) : null}
-              {activeGenre === "pov-explainer" ? (
-                <p className="fieldHint" style={{ margin: "6px 0 0", color: "var(--ok, #4ade80)" }}>
-                  Auto-Preset Aktif: 9:16 Vertikal · 12 Langkah Tangga Domino · TTS Narator (Veo 100% Foley SFX Only) ·
-                  Subtitle Bold 2–4 Kata · Tanpa BGM Default.
-                </p>
-              ) : null}
-              <details className="subtleDetails" style={{ marginTop: 4 }}>
-                <summary>Lihat aturan lengkap &amp; larangan tema {genreRule.badge}</summary>
-                <div className="subtleDetailsBody">
-                  <ul className="genreRuleList">
-                    {genreRule.scriptRules.map((r, i) => (
-                      <li key={`sr-${i}`}>{r}</li>
-                    ))}
-                    {genreRule.forbiddenRules.map((f, i) => (
-                      <li key={`fr-${i}`} className="genreForbidItem">
-                        {f}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              </details>
-            </div>
-          </div>
-
-          {/* Reusable Locked Character Anchors right in Step 1 */}
-          <div className="fieldGroup">
-            <div className="metaInline" style={{ justifyContent: "space-between", width: "100%" }}>
-              <span className="fieldLabel">Karakter Tetap / Anchor ({lockedCharacters.length} terkunci)</span>
-              <button
-                type="button"
-                className="btn btnSm"
-                disabled={isBusy}
-                onClick={() => {
-                  setEditingAnchor(null);
-                  setAnchorModalOpen(true);
-                }}
-              >
-                <PlusIcon size={13} />
-                <span>Buat / Kelola Karakter</span>
-              </button>
-            </div>
-
-            {lockedCharacters.length > 0 ? (
-              <div className="lockedCastRow">
-                {lockedCharacters.map((c) => {
-                  const thumb = getSelectedAssetImage(c);
-                  return (
-                    <div key={c.id} className="lockedCastPill">
-                      {thumb ? <img src={thumb} alt={c.name} width={34} height={34} className="lockedCastThumb" /> : null}
-                      <div className="lockedCastInfo">
-                        <strong>{c.name}</strong>
-                        <span>{c.anchorProfile?.personality || c.roleInScript}</span>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btnGhost btnSm"
-                        onClick={() => {
-                          setEditingAnchor(c);
-                          setAnchorModalOpen(true);
-                        }}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btnGhost btnSm"
-                        aria-label={`Lepas karakter ${c.name}`}
-                        onClick={() => handleRemoveLockedAnchor(c.id)}
-                      >
-                        <TrashIcon size={12} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="fieldHint" style={{ margin: 0 }}>
-                Opsional: kunci karakter/host tetap sejak awal agar wajah, kostum, sifat, dan suaranya tidak berubah di
-                semua adegan maupun episode lain.
-              </p>
-            )}
-
-            {savedLibrary.length > 0 ? (
-              <div className="savedAnchorQuickRow">
-                <span className="fieldHint">Ambil dari Pustaka:</span>
-                {savedLibrary.slice(0, 6).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="btn btnGhost btnSm"
-                    disabled={isBusy}
-                    onClick={() => handleAttachSavedAnchor(item)}
-                  >
-                    + {item.name}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </div>
-
+        {/* Left column: Compact All-in-One Story Setup */}
+        <section className="panelCard" aria-label="Pengaturan cerita dan gaya video">
+          {/* 1. Ide / Premis FIRST */}
           <div className="fieldGroup">
             <div className="metaInline" style={{ justifyContent: "space-between", width: "100%" }}>
               <label className="fieldLabel" htmlFor="sb-idea">
@@ -877,148 +685,47 @@ export default function ScriptStep({
                 className="btn btnSm"
                 disabled={isBusy}
                 onClick={() => void handleSparkFreshIdea()}
-                title="Racik premis baru yang super segar, spektakuler, dan punya absolut plot twist (boleh kosong atau isi kata kunci bebas)"
+                title="Buat premis baru otomatis via AI"
               >
-                <SparklesIcon size={13} />
-                <span>Ide Segar + Twist (AI)</span>
+                <SparklesIcon size={12} />
+                <span>Ide AI</span>
               </button>
             </div>
             <textarea
               id="sb-idea"
               className="textarea"
-              style={{ minHeight: 118 }}
+              style={{ minHeight: 86 }}
               value={sb.idea}
               disabled={isBusy}
               onChange={(e) => onPatchSb({ idea: e.target.value })}
               placeholder={
                 activeGenre === "pov-explainer"
-                  ? "Contoh: Kalau kamu membangun rumah di dalam bukit / Kalau kamu mencetak uang 1 triliun sendiri / Kalau kamu menelan baterai kancing..."
+                  ? "Mis. Kalau kamu membangun rumah di dalam bukit / mencetak uang 1 triliun sendiri..."
                   : activeGenre === "pov-series"
-                    ? "Contoh: Kamu terbangun di apartemen miniatur kayu dengan kotak surat yang menerima surat dari 10 menit di masa depan..."
-                    : "Tulis premis singkat/bebas Anda — atau klik 'Ide Segar + Twist (AI)' untuk langsung dapat konsep spektakuler & absolut plot twist!"
+                    ? "Mis. Kamu bangun di ruangan miniatur kayu dengan kotak surat dari masa depan..."
+                    : "Tulis ide singkat 1–3 kalimat, atau klik Ide AI..."
               }
             />
           </div>
 
-          <div className="fieldGroup">
-            <span className="fieldLabel">Mode Ritme &amp; Cutting</span>
-            <div className="fieldRow" style={{ flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className={`btn ${isHybrid ? "btnPrimary" : ""}`}
-                style={{ flex: "1 1 200px" }}
-                disabled={isBusy}
-                onClick={() =>
-                  onPatchSb({
-                    editStyle: "hybrid",
-                    targetSegments: targetSegments < 8 || targetSegments > 16 ? 10 : targetSegments,
-                    segments: segments.length > 0 ? inferMicrodramaShotDefaults(segments, "hybrid", activeGenre) : sb.segments,
-                  })
-                }
-              >
-                Hybrid Adaptive (8s Dialog + 4s Insert · Rekomendasi)
-              </button>
-              <button
-                type="button"
-                className={`btn ${isMicrodrama ? "btnPrimary" : ""}`}
-                style={{ flex: "1 1 160px" }}
-                disabled={isBusy}
-                onClick={() =>
-                  onPatchSb({
-                    editStyle: "microdrama",
-                    targetSegments: targetSegments < 12 ? 16 : targetSegments,
-                    segments: segments.length > 0 ? inferMicrodramaShotDefaults(segments, "microdrama", activeGenre) : sb.segments,
-                  })
-                }
-              >
-                Fast-Cut Murni (4s/shot)
-              </button>
-              <button
-                type="button"
-                className={`btn ${!isHybrid && !isMicrodrama ? "btnPrimary" : ""}`}
-                style={{ flex: "1 1 130px" }}
-                disabled={isBusy}
-                onClick={() =>
-                  onPatchSb({
-                    editStyle: "classic",
-                    targetSegments: targetSegments > 12 ? 8 : targetSegments,
-                  })
-                }
-              >
-                Klasik (8s/klip)
-              </button>
-            </div>
-            <p className="fieldHint" style={{ margin: 0 }}>
-              {isHybrid
-                ? "Titik manis microdrama: dialog 2 arah memakai 8 dtk native multi-shot (2–3 cut shot-reverse-shot dalam 1 klip Veo, wajah & suara 100% terkunci), sementara insert/aksi/reaksi memakai 4 dtk fast-cut. Film 60 dtk hanya butuh ~10 render Flow!"
-                : isMicrodrama
-                  ? "Meniru ritme fast-cut ~20 shot/menit: tiap segmen 1 shot pendek (klip sumber 4 dtk dipotong ke 2–4,5 dtk) dengan L-cut, insert bebas wajah, musik bed, dan subtitle burn-in."
-                  : "Setiap segmen dirender penuh sebagai 1 klip 8 detik berurutan."}
-            </p>
-          </div>
-
-          <div className="fieldRow">
+          {/* 2. All Video Choices together in a compact 2-column grid */}
+          <div className="compactFormGrid">
             <div className="fieldGroup">
-              <label className="fieldLabel" htmlFor="sb-target-segments">
-                Jumlah {isMicrodrama ? "Shot" : "Segmen"} / Panjang Cerita
+              <label className="fieldLabel" htmlFor="sb-genre">
+                Tema Video
               </label>
               <select
-                id="sb-target-segments"
-                className="select"
-                value={segCountOptions.some((o) => o.value === targetSegments) ? targetSegments : "custom"}
+                id="sb-genre"
+                className="select inputSm"
+                value={activeGenre}
                 disabled={isBusy}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (Number.isFinite(val)) onPatchSb({ targetSegments: clampTargetSegments(val) });
-                }}
+                onChange={(e) => handleSelectGenre(e.target.value as StoryGenre)}
               >
-                {segCountOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                {STORY_GENRE_LIST.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.label}
                   </option>
                 ))}
-                {!segCountOptions.some((o) => o.value === targetSegments) ? (
-                  <option value="custom">
-                    {targetSegments} {isMicrodrama ? "Shot" : "Segmen"} (~{estTotalSec} dtk · Kustom)
-                  </option>
-                ) : null}
-              </select>
-            </div>
-
-            <div className="fieldGroup">
-              <label className="fieldLabel" htmlFor="sb-target-segments-num">
-                Atau Isi Manual (4–24)
-              </label>
-              <input
-                id="sb-target-segments-num"
-                type="number"
-                min={4}
-                max={24}
-                className="input mono"
-                value={targetSegments}
-                disabled={isBusy}
-                onChange={(e) => {
-                  const parsed = parseInt(e.target.value, 10);
-                  if (Number.isFinite(parsed)) onPatchSb({ targetSegments: clampTargetSegments(parsed) });
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="fieldRow">
-            <div className="fieldGroup">
-              <label className="fieldLabel" htmlFor="sb-ratio">
-                Rasio Frame
-              </label>
-              <select
-                id="sb-ratio"
-                className="select"
-                value={sb.aspectRatio}
-                disabled={isBusy}
-                onChange={(e) => onPatchSb({ aspectRatio: e.target.value as AspectRatio })}
-              >
-                <option value="16:9">16:9 Landscape</option>
-                <option value="9:16">9:16 Vertikal</option>
               </select>
             </div>
 
@@ -1028,7 +735,7 @@ export default function ScriptStep({
               </label>
               <select
                 id="sb-style-preset"
-                className="select"
+                className="select inputSm"
                 value={selectedPresetId}
                 disabled={isBusy}
                 onChange={(e) => {
@@ -1043,27 +750,217 @@ export default function ScriptStep({
                     {preset.label}
                   </option>
                 ))}
-                <option value="custom">Kustom (Tulis Sendiri)</option>
+                <option value="custom">Kustom</option>
               </select>
+            </div>
+
+            <div className="fieldGroup">
+              <span className="fieldLabel">Rasio</span>
+              <div className="compactSegBar" role="radiogroup" aria-label="Rasio Frame">
+                {(["9:16", "16:9"] as AspectRatio[]).map((ratio) => (
+                  <button
+                    key={ratio}
+                    type="button"
+                    role="radio"
+                    aria-checked={sb.aspectRatio === ratio}
+                    className="compactSegOption mono"
+                    data-active={sb.aspectRatio === ratio}
+                    disabled={isBusy}
+                    onClick={() => onPatchSb({ aspectRatio: ratio })}
+                  >
+                    {ratio}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="fieldGroup">
+              <label className="fieldLabel" htmlFor="sb-target-segments">
+                Jumlah {isMicrodrama ? "Shot" : "Segmen"}
+              </label>
+              <div className="stepperInputGroup">
+                <button
+                  type="button"
+                  className="btn btnSm btnIcon"
+                  style={{ minWidth: 30, padding: 0 }}
+                  disabled={isBusy || targetSegments <= 4}
+                  aria-label="Kurangi segmen"
+                  onClick={() => onPatchSb({ targetSegments: clampTargetSegments(targetSegments - 1) })}
+                >
+                  −
+                </button>
+                <select
+                  id="sb-target-segments"
+                  className="select inputSm mono"
+                  value={segCountOptions.some((o) => o.value === targetSegments) ? targetSegments : "custom"}
+                  disabled={isBusy}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) onPatchSb({ targetSegments: clampTargetSegments(val) });
+                  }}
+                >
+                  {segCountOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.value} (~{opt.value * (isHybrid ? 6 : isMicrodrama ? 3 : 8)}s)
+                    </option>
+                  ))}
+                  {!segCountOptions.some((o) => o.value === targetSegments) ? (
+                    <option value="custom">
+                      {targetSegments} (~{estTotalSec}s)
+                    </option>
+                  ) : null}
+                </select>
+                <button
+                  type="button"
+                  className="btn btnSm btnIcon"
+                  style={{ minWidth: 30, padding: 0 }}
+                  disabled={isBusy || targetSegments >= 24}
+                  aria-label="Tambah segmen"
+                  onClick={() => onPatchSb({ targetSegments: clampTargetSegments(targetSegments + 1) })}
+                >
+                  +
+                </button>
+              </div>
             </div>
           </div>
 
-          {selectedPreset ? <p className="fieldHint">{selectedPreset.summary}</p> : null}
-
-          <details className="subtleDetails">
-            <summary>Detail Prompt Gaya Visual (EN)</summary>
-            <div className="subtleDetailsBody">
-              <input
-                aria-label="Detail Prompt Gaya Visual"
-                className="input"
-                value={sb.visualStyle}
+          {/* 3. Compact 1-row Ritme Segmented Control */}
+          <div className="fieldGroup">
+            <span className="fieldLabel">Ritme Cutting</span>
+            <div className="compactSegBar" role="radiogroup" aria-label="Mode Ritme dan Cutting">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={isHybrid}
+                className="compactSegOption"
+                data-active={isHybrid}
                 disabled={isBusy}
-                onChange={(e) => onPatchSb({ visualStyle: e.target.value })}
-                placeholder="Gaya visual dalam bahasa Inggris..."
-              />
+                title="Dialog 8s multi-shot + insert/aksi 4s fast-cut"
+                onClick={() =>
+                  onPatchSb({
+                    editStyle: "hybrid",
+                    targetSegments: targetSegments < 8 || targetSegments > 16 ? 10 : targetSegments,
+                    segments: segments.length > 0 ? inferMicrodramaShotDefaults(segments, "hybrid", activeGenre) : sb.segments,
+                  })
+                }
+              >
+                Hybrid (Rekom.)
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={isMicrodrama}
+                className="compactSegOption"
+                data-active={isMicrodrama}
+                disabled={isBusy}
+                title="Fast-cut 4s/shot"
+                onClick={() =>
+                  onPatchSb({
+                    editStyle: "microdrama",
+                    targetSegments: targetSegments < 12 ? 16 : targetSegments,
+                    segments: segments.length > 0 ? inferMicrodramaShotDefaults(segments, "microdrama", activeGenre) : sb.segments,
+                  })
+                }
+              >
+                Fast-Cut (4s)
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!isHybrid && !isMicrodrama}
+                className="compactSegOption"
+                data-active={!isHybrid && !isMicrodrama}
+                disabled={isBusy}
+                title="Klasik 8s/klip"
+                onClick={() =>
+                  onPatchSb({
+                    editStyle: "classic",
+                    targetSegments: targetSegments > 12 ? 8 : targetSegments,
+                  })
+                }
+              >
+                Klasik (8s)
+              </button>
             </div>
-          </details>
+          </div>
 
+          {/* Conditional POV: Series compact row */}
+          {activeGenre === "pov-series" ? (
+            <div className="fieldRow" style={{ gridTemplateColumns: "84px 1fr", gap: 8 }}>
+              <div className="fieldGroup">
+                <label className="fieldLabel" htmlFor="sb-episode-num">
+                  Episode
+                </label>
+                <input
+                  id="sb-episode-num"
+                  type="number"
+                  min={1}
+                  max={999}
+                  className="input inputSm mono"
+                  value={sb.episodeNumber ?? 1}
+                  disabled={isBusy}
+                  onChange={(e) => {
+                    const ep = Math.max(1, Math.min(999, Math.round(Number(e.target.value) || 1)));
+                    onPatchSb({
+                      episodeNumber: ep,
+                      episodeBadge: `EPISODE ${ep}`,
+                    });
+                  }}
+                />
+              </div>
+              <div className="fieldGroup">
+                <label className="fieldLabel" htmlFor="sb-world-rule">
+                  Aturan Dunia (World Rule)
+                </label>
+                <input
+                  id="sb-world-rule"
+                  className="input inputSm"
+                  value={sb.seriesWorldRule ?? ""}
+                  disabled={isBusy}
+                  onChange={(e) => onPatchSb({ seriesWorldRule: e.target.value })}
+                  placeholder="Kunci aturan konsisten serial..."
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {/* Show locked characters inline ONLY when at least 1 is locked */}
+          {lockedCharacters.length > 0 ? (
+            <div className="lockedCastRow">
+              {lockedCharacters.map((c) => {
+                const thumb = getSelectedAssetImage(c);
+                return (
+                  <div key={c.id} className="lockedCastPill">
+                    {thumb ? <img src={thumb} alt={c.name} width={28} height={28} className="lockedCastThumb" /> : null}
+                    <div className="lockedCastInfo">
+                      <strong>{c.name}</strong>
+                      <span>{c.anchorProfile?.personality || c.roleInScript}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btnGhost btnSm"
+                      onClick={() => {
+                        setEditingAnchor(c);
+                        setAnchorModalOpen(true);
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btnGhost btnSm btnIcon"
+                      aria-label={`Lepas karakter ${c.name}`}
+                      onClick={() => handleRemoveLockedAnchor(c.id)}
+                    >
+                      <TrashIcon size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {/* Primary CTA directly reachable without scrolling */}
           <button
             type="button"
             className="btn btnPrimary btnLg"
@@ -1072,22 +969,107 @@ export default function ScriptStep({
           >
             <SparklesIcon size={15} />
             <span>
-              {sb.scriptText.trim()
-                ? "Generate Ulang Naskah Runut + Twist (AI)"
-                : "Generate Naskah Runut + Twist (AI)"}
+              {sb.scriptText.trim() ? "Generate Ulang Naskah (AI)" : "Generate Naskah (AI)"}
             </span>
           </button>
+
+          {/* Optional & Advanced Settings neatly collapsed */}
+          <details className="subtleDetails">
+            <summary>
+              Opsi Lanjutan · Judul, Karakter Tetap ({lockedCharacters.length}), Gaya EN &amp; Aturan
+            </summary>
+            <div className="subtleDetailsBody">
+              <div className="fieldGroup">
+                <label className="fieldLabel" htmlFor="sb-project-name">
+                  Judul Proyek
+                </label>
+                <input
+                  id="sb-project-name"
+                  className="input inputSm"
+                  value={projectName}
+                  disabled={isBusy}
+                  onChange={(e) => onRenameProject(e.target.value)}
+                  placeholder="Nama proyek..."
+                />
+              </div>
+
+              <div className="fieldGroup">
+                <div className="metaInline" style={{ justifyContent: "space-between", width: "100%" }}>
+                  <span className="fieldLabel">Karakter Tetap / Anchor (Opsional)</span>
+                  <button
+                    type="button"
+                    className="btn btnSm"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setEditingAnchor(null);
+                      setAnchorModalOpen(true);
+                    }}
+                  >
+                    <PlusIcon size={12} />
+                    <span>Buat Karakter</span>
+                  </button>
+                </div>
+                {savedLibrary.length > 0 ? (
+                  <div className="savedAnchorQuickRow">
+                    {savedLibrary.slice(0, 6).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="btn btnGhost btnSm"
+                        disabled={isBusy}
+                        onClick={() => handleAttachSavedAnchor(item)}
+                      >
+                        + {item.name}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="fieldGroup">
+                <label className="fieldLabel" htmlFor="sb-visual-en">
+                  Prompt Gaya Visual (EN){selectedPreset ? ` · ${selectedPreset.summary}` : ""}
+                </label>
+                <input
+                  id="sb-visual-en"
+                  className="input inputSm"
+                  value={sb.visualStyle}
+                  disabled={isBusy}
+                  onChange={(e) => onPatchSb({ visualStyle: e.target.value })}
+                  placeholder="Gaya visual dalam bahasa Inggris..."
+                />
+              </div>
+
+              <div className="genreRuleBox">
+                <div className="metaInline" style={{ justifyContent: "space-between", width: "100%" }}>
+                  <strong style={{ fontSize: 12 }}>{genreRule.label}</strong>
+                  <span className="metaTag mono">{genreRule.voiceBalanceLabel}</span>
+                </div>
+                <p className="fieldHint" style={{ margin: 0 }}>
+                  {targetActPlan.summary}
+                </p>
+                <ul className="genreRuleList">
+                  {genreRule.scriptRules.map((r, i) => (
+                    <li key={`sr-${i}`}>{r}</li>
+                  ))}
+                  {genreRule.forbiddenRules.map((f, i) => (
+                    <li key={`fr-${i}`} className="genreForbidItem">
+                      {f}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </details>
         </section>
 
-        {/* Right column: Segmented Script Editor & ACC Gate */}
+        {/* Right column: Clean Segmented Script Editor */}
         <section className="panelCard scriptEditorCard" aria-label="Editor naskah per segmen">
           <div className="panelHead">
             <div className="metaInline">
-              <h3>2. Naskah Per-Segmen</h3>
+              <h3>Naskah</h3>
               {segments.length > 0 ? (
-                <span className="metaTag mono">
-                  {segments.length} klip Flow · ~{segments.length * 8} dtk
-                </span>
+                <span className="metaTag mono">{segments.length} klip</span>
               ) : null}
               <span className="metaTag mono">{wordCount} kata</span>
             </div>
@@ -1100,7 +1082,7 @@ export default function ScriptStep({
                 aria-selected={editorMode === "segments"}
                 onClick={() => setEditorMode("segments")}
               >
-                Per Segmen ({segments.length})
+                Segmen ({segments.length})
               </button>
               <button
                 type="button"
@@ -1114,76 +1096,17 @@ export default function ScriptStep({
             </div>
           </div>
 
-          {/* Unified Story Spine (Benang Merah) + Flow Location Chain Status */}
-          {sb.scriptText.trim() || sb.storySpine?.trim() ? (
-            <div className="fieldGroup" style={{ marginBottom: 4 }}>
-              <div className="metaInline" style={{ justifyContent: "space-between", width: "100%", flexWrap: "wrap", gap: 6 }}>
-                <label className="fieldLabel" htmlFor="sb-story-spine" style={{ margin: 0 }}>
-                  Benang Merah Cerita (Benda Kunci → Eskalasi → Klimaks → Plot Twist)
-                </label>
-                {segments.length >= 2 ? (
-                  <span
-                    className="metaTag mono"
-                    data-tone={coherence.locationCount > 0 && coherence.locationCount <= 2 ? "ok" : "warn"}
-                    title="Semakin sedikit lokasi (ideal 1–2 lokasi), semakin mulus Estafet Frame Akhir antar klip Flow"
-                  >
-                    {coherence.locationCount > 0
-                      ? `${coherence.locationCount} Lokasi · ${coherence.relayPairs}/${segments.length - 1} Sambung Estafet`
-                      : "Lokasi belum diisi"}
-                  </span>
-                ) : null}
-              </div>
-              <input
-                id="sb-story-spine"
-                className="input inputSm"
-                value={sb.storySpine || ""}
-                disabled={isBusy}
-                onChange={(e) => onPatchSb({ storySpine: e.target.value })}
-                placeholder="Ringkasan 1 kalimat utuh: Tokoh & benda kunci → konflik beruntun → klimaks → plot twist tuntas..."
-              />
-            </div>
-          ) : null}
-
-          {lastBlueprint ? (
-            <details className="subtleDetails" style={{ marginBottom: 4 }}>
-              <summary>Lihat Cetak Biru Benang Merah, Lokasi Tunggal &amp; Plot Twist (Writers&apos; Room)</summary>
-              <div className="subtleDetailsBody">
-                <pre style={{ whiteSpace: "pre-wrap", margin: 0, fontSize: 12, lineHeight: 1.5, fontFamily: "inherit" }}>
-                  {lastBlueprint}
-                </pre>
-              </div>
-            </details>
-          ) : null}
-
-          {sb.scriptText.trim() && (!coherence.ok || coherence.tips.length > 0) ? (
-            <div
-              className="alertBox"
-              data-tone={!coherence.ok ? "warn" : undefined}
-              role="status"
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-              }}
-            >
-              <div style={{ flex: "1 1 240px" }}>
-                <strong>{!coherence.ok ? "Cek Benang Merah & Alur:" : "Tips Continuity Flow:"}</strong>{" "}
-                {!coherence.ok ? coherence.warnings[0] : coherence.tips[0]}
-                {!coherence.ok && coherence.warnings.length > 1
-                  ? ` (+${coherence.warnings.length - 1} catatan lain)`
-                  : ""}
-              </div>
+          {sb.scriptText.trim() && !coherence.ok ? (
+            <div className="alertBox alertBoxRow" data-tone="warn" role="status">
+              <span>{coherence.warnings[0]}</span>
               <button
                 type="button"
                 className="btn btnSm"
                 disabled={isBusy}
                 onClick={() => void handleReviseScript(strengthenSpineInstruction)}
-                title={`Rangkai ulang naskah jadi ${targetSegments} segmen beruntun real-time dengan benang merah kuat & plot twist visual`}
               >
-                <SparklesIcon size={13} />
-                <span>Perkuat Benang Merah &amp; Rantai Cerita (AI)</span>
+                <SparklesIcon size={12} />
+                <span>Rapikan AI</span>
               </button>
             </div>
           ) : null}
@@ -1191,10 +1114,7 @@ export default function ScriptStep({
           {editorMode === "segments" ? (
             segments.length === 0 ? (
               <div className="segmentEmptyBox">
-                <p>
-                  Belum ada segmen naskah. Klik <strong>Generate Naskah Runut + Twist (AI)</strong> di sebelah kiri,
-                  atau buat segmen manual untuk mulai menulis.
-                </p>
+                <p>Belum ada naskah. Klik Generate Naskah (AI) atau tambah segmen manual.</p>
                 <div className="actionGroup" style={{ justifyContent: "center" }}>
                   <button
                     type="button"
@@ -1202,8 +1122,8 @@ export default function ScriptStep({
                     disabled={isBusy}
                     onClick={handleAddSegment}
                   >
-                    <PlusIcon size={14} />
-                    <span>Buat Segmen 1 Manual</span>
+                    <PlusIcon size={13} />
+                    <span>Tambah Segmen</span>
                   </button>
                   <button
                     type="button"
@@ -1211,7 +1131,7 @@ export default function ScriptStep({
                     disabled={isBusy}
                     onClick={() => setEditorMode("raw")}
                   >
-                    Tempel Teks Utuh
+                    Tempel Teks
                   </button>
                 </div>
               </div>
@@ -1220,106 +1140,81 @@ export default function ScriptStep({
                 {segments.map((seg, idx) => {
                   const prevSeg = idx > 0 ? segments[idx - 1] : undefined;
                   const sameLoc = isSameLocation(prevSeg, seg);
-                  const actLabel =
-                    seg.index === 1
-                      ? genreRule.actTitles[0]
-                      : segments.length >= 4 && seg.index === segments.length
-                        ? genreRule.actTitles[4]
-                        : segments.length >= 4 && seg.index === segments.length - 1
-                          ? genreRule.actTitles[3]
-                          : genreRule.actTitles[Math.min(seg.index - 1, genreRule.actTitles.length - 1)];
                   return (
-                  <article key={seg.id} className="scriptSegmentCard">
-                    <div className="scriptSegmentHead">
-                      <div className="metaInline" style={{ flexWrap: "wrap", gap: 6 }}>
-                        <span className="frameIndexPill mono">
-                          {isMicrodrama ? "SHOT" : "SEGMEN"} {String(seg.index).padStart(2, "0")}
-                        </span>
-                        {seg.multiShotBeats ? (
-                          <span className="metaTag mono" data-tone="ok">
-                            8s Multi-Shot
+                    <article key={seg.id} className="scriptSegmentCard">
+                      <div className="scriptSegmentHead">
+                        <div className="metaInline" style={{ gap: 5 }}>
+                          <span className="frameIndexPill mono">
+                            {String(seg.index).padStart(2, "0")}
                           </span>
-                        ) : seg.flowClipSec ? (
-                          <span className="metaTag mono">{seg.flowClipSec}s Flow</span>
-                        ) : null}
-                        {seg.shotType && SHOT_TYPE_CATALOG[seg.shotType] ? (
-                          <span className="metaTag mono">{SHOT_TYPE_CATALOG[seg.shotType].shortLabel}</span>
-                        ) : null}
-                        {seg.durationSec ? (
-                          <span className="metaTag mono">{seg.durationSec}s</span>
-                        ) : null}
-                        {seg.visualOnly ? (
-                          <span className="metaTag mono" data-tone="ok">
-                            Visual Only
-                          </span>
-                        ) : null}
-                        {actLabel ? <span className="metaTag">{actLabel}</span> : null}
-                        {prevSeg ? (
-                          <span className="metaTag mono" data-tone={sameLoc ? "ok" : "warn"}>
-                            {sameLoc ? "Sambung Estafet" : "Pindah Lokasi"}
-                          </span>
-                        ) : (
-                          <span className="metaTag mono" data-tone="ok">
-                            Pembuka
-                          </span>
-                        )}
+                          {seg.flowClipSec ? (
+                            <span className="metaTag mono">{seg.flowClipSec}s</span>
+                          ) : null}
+                          {seg.shotType && SHOT_TYPE_CATALOG[seg.shotType] ? (
+                            <span className="metaTag">{SHOT_TYPE_CATALOG[seg.shotType].shortLabel}</span>
+                          ) : null}
+                          {prevSeg ? (
+                            <span className="metaTag mono" data-tone={sameLoc ? "ok" : "warn"}>
+                              {sameLoc ? "Estafet" : "Pindah"}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="actionGroup">
+                          {prevSeg && !sameLoc && prevSeg.locationHint.trim() ? (
+                            <button
+                              type="button"
+                              className="btn btnGhost btnSm"
+                              disabled={isBusy}
+                              onClick={() => handleUpdateSegment(seg.id, { locationHint: prevSeg.locationHint })}
+                              title={`Samakan lokasi dengan Segmen ${prevSeg.index}`}
+                            >
+                              Samakan Lokasi
+                            </button>
+                          ) : null}
+                          {segments.length > 1 ? (
+                            <button
+                              type="button"
+                              className="btn btnGhost btnSm btnIcon"
+                              disabled={isBusy}
+                              title={`Hapus Segmen ${seg.index}`}
+                              aria-label={`Hapus Segmen ${seg.index}`}
+                              onClick={() => handleDeleteSegment(seg.id)}
+                            >
+                              <TrashIcon size={13} />
+                            </button>
+                          ) : null}
+                        </div>
                       </div>
 
-                      <div className="actionGroup">
-                        {prevSeg && !sameLoc && prevSeg.locationHint.trim() ? (
-                          <button
-                            type="button"
-                            className="btn btnGhost btnSm"
-                            disabled={isBusy}
-                            onClick={() => handleUpdateSegment(seg.id, { locationHint: prevSeg.locationHint })}
-                            title={`Samakan lokasi dengan Segmen ${prevSeg.index} agar Estafet Frame Akhir aktif`}
-                          >
-                            Samakan Lokasi
-                          </button>
-                        ) : null}
-                        {segments.length > 1 ? (
-                          <button
-                            type="button"
-                            className="btn btnDanger btnSm btnIcon"
-                            disabled={isBusy}
-                            title={`Hapus Segmen ${seg.index}`}
-                            aria-label={`Hapus Segmen ${seg.index}`}
-                            onClick={() => handleDeleteSegment(seg.id)}
-                          >
-                            <TrashIcon size={13} />
-                          </button>
-                        ) : null}
+                      <div className="fieldRow">
+                        <input
+                          aria-label={`Judul Segmen ${seg.index}`}
+                          className="input inputSm"
+                          value={seg.title}
+                          disabled={isBusy}
+                          onChange={(e) => handleUpdateSegment(seg.id, { title: e.target.value })}
+                          placeholder={`Judul Segmen ${seg.index}`}
+                        />
+                        <input
+                          aria-label={`Lokasi Segmen ${seg.index}`}
+                          className="input inputSm"
+                          value={seg.locationHint}
+                          disabled={isBusy}
+                          onChange={(e) => handleUpdateSegment(seg.id, { locationHint: e.target.value })}
+                          placeholder="Lokasi (mis. INT. KAMAR - MALAM)"
+                        />
                       </div>
-                    </div>
 
-                    <div className="fieldRow">
-                      <input
-                        aria-label={`Judul Segmen ${seg.index}`}
-                        className="input inputSm"
-                        value={seg.title}
+                      <textarea
+                        aria-label={`Isi naskah Segmen ${seg.index}`}
+                        className="textarea scriptSegTextarea"
+                        value={seg.scriptContent}
                         disabled={isBusy}
-                        onChange={(e) => handleUpdateSegment(seg.id, { title: e.target.value })}
-                        placeholder={`Judul Segmen ${seg.index} (mis. Tiba di Pelabuhan)`}
+                        onChange={(e) => handleUpdateSegment(seg.id, { scriptContent: e.target.value })}
+                        placeholder="Aksi & dialog segmen..."
                       />
-                      <input
-                        aria-label={`Lokasi dan waktu Segmen ${seg.index}`}
-                        className="input inputSm"
-                        value={seg.locationHint}
-                        disabled={isBusy}
-                        onChange={(e) => handleUpdateSegment(seg.id, { locationHint: e.target.value })}
-                        placeholder="Lokasi / Waktu (mis. INT. GUDANG TUA - HUJAN MALAM)"
-                      />
-                    </div>
-
-                    <textarea
-                      aria-label={`Isi naskah Segmen ${seg.index}`}
-                      className="textarea scriptSegTextarea"
-                      value={seg.scriptContent}
-                      disabled={isBusy}
-                      onChange={(e) => handleUpdateSegment(seg.id, { scriptContent: e.target.value })}
-                      placeholder="Tulis 2–3 kalimat padat aksi fisik yang langsung menyambung dari segmen sebelumnya + dialog singkat ≤15 kata..."
-                    />
-                  </article>
+                    </article>
                   );
                 })}
 
@@ -1329,82 +1224,96 @@ export default function ScriptStep({
                   disabled={isBusy}
                   onClick={handleAddSegment}
                 >
-                  <PlusIcon size={14} />
+                  <PlusIcon size={13} />
                   <span>Tambah Segmen {segments.length + 1}</span>
                 </button>
               </div>
             )
           ) : (
-            <>
-              <p className="fieldHint">
-                Gunakan header <code className="mono">SEGMEN 1 — Judul | EXT. LOKASI - WAKTU</code> (atau pisahkan
-                dengan baris kosong) agar otomatis terbagi menjadi segmen.
-              </p>
-              <textarea
-                id="sb-script-text"
-                aria-label="Isi naskah cerita utuh"
-                className="textarea scriptTextarea"
-                value={sb.scriptText}
-                disabled={isBusy}
-                onChange={(e) => handleRawScriptChange(e.target.value)}
-                placeholder="Klik 'Generate Naskah Runut + Twist (AI)' di sebelah kiri, atau tempel/tulis langsung naskah cerita Anda di sini..."
-              />
-            </>
+            <textarea
+              id="sb-script-text"
+              aria-label="Isi naskah cerita utuh"
+              className="textarea scriptTextarea"
+              value={sb.scriptText}
+              disabled={isBusy}
+              onChange={(e) => handleRawScriptChange(e.target.value)}
+              placeholder={"Tempel/tulis naskah di sini...\nFormat opsional: SEGMEN 1 — Judul | EXT. LOKASI - WAKTU"}
+            />
           )}
 
           {sb.scriptText.trim() ? (
-            <div className="quickReviseRow">
-              <input
-                aria-label="Instruksi revisi naskah"
-                className="input"
-                value={reviseNote}
-                disabled={isBusy}
-                onChange={(e) => setReviseNote(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleReviseScript();
-                  }
-                }}
-                placeholder="Revisi cepat via AI (mis. kunci semua adegan di 1 lokasi, perkuat sambungan & twist akhir)..."
-              />
-              <button
-                type="button"
-                className="btn"
-                disabled={isBusy || !reviseNote.trim()}
-                onClick={() => void handleReviseScript()}
-              >
-                Revisi
-              </button>
-              <button
-                type="button"
-                className="btn btnSm"
-                disabled={isBusy}
-                onClick={() => void handleReviseScript(strengthenSpineInstruction)}
-                title={`Rangkai ulang seluruh ${targetSegments} segmen agar 1 benang merah, real-time anti-loncat, dan ber-absolut plot twist`}
-              >
-                <SparklesIcon size={13} />
-                <span>Perkuat Benang Merah &amp; Rantai Cerita (AI)</span>
-              </button>
-            </div>
+            <>
+              <div className="quickReviseRow">
+                <input
+                  aria-label="Instruksi revisi naskah"
+                  className="input inputSm"
+                  value={reviseNote}
+                  disabled={isBusy}
+                  onChange={(e) => setReviseNote(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleReviseScript();
+                    }
+                  }}
+                  placeholder="Instruksi revisi AI (mis. perkuat twist akhir)..."
+                />
+                <button
+                  type="button"
+                  className="btn btnSm"
+                  disabled={isBusy || !reviseNote.trim()}
+                  onClick={() => void handleReviseScript()}
+                >
+                  Revisi
+                </button>
+                <button
+                  type="button"
+                  className="btn btnSm"
+                  disabled={isBusy}
+                  onClick={() => void handleReviseScript(strengthenSpineInstruction)}
+                  title="Rangkai ulang seluruh segmen agar alur & twist lebih tajam"
+                >
+                  <SparklesIcon size={12} />
+                  <span>Rapikan Alur</span>
+                </button>
+              </div>
+
+              {(sb.storySpine?.trim() || lastBlueprint || segments.length >= 2) ? (
+                <details className="subtleDetails">
+                  <summary>
+                    Benang Merah{segments.length >= 2 && coherence.locationCount > 0 ? ` · ${coherence.locationCount} lokasi · ${coherence.relayPairs}/${segments.length - 1} estafet` : ""}
+                  </summary>
+                  <div className="subtleDetailsBody">
+                    <input
+                      id="sb-story-spine"
+                      aria-label="Benang Merah Cerita"
+                      className="input inputSm"
+                      value={sb.storySpine || ""}
+                      disabled={isBusy}
+                      onChange={(e) => onPatchSb({ storySpine: e.target.value })}
+                      placeholder="Ringkasan 1 kalimat alur utama..."
+                    />
+                    {lastBlueprint ? (
+                      <pre style={{ whiteSpace: "pre-wrap", margin: 0, fontSize: 11.5, lineHeight: 1.45, fontFamily: "inherit", color: "var(--ink-muted)" }}>
+                        {lastBlueprint}
+                      </pre>
+                    ) : null}
+                  </div>
+                </details>
+              ) : null}
+            </>
           ) : null}
 
-          <div className="stepFooterBar">
-            <p className="fieldHint" style={{ margin: 0 }}>
-              Alur Hemat Flow: <strong>Naskah</strong> → <strong>VO &amp; Pengunci Suara</strong> → <strong>Aset ACC (1–3 gambar)</strong> → <strong>Video Flow Ingredients</strong>.
-            </p>
-            <div className="actionGroup">
-              <button
-                type="button"
-                className="btn btnPrimary btnLg"
-                disabled={isBusy || !sb.scriptText.trim()}
-                onClick={onApproveAndGoVo}
-              >
-                <CheckIcon size={15} />
-                <span>ACC Naskah &amp; Lanjut ke VO</span>
-                <ArrowRightIcon size={15} />
-              </button>
-            </div>
+          <div className="stepFooterBar" style={{ justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              className="btn btnPrimary btnLg"
+              disabled={isBusy || !sb.scriptText.trim()}
+              onClick={onApproveAndGoVo}
+            >
+              <span>Lanjut ke VO</span>
+              <ArrowRightIcon size={15} />
+            </button>
           </div>
         </section>
       </div>

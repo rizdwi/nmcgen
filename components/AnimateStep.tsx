@@ -248,7 +248,6 @@ export default function AnimateStep({
   onConsumeAutoAnimate,
   onPatchSb,
   onBackToAssets,
-  onBackToVo,
 }: AnimateStepProps) {
   const genreRule = getGenreRulebook(sb.genre);
   const editStyle = resolveEditStyle(sb.editStyle);
@@ -2536,37 +2535,66 @@ export default function AnimateStep({
   const continuityBible = useMemo(() => buildContinuityBible(sb), [sb]);
   const continuityCast = useMemo(() => buildContinuityCast(sb.assets), [sb.assets]);
 
+  const directedCount = plans.filter((p) => p.hasFlowShot).length;
+  const relayLabel =
+    relayMode === "all-clips"
+      ? "Estafet Semua"
+      : relayMode === "same-location"
+        ? "Estafet Lokasi"
+        : "Ingredients";
+
   return (
     <div className="stepContainer">
-      <div className="stepIntroRow">
-        <div>
-          <span className="stepKicker mono">TAHAP 4 DARI 4 · VIDEO FLOW INGREDIENTS</span>
-          <h2 className="stepTitle">Video Google Flow Ingredients</h2>
-          <p className="stepSubtitle">
-            Mode Hemat <strong>Flow Ingredients</strong> aktif: ubah <strong>{plans.length} segmen</strong> berurutan
-            menjadi video memakai <strong>{usedRenderedPanelCount} gambar aset ACC</strong> dengan{" "}
-            <strong>Continuity Bible</strong> &amp; jembatan antar-scene terkunci (0 gambar panel storyboard).
-          </p>
+      {/* Compact Header + Live Bridge Status */}
+      <div className="compactHeaderRow">
+        <div className="metaInline">
+          <h2 className="compactStepTitle">Video Flow</h2>
+          <span
+            className="statusBadge mono"
+            data-tone={
+              flowBridgePing?.ok && flowBridgePing.flowTabConnected
+                ? "ok"
+                : flowBridgePing
+                  ? "warn"
+                  : undefined
+            }
+          >
+            {checkingFlowBridge
+              ? "Cek..."
+              : flowBridgePing?.ok && flowBridgePing.flowTabConnected
+                ? "Flow Siap"
+                : flowBridgePing?.ok
+                  ? "Buka Tab Flow"
+                  : "Ext Off"}
+          </span>
         </div>
 
-        <div className="actionGroup">
-          <button type="button" className="btn btnSm" onClick={onBackToVo}>
-            Atur VO &amp; Suara
-          </button>
-          <button type="button" className="btn btnSm" onClick={onBackToAssets}>
-            Kembali ke Aset ACC
-          </button>
-        </div>
+        <button
+          type="button"
+          className="btn btnSm"
+          disabled={checkingFlowBridge || flowBridgeQueueRunning}
+          onClick={() => void handleCheckFlowBridge({ silent: false })}
+          title="Periksa koneksi ekstensi & tab Google Flow"
+        >
+          <RefreshIcon size={13} />
+          <span>Cek Flow</span>
+        </button>
       </div>
 
       {globalError ? (
-        <div className="alertBox" data-tone="error" role="alert">
-          {globalError}
+        <div className="alertBox alertBoxRow" data-tone="error" role="alert">
+          <span>{globalError}</span>
+          <button type="button" className="alertDismissBtn" onClick={() => setGlobalError("")} aria-label="Tutup">
+            ×
+          </button>
         </div>
       ) : null}
       {globalNotice ? (
-        <div className="alertBox" data-tone="ok" role="status">
-          {globalNotice}
+        <div className="alertBox alertBoxRow" data-tone="ok" role="status">
+          <span>{globalNotice}</span>
+          <button type="button" className="alertDismissBtn" onClick={() => setGlobalNotice("")} aria-label="Tutup">
+            ×
+          </button>
         </div>
       ) : null}
 
@@ -2588,196 +2616,198 @@ export default function AnimateStep({
 
       {segments.length === 0 && !sb.idea.trim() ? (
         <div className="emptyPanel">
-          <h3>Belum ada naskah &amp; aset ACC untuk dibuat video Flow</h3>
-          <p>Tulis naskah di Tahap 1, atur VO di Tahap 2, dan ACC minimal 1 gambar aset di Tahap 3 terlebih dahulu.</p>
+          <h3>Belum ada naskah &amp; aset ACC</h3>
+          <p>Selesaikan Tahap 1–3 terlebih dahulu sebelum merender video Flow.</p>
           <button type="button" className="btn btnPrimary btnLg" onClick={onBackToAssets}>
-            Buka Tahap 3: Aset ACC
+            Buka Tahap 3: Aset
           </button>
         </div>
       ) : (
         <>
-          {/* Focused Flow Ingredients Config & Continuity Lock Bar */}
-          <section className="panelCard animateConfigBar" aria-label="Pengaturan Google Flow Ingredients">
-            <div className="animateConfigGroup">
-              <span className="statusBadge" data-tone={usedRenderedPanelCount > 0 ? "ok" : "warn"}>
-                Google Flow:{" "}
-                {relayMode === "all-clips"
-                  ? "Estafet Semua Klip"
-                  : relayMode === "same-location"
-                    ? "Estafet Lokasi Sama"
-                    : "Ingredients Murni"}{" "}
-                · {usedRenderedPanelCount} aset ACC · {plans.length} klip
-              </span>
-              <span className="metaTag mono">Tema: {genreRule.badge}</span>
-              <label
-                className="inlineControl"
-                title="Pilih bagaimana Frame Akhir Klip N disambungkan ke Klip N+1 agar wajah, kostum, dan ruangan tidak loncat"
-              >
-                <span className="fieldLabel">Mode Estafet:</span>
-                <select
-                  className="select inputSm"
-                  value={relayMode}
-                  disabled={flowBridgeQueueRunning}
-                  onChange={(e) => setRelayMode(e.target.value as "same-location" | "all-clips" | "off")}
-                >
-                  <option value="same-location">Estafet Lokasi Sama (Otomatis)</option>
-                  <option value="all-clips">Estafet Paksa Semua Klip (1-Take Penuh)</option>
-                  <option value="off">Ingredients Murni (Tiap Klip)</option>
-                </select>
-              </label>
-            </div>
-
-            <div className="actionGroup">
-              <label className="inlineControl">
-                <span className="fieldLabel">Durasi/Klip:</span>
-                <select
-                  className="select inputSm"
-                  value={safeDuration}
-                  disabled={flowBridgeQueueRunning}
-                  onChange={(e) => setDurationSec(Number(e.target.value))}
-                >
-                  {DURATION_OPTIONS_INGREDIENTS.map((sec) => (
-                    <option key={sec} value={sec}>
-                      {sec} detik
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="inlineControl">
-                <span className="fieldLabel">Resolusi:</span>
-                <select
-                  className="select inputSm"
-                  value={resolution}
-                  disabled={flowBridgeQueueRunning}
-                  onChange={(e) => setResolution(e.target.value as OmniResolution)}
-                >
-                  {OMNI_RESOLUTIONS.map((r) => (
-                    <option key={r.value} value={r.value}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          </section>
-
-          <section className="panelCard" aria-label="Sutradara Veo dan Continuity Bible">
-            <div className="panelHead" style={{ marginBottom: 6 }}>
-              <div className="metaInline">
-                <strong>Sutradara Veo ({genreRule.label}) &amp; Continuity Lock</strong>
-                <span
-                  className="metaTag mono"
-                  data-tone={plans.every((p) => p.hasFlowShot) ? "ok" : "warn"}
-                >
-                  {plans.filter((p) => p.hasFlowShot).length}/{plans.length} Klip Disutradarai (EN)
-                </span>
-                <span className="metaTag mono">
-                  {continuityCast.length} Karakter · {(sb.voiceCast ?? []).length} Suara
-                </span>
-              </div>
-              <div className="actionGroup">
+          {/* Immediate Primary Render Action Bar (Screen #1, Zero Scroll!) */}
+          <div className="toolbarCard">
+            <div className="actionGroup" style={{ gap: 6 }}>
+              {flowBridgeQueueRunning ? (
                 <button
                   type="button"
-                  className={`btn btnSm ${plans.every((p) => p.hasFlowShot) ? "" : "btnPrimary"}`}
-                  disabled={directingBusy || flowBridgeQueueRunning || segments.length === 0 || !textProfile}
-                  onClick={() => void handleCompileFlowDirectorShots()}
-                  title="Gemini membaca seluruh segmen sekaligus dan menyusun koreografi 1-take bahasa Inggris sesuai aturan tema agar Veo tidak monoton dan tidak loncat"
+                  className="btn btnDanger btnSm"
+                  onClick={handleCancelFlowBridgeQueue}
                 >
-                  <SparklesIcon size={13} />
-                  <span>
-                    {directingBusy
-                      ? "Menyusun Koreografi..."
-                      : plans.every((p) => p.hasFlowShot)
-                        ? "Susun Ulang Prompt Sutradara (AI)"
-                        : "Susun Prompt Sutradara Veo (AI)"}
-                  </span>
+                  Hentikan Antrean
                 </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btnPrimary btnSm"
+                  disabled={plans.length === 0}
+                  onClick={() => void handleAnimateAllViaFlowBridge()}
+                >
+                  <PlayIcon size={13} />
+                  <span>Render Semua ({plans.length})</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className={`btn btnSm ${directedCount === plans.length ? "" : "btnOk"}`}
+                disabled={directingBusy || flowBridgeQueueRunning || segments.length === 0 || !textProfile}
+                onClick={() => void handleCompileFlowDirectorShots()}
+                title="Susun koreografi & prompt bahasa Inggris untuk semua klip via AI"
+              >
+                <SparklesIcon size={13} />
+                <span>
+                  {directingBusy ? "Menyusun..." : `Prompt AI (${directedCount}/${plans.length})`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btnSm"
+                onClick={() => batchVideoInputRef.current?.click()}
+                title="Pasang beberapa file MP4 sekaligus berurutan"
+              >
+                <UploadIcon size={13} />
+                <span>Upload MP4</span>
+              </button>
+            </div>
+
+            <span className="metaTag mono">
+              {readyClips.length}/{plans.length} klip · {usedRenderedPanelCount} aset
+            </span>
+          </div>
+
+          {/* Single Collapsible Config & Continuity Bar (Closed by Default!) */}
+          <details className="subtleDetails animateCompactDetails">
+            <summary className="animateDetailsSummary">
+              <span>
+                Pengaturan Flow &amp; Continuity · {relayLabel} · {safeDuration}s · {resolution}
+              </span>
+              <span className="metaTag mono">{genreRule.badge}</span>
+            </summary>
+
+            <div className="subtleDetailsBody" style={{ marginTop: 10 }}>
+              <div className="compactSubGrid">
+                <div className="fieldGroup">
+                  <label className="fieldLabel" htmlFor="flow-relay-mode">
+                    Mode Estafet
+                  </label>
+                  <select
+                    id="flow-relay-mode"
+                    className="select inputSm"
+                    value={relayMode}
+                    disabled={flowBridgeQueueRunning}
+                    onChange={(e) => setRelayMode(e.target.value as "same-location" | "all-clips" | "off")}
+                  >
+                    <option value="same-location">Estafet Lokasi Sama</option>
+                    <option value="all-clips">Estafet Semua Klip</option>
+                    <option value="off">Ingredients Murni</option>
+                  </select>
+                </div>
+
+                <div className="fieldGroup">
+                  <label className="fieldLabel" htmlFor="flow-duration-sec">
+                    Durasi / Klip
+                  </label>
+                  <select
+                    id="flow-duration-sec"
+                    className="select inputSm"
+                    value={safeDuration}
+                    disabled={flowBridgeQueueRunning}
+                    onChange={(e) => setDurationSec(Number(e.target.value))}
+                  >
+                    {DURATION_OPTIONS_INGREDIENTS.map((sec) => (
+                      <option key={sec} value={sec}>
+                        {sec} detik
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="fieldGroup">
+                  <label className="fieldLabel" htmlFor="flow-resolution">
+                    Resolusi
+                  </label>
+                  <select
+                    id="flow-resolution"
+                    className="select inputSm"
+                    value={resolution}
+                    disabled={flowBridgeQueueRunning}
+                    onChange={(e) => setResolution(e.target.value as OmniResolution)}
+                  >
+                    {OMNI_RESOLUTIONS.map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
+
+              {sb.storySpine?.trim() ? (
+                <p
+                  className="fieldHint"
+                  style={{
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    border: "1px solid var(--border)",
+                    background: "var(--surface)",
+                  }}
+                >
+                  <strong>Benang Merah:</strong> {sb.storySpine.trim()}
+                </p>
+              ) : null}
+
+              <div className="fieldGroup">
+                <label className="fieldLabel" htmlFor="flow-continuity-notes">
+                  Aturan Tambahan Continuity ({continuityCast.length} Karakter · {(sb.voiceCast ?? []).length} Suara)
+                </label>
+                <input
+                  id="flow-continuity-notes"
+                  className="input inputSm"
+                  value={sb.continuityNotes ?? ""}
+                  disabled={flowBridgeQueueRunning}
+                  onChange={(e) => onPatchSb({ continuityNotes: e.target.value })}
+                  placeholder="Mis. Pencahayaan konsisten, kostum & rambut tetap sama..."
+                />
+              </div>
+
+              <details className="subtleDetails">
+                <summary>Teks Continuity Lock Global (EN)</summary>
+                <p className="fieldHint mono" style={{ marginTop: 6, whiteSpace: "pre-wrap" }}>
+                  {continuityBible}
+                </p>
+              </details>
             </div>
+          </details>
 
-            {sb.storySpine?.trim() ? (
-              <p
-                className="fieldHint"
-                style={{
-                  margin: "0 0 8px",
-                  padding: "7px 10px",
-                  borderRadius: 8,
-                  border: "1px solid var(--border)",
-                  background: "var(--surface-2, rgba(255,255,255,0.03))",
-                }}
-              >
-                <strong>Benang Merah:</strong> {sb.storySpine.trim()}
-              </p>
-            ) : null}
-
-            <div className="fieldRow" style={{ alignItems: "center", gap: 8 }}>
-              <label className="fieldLabel" htmlFor="flow-continuity-notes" style={{ whiteSpace: "nowrap" }}>
-                Aturan Tambahan:
-              </label>
-              <input
-                id="flow-continuity-notes"
-                className="input inputSm"
-                value={sb.continuityNotes ?? ""}
-                disabled={flowBridgeQueueRunning}
-                onChange={(e) => onPatchSb({ continuityNotes: e.target.value })}
-                placeholder="Mis. Hujan gerimis konsisten, lampu neon biru-oranye, kostum & rambut jangan pernah berubah..."
-              />
-            </div>
-
-            <details style={{ marginTop: 8 }}>
-              <summary className="fieldHint" style={{ cursor: "pointer", margin: 0 }}>
-                Lihat teks Continuity Lock global yang disuntikkan identik ke setiap prompt Flow
-              </summary>
-              <p
-                className="fieldHint mono"
-                style={{
-                  margin: "6px 0 0",
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: "1px solid var(--border)",
-                  whiteSpace: "pre-wrap",
-                }}
-              >
-                {continuityBible}
-              </p>
-            </details>
-          </section>
-
-          {/* Shared Combined Movie Player when >= 1 clip video is attached or rendered */}
+          {/* Compact Combined Movie Player when >= 1 clip is ready */}
           {readyClips.length > 0 ? (
             <section className="panelCard omniReelCard">
               <div className="panelHead">
                 <div className="metaInline">
-                  <FilmIcon size={16} />
+                  <FilmIcon size={15} />
                   <h3>
-                    Film Gabungan ({readyClips.length}/{plans.length} Klip Siap)
+                    Film Gabungan ({readyClips.length}/{plans.length})
                   </h3>
                 </div>
-                <div className="actionGroup">
-                  <span className="metaTag mono" data-tone={previewPlaying ? "ok" : undefined}>
-                    {previewPlaying
-                      ? previewStatus || "Memutar Preview Cinema..."
-                      : `Klip ${Math.min(playlistIdx + 1, readyClips.length)} / ${readyClips.length}`}
-                  </span>
+                <div className="actionGroup" style={{ gap: 6 }}>
                   <button
                     type="button"
                     className={`btn btnSm ${previewPlaying ? "btnDanger" : ""}`}
                     disabled={mergingClips}
                     onClick={handleToggleCinemaPreview}
-                    title="Putar preview langsung hasil potongan microdrama/hybrid lengkap dengan L-cut, dip hitam, musik bed auto-duck, subtitle burn-in, badge episode, dan end-card sebelum ekspor 1080p"
                   >
-                    <PlayIcon size={13} />
-                    <span>{previewPlaying ? "Stop Preview" : "Preview Cinema"}</span>
+                    <PlayIcon size={12} />
+                    <span>{previewPlaying ? "Stop" : "Preview"}</span>
                   </button>
                   <button
                     type="button"
                     className="btn btnSm"
                     onClick={handleDownloadSrt}
-                    title="Unduh subtitle .srt dari VO & dialog seluruh segmen untuk CapCut/Premiere"
+                    title="Unduh subtitle .srt"
                   >
-                    <DownloadIcon size={13} />
-                    <span>Unduh Subtitle (.srt)</span>
+                    <DownloadIcon size={12} />
+                    <span>.srt</span>
                   </button>
                   {readyClips.length >= 2 ? (
                     <button
@@ -2785,37 +2815,20 @@ export default function AnimateStep({
                       className="btn btnPrimary btnSm"
                       disabled={mergingClips}
                       onClick={() => void handleMergeReadyClips()}
-                      title="Gabungkan semua klip Google Flow siap beserta suaranya jadi 1 berkas video"
                     >
-                      <DownloadIcon size={13} />
+                      <DownloadIcon size={12} />
                       <span>
-                        {mergingClips
-                          ? "Menggabungkan..."
-                          : readyClips.length < plans.length
-                            ? `Gabung & Unduh (${readyClips.length}/${plans.length} Klip)`
-                            : `Gabung & Unduh 1 Video (${readyClips.length} Klip)`}
+                        {mergingClips ? "Menggabungkan..." : `Gabung (${readyClips.length})`}
                       </span>
                     </button>
                   ) : null}
                 </div>
               </div>
 
-              {readyClips.length < plans.length ? (
-                <p
-                  className="fieldHint"
-                  style={{
-                    margin: "0 0 8px",
-                    padding: "7px 10px",
-                    borderRadius: 8,
-                    border: "1px solid var(--warn, #d97706)",
-                    color: "var(--warn, #d97706)",
-                    fontSize: 12,
-                  }}
-                >
-                  <strong>Perhatian:</strong> Baru <strong>{readyClips.length} dari {plans.length} klip</strong> yang
-                  sudah terpasang ({plans.length - readyClips.length} klip belum selesai dirender). Selesaikan render
-                  klip yang kosong terlebih dahulu agar cerita &amp; video gabungan 100% utuh!
-                </p>
+              {previewPlaying && previewStatus ? (
+                <span className="metaTag mono" data-tone="ok">
+                  {previewStatus}
+                </span>
               ) : null}
 
               <div className="omniReelStage">
@@ -2839,261 +2852,242 @@ export default function AnimateStep({
                 />
               </div>
 
-              {/* Pro Cinema Post-Production & Export Controls */}
-              <div
-                style={{
-                  marginTop: 10,
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  border: "1px solid var(--border)",
-                  background: "var(--surface-2, rgba(255,255,255,0.03))",
-                  display: "grid",
-                  gap: 10,
-                }}
-              >
-                <div className="metaInline" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-                  <strong>Finishing Cinema Merger (Musik Bed, Auto-Ducking, Subtitle Burn-in, L-Cut)</strong>
-                  <span className="metaTag mono" data-tone="ok">
-                    {isHybrid
-                      ? `Hybrid Adaptive (~${Math.round(plans.reduce((s, p) => s + (p.targetTrimSec ?? p.durationSec), 0))} dtk · ${plans.length} render Flow)`
-                      : isMicrodrama
-                        ? `Fast-Cut (~${Math.round(plans.reduce((s, p) => s + (p.targetTrimSec ?? p.durationSec), 0))} dtk · ${plans.length} shot)`
-                        : "Klasik 8 dtk/klip"}
-                  </span>
-                </div>
-
-                <div className="actionGroup" style={{ flexWrap: "wrap", gap: 10, alignItems: "center" }}>
-                  <label className="inlineControl" title="720p Stabil direkomendasikan di HP/iPhone/Orion agar tidak macet (sesuai resolusi asli Veo 720p)">
-                    <span className="fieldLabel">Ekspor:</span>
-                    <select
-                      className="select inputSm"
-                      value={exportQuality}
-                      disabled={mergingClips}
-                      onChange={(e) => setExportQuality(e.target.value as "auto" | "720p" | "1080p")}
-                    >
-                      <option value="auto">Auto (720p HP · 1080p PC)</option>
-                      <option value="720p">720p Stabil HP (Anti-Macet)</option>
-                      <option value="1080p">1080p Full HD (Desktop)</option>
-                    </select>
-                  </label>
-
-                  <label className="inlineControl">
-                    <span className="fieldLabel">Musik Bed:</span>
-                    <select
-                      className="select inputSm"
-                      value={bgmMode}
-                      disabled={mergingClips}
-                      onChange={(e) => setBgmMode(e.target.value as "ambient-pad" | "upload" | "none")}
-                    >
-                      <option value="ambient-pad">Ambient Cinema Pad (Bawaan · Auto-Duck)</option>
-                      <option value="upload">
-                        {bgmFileName ? `File: ${bgmFileName}` : "Upload Musik Sendiri (.mp3/.wav)"}
-                      </option>
-                      <option value="none">Tanpa Musik Bed</option>
-                    </select>
-                  </label>
-
-                  <input
-                    ref={bgmInputRef}
-                    type="file"
-                    accept="audio/*"
-                    style={{ display: "none" }}
-                    onChange={(e) => void handleUploadBgm(e.target.files?.[0] ?? null)}
-                  />
-                  <button
-                    type="button"
-                    className="btn btnSm"
-                    disabled={mergingClips}
-                    onClick={() => bgmInputRef.current?.click()}
-                  >
-                    <UploadIcon size={12} />
-                    <span>{bgmFileName ? "Ganti BGM" : "Upload BGM"}</span>
-                  </button>
-
-                  {bgmFileName ? (
-                    <button
-                      type="button"
-                      className="btn btnGhost btnSm"
-                      disabled={mergingClips}
-                      onClick={() => void handleClearBgm()}
-                      title="Hapus file BGM tersimpan dari proyek ini"
-                    >
-                      <TrashIcon size={12} />
-                      <span>Hapus BGM</span>
-                    </button>
-                  ) : null}
-
-                  {bgmMode !== "none" ? (
-                    <label className="inlineControl">
-                      <span className="fieldLabel mono">Vol {Math.round(bgmVolume * 100)}%</span>
-                      <input
-                        type="range"
-                        min={5}
-                        max={75}
-                        value={Math.round(bgmVolume * 100)}
-                        disabled={mergingClips}
-                        onChange={(e) => setBgmVolume(Number(e.target.value) / 100)}
-                      />
-                    </label>
-                  ) : null}
-
-                  <label className="inlineControl" style={{ cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      checked={burnSubtitles}
-                      disabled={mergingClips}
-                      onChange={(e) => onPatchSb({ burnSubtitles: e.target.checked })}
-                    />
-                    <span className="fieldLabel">Burn-in Subtitle</span>
-                  </label>
-
-                  {burnSubtitles ? (
-                    <label className="inlineControl">
-                      <span className="fieldLabel">Gaya Sub</span>
-                      <select
-                        aria-label="Gaya subtitle"
-                        className="select inputSm"
-                        value={subtitleStyle}
-                        disabled={mergingClips}
-                        onChange={(e) => onPatchSb({ subtitleStyle: e.target.value as SubtitleStyle })}
-                      >
-                        <option value="cinema-serif">Cinema Serif (Miring)</option>
-                        <option value="explainer-bold">Explainer Bold (2–4 Kata)</option>
-                      </select>
-                    </label>
-                  ) : null}
-
-                  <label className="inlineControl">
-                    <span className="fieldLabel">Penutup</span>
-                    <select
-                      aria-label="Gaya penutup episode"
-                      className="select inputSm"
-                      value={endCardStyle}
-                      disabled={mergingClips}
-                      onChange={(e) => onPatchSb({ endCardStyle: e.target.value as EndCardStyle })}
-                    >
-                      <option value="overlay">Overlay Halus</option>
-                      <option value="smash-cut">Smash-Cut Hitam + Bell (3s)</option>
-                    </select>
-                  </label>
-
-                  <label className="inlineControl" style={{ cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      checked={enableLCut}
-                      disabled={mergingClips}
-                      onChange={(e) => setEnableLCut(e.target.checked)}
-                    />
-                    <span className="fieldLabel">L-Cut Dialog</span>
-                  </label>
-
-                  <label className="inlineControl" style={{ cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      checked={enableDipBlack}
-                      disabled={mergingClips}
-                      onChange={(e) => setEnableDipBlack(e.target.checked)}
-                    />
-                    <span className="fieldLabel">Dip Hitam Pindah Lokasi</span>
-                  </label>
-                </div>
-
-                {/* External TTS / Master VO Status & Quick Upload Bar */}
-                <div className="fieldRow" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  <input
-                    ref={masterVoInputRef}
-                    type="file"
-                    accept="audio/*"
-                    style={{ display: "none" }}
-                    onChange={(e) => {
-                      void handleUploadMasterVo(e.target.files?.[0] ?? null);
-                      e.target.value = "";
-                    }}
-                  />
-                  <span
-                    className="metaTag mono"
-                    data-tone={masterVoName || segVoCount > 0 ? "ok" : useExternalTts ? "warn" : undefined}
-                  >
-                    {masterVoName
-                      ? `Master VO: ${masterVoName}`
-                      : segVoCount > 0
-                        ? `TTS Narator: ${segVoCount}/${segments.length} segmen siap (Auto-Duck Foley)`
-                        : useExternalTts
-                          ? "Mode TTS Aktif (Generate di Tahap 2 atau Upload VO Utuh)"
-                          : "Audio: Suara Bawaan Veo"}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btnSm"
-                    disabled={mergingClips}
-                    onClick={() => masterVoInputRef.current?.click()}
-                    title="Upload 1 track narasi utuh (.mp3/.wav) untuk dicampur otomatis dengan foley Veo"
-                  >
-                    <UploadIcon size={12} />
-                    <span>{masterVoName ? "Ganti Master VO" : "Upload Master VO"}</span>
-                  </button>
-                  {masterVoName ? (
-                    <button
-                      type="button"
-                      className="btn btnGhost btnSm"
-                      disabled={mergingClips}
-                      onClick={() => void handleClearMasterVo()}
-                    >
-                      <TrashIcon size={12} />
-                      <span>Hapus Master VO</span>
-                    </button>
-                  ) : null}
-                </div>
-
-                <div className="fieldRow" style={{ gap: 8 }}>
-                  <input
-                    aria-label="Penanda Episode Opsional"
-                    className="input inputSm"
-                    style={{ maxWidth: 180 }}
-                    value={sb.episodeBadge ?? ""}
-                    disabled={mergingClips}
-                    onChange={(e) => onPatchSb({ episodeBadge: e.target.value })}
-                    placeholder={endCardStyle === "smash-cut" ? "EPISODE 1" : "Stamp Episode (mis. EP 01)"}
-                  />
-                  <input
-                    aria-label="Teks End-Card Opsional"
-                    className="input inputSm"
-                    style={{ flex: 1 }}
-                    value={sb.endCardText ?? ""}
-                    disabled={mergingClips}
-                    onChange={(e) => onPatchSb({ endCardText: e.target.value })}
-                    placeholder={
-                      endCardStyle === "smash-cut"
-                        ? "Sub-teks di bawah JUDUL | EPISODE N pada layar hitam (opsional, mis. nama channel)"
-                        : "Teks End-Card opsional di shot terakhir (mis. Lanjut Part 2 di profil...)"
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="actionGroup">
+              {/* Compact horizontal clip selector pills */}
+              <div className="compactClipPillRow">
                 {readyClips.map((item, i) => (
                   <button
                     key={item.plan.id}
                     type="button"
+                    title={item.plan.label}
                     className={
                       !previewPlaying && i === Math.min(playlistIdx, readyClips.length - 1)
-                        ? "btn btnPrimary btnSm"
-                        : "btn btnSm"
+                        ? "btn btnPrimary btnSm mono"
+                        : "btn btnSm mono"
                     }
                     onClick={() => {
                       previewStopRef.current?.();
                       setPlaylistIdx(i);
                     }}
                   >
-                    Klip {i + 1}: {item.plan.label.slice(0, 28)}
+                    {String(i + 1).padStart(2, "0")}
                   </button>
                 ))}
               </div>
+
+              {/* Collapsible Pro Cinema Finishing Options (Zero Clutter!) */}
+              <details className="subtleDetails">
+                <summary>
+                  Finishing &amp; Ekspor · {exportQuality === "auto" ? "Auto 720p/1080p" : exportQuality} ·{" "}
+                  {bgmMode === "none" ? "Tanpa BGM" : bgmMode === "upload" ? "BGM Kustom" : "Ambient"} ·{" "}
+                  {burnSubtitles ? "Sub ON" : "Sub OFF"}
+                  {masterVoName || segVoCount > 0 ? " · VO TTS" : ""}
+                </summary>
+
+                <div className="subtleDetailsBody" style={{ gap: 10 }}>
+                  <div className="compactSubGrid">
+                    <div className="fieldGroup">
+                      <label className="fieldLabel">Ekspor</label>
+                      <select
+                        className="select inputSm"
+                        value={exportQuality}
+                        disabled={mergingClips}
+                        onChange={(e) => setExportQuality(e.target.value as "auto" | "720p" | "1080p")}
+                      >
+                        <option value="auto">Auto (720p HP · 1080p PC)</option>
+                        <option value="720p">720p Stabil HP</option>
+                        <option value="1080p">1080p Full HD</option>
+                      </select>
+                    </div>
+
+                    <div className="fieldGroup">
+                      <label className="fieldLabel">Musik Bed</label>
+                      <select
+                        className="select inputSm"
+                        value={bgmMode}
+                        disabled={mergingClips}
+                        onChange={(e) => setBgmMode(e.target.value as "ambient-pad" | "upload" | "none")}
+                      >
+                        <option value="ambient-pad">Ambient Auto-Duck</option>
+                        <option value="upload">{bgmFileName ? `File: ${bgmFileName}` : "Upload Musik"}</option>
+                        <option value="none">Tanpa Musik</option>
+                      </select>
+                    </div>
+
+                    <div className="fieldGroup">
+                      <label className="fieldLabel">Penutup</label>
+                      <select
+                        aria-label="Gaya penutup episode"
+                        className="select inputSm"
+                        value={endCardStyle}
+                        disabled={mergingClips}
+                        onChange={(e) => onPatchSb({ endCardStyle: e.target.value as EndCardStyle })}
+                      >
+                        <option value="overlay">Overlay Halus</option>
+                        <option value="smash-cut">Smash-Cut Hitam (3s)</option>
+                      </select>
+                    </div>
+
+                    {burnSubtitles ? (
+                      <div className="fieldGroup">
+                        <label className="fieldLabel">Gaya Subtitle</label>
+                        <select
+                          aria-label="Gaya subtitle"
+                          className="select inputSm"
+                          value={subtitleStyle}
+                          disabled={mergingClips}
+                          onChange={(e) => onPatchSb({ subtitleStyle: e.target.value as SubtitleStyle })}
+                        >
+                          <option value="cinema-serif">Cinema Serif</option>
+                          <option value="explainer-bold">Explainer Bold</option>
+                        </select>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="actionGroup" style={{ gap: 10 }}>
+                    <input
+                      ref={bgmInputRef}
+                      type="file"
+                      accept="audio/*"
+                      style={{ display: "none" }}
+                      onChange={(e) => void handleUploadBgm(e.target.files?.[0] ?? null)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btnSm"
+                      disabled={mergingClips}
+                      onClick={() => bgmInputRef.current?.click()}
+                    >
+                      <UploadIcon size={12} />
+                      <span>{bgmFileName ? "Ganti BGM" : "Upload BGM"}</span>
+                    </button>
+                    {bgmFileName ? (
+                      <button
+                        type="button"
+                        className="btn btnGhost btnSm btnIcon"
+                        disabled={mergingClips}
+                        onClick={() => void handleClearBgm()}
+                        aria-label="Hapus BGM"
+                      >
+                        <TrashIcon size={12} />
+                      </button>
+                    ) : null}
+
+                    {bgmMode !== "none" ? (
+                      <label className="inlineControl">
+                        <span className="fieldLabel mono">Vol {Math.round(bgmVolume * 100)}%</span>
+                        <input
+                          type="range"
+                          min={5}
+                          max={75}
+                          value={Math.round(bgmVolume * 100)}
+                          disabled={mergingClips}
+                          onChange={(e) => setBgmVolume(Number(e.target.value) / 100)}
+                        />
+                      </label>
+                    ) : null}
+                  </div>
+
+                  <div className="actionGroup" style={{ gap: 12 }}>
+                    <label className="checkRow">
+                      <input
+                        type="checkbox"
+                        checked={burnSubtitles}
+                        disabled={mergingClips}
+                        onChange={(e) => onPatchSb({ burnSubtitles: e.target.checked })}
+                      />
+                      <span>Subtitle Burn-in</span>
+                    </label>
+                    <label className="checkRow">
+                      <input
+                        type="checkbox"
+                        checked={enableLCut}
+                        disabled={mergingClips}
+                        onChange={(e) => setEnableLCut(e.target.checked)}
+                      />
+                      <span>L-Cut</span>
+                    </label>
+                    <label className="checkRow">
+                      <input
+                        type="checkbox"
+                        checked={enableDipBlack}
+                        disabled={mergingClips}
+                        onChange={(e) => setEnableDipBlack(e.target.checked)}
+                      />
+                      <span>Dip Hitam</span>
+                    </label>
+                  </div>
+
+                  {/* Master VO Upload Row */}
+                  <div className="actionGroup" style={{ gap: 6 }}>
+                    <input
+                      ref={masterVoInputRef}
+                      type="file"
+                      accept="audio/*"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        void handleUploadMasterVo(e.target.files?.[0] ?? null);
+                        e.target.value = "";
+                      }}
+                    />
+                    <span
+                      className="metaTag mono"
+                      data-tone={masterVoName || segVoCount > 0 ? "ok" : useExternalTts ? "warn" : undefined}
+                    >
+                      {masterVoName
+                        ? `Master VO: ${masterVoName}`
+                        : segVoCount > 0
+                          ? `TTS: ${segVoCount}/${segments.length}`
+                          : useExternalTts
+                            ? "Mode TTS (Belum ada audio)"
+                            : "Audio: Veo Native"}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btnSm"
+                      disabled={mergingClips}
+                      onClick={() => masterVoInputRef.current?.click()}
+                    >
+                      <UploadIcon size={12} />
+                      <span>{masterVoName ? "Ganti VO" : "Upload Master VO"}</span>
+                    </button>
+                    {masterVoName ? (
+                      <button
+                        type="button"
+                        className="btn btnGhost btnSm btnIcon"
+                        disabled={mergingClips}
+                        onClick={() => void handleClearMasterVo()}
+                        aria-label="Hapus Master VO"
+                      >
+                        <TrashIcon size={12} />
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <div className="compactFormGrid">
+                    <input
+                      aria-label="Penanda Episode Opsional"
+                      className="input inputSm"
+                      value={sb.episodeBadge ?? ""}
+                      disabled={mergingClips}
+                      onChange={(e) => onPatchSb({ episodeBadge: e.target.value })}
+                      placeholder="Badge (mis. EPISODE 1)"
+                    />
+                    <input
+                      aria-label="Teks End-Card Opsional"
+                      className="input inputSm"
+                      value={sb.endCardText ?? ""}
+                      disabled={mergingClips}
+                      onChange={(e) => onPatchSb({ endCardText: e.target.value })}
+                      placeholder="Teks End-Card opsional..."
+                    />
+                  </div>
+                </div>
+              </details>
             </section>
           ) : null}
 
-          {/* GOOGLE FLOW MAIN STUDIO */}
+          {/* GOOGLE FLOW CLIPS */}
           <div className="omniApiWrap">
               {/* Auto-Return Sticky Banner when user comes back from Google Flow */}
               {returnedFromFlow && waitingFlowPlan && !clipStates[waitingFlowPlan.id]?.blobUrl ? (
@@ -3108,20 +3102,15 @@ export default function AnimateStep({
                   onDrop={(e) => void handleDropVideoOnPlan(e, waitingFlowPlan)}
                   aria-label="Pasang video hasil Google Flow"
                 >
-                  <div>
-                    <strong>Kembali dari Google Flow: Pasang MP4 untuk {waitingFlowPlan.label}</strong>
-                    <p className="fieldHint" style={{ margin: "3px 0 0" }}>
-                      Klik tombol di kanan untuk memilih MP4 hasil unduhan (atau seret file / tekan Ctrl+V).
-                    </p>
-                  </div>
+                  <strong>Pasang MP4 untuk {waitingFlowPlan.label}</strong>
                   <div className="actionGroup">
                     <button
                       type="button"
-                      className="btn btnOk"
+                      className="btn btnOk btnSm"
                       onClick={() => triggerSingleVideoPicker(waitingFlowPlan.id)}
                     >
-                      <UploadIcon size={14} />
-                      <span>Pasang MP4 {waitingFlowPlan.label.split(":")[0]}</span>
+                      <UploadIcon size={13} />
+                      <span>Pilih MP4</span>
                     </button>
                     <button
                       type="button"
@@ -3134,81 +3123,7 @@ export default function AnimateStep({
                 </section>
               ) : null}
 
-              {/* Direct Automatic Google Flow Chrome Extension Bridge Card */}
-              <section className="panelCard omniKeyCard">
-                <div className="panelHead">
-                  <div className="metaInline">
-                    <h3>Render Otomatis via Ekstensi Google Flow</h3>
-                    <span
-                      className="statusBadge"
-                      data-tone={
-                        flowBridgePing?.ok && flowBridgePing.flowTabConnected
-                          ? "ok"
-                          : flowBridgePing
-                            ? "warn"
-                            : undefined
-                      }
-                    >
-                      {checkingFlowBridge
-                        ? "Memeriksa..."
-                        : flowBridgePing?.ok && flowBridgePing.flowTabConnected
-                          ? "Tab Flow Siap (Tanpa API Key)"
-                          : flowBridgePing?.ok
-                            ? "Tab Flow Belum Terbuka"
-                            : "Ekstensi Belum Terhubung"}
-                    </span>
-                  </div>
-
-                  <div className="actionGroup">
-                    <button
-                      type="button"
-                      className="btn btnSm"
-                      disabled={checkingFlowBridge || flowBridgeQueueRunning}
-                      onClick={() => void handleCheckFlowBridge({ silent: false })}
-                    >
-                      <RefreshIcon size={13} />
-                      <span>Cek Tab Flow</span>
-                    </button>
-
-                    {flowBridgeQueueRunning ? (
-                      <button
-                        type="button"
-                        className="btn btnDanger btnSm"
-                        onClick={handleCancelFlowBridgeQueue}
-                      >
-                        Hentikan Antrean
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btnPrimary btnSm"
-                        disabled={plans.length === 0}
-                        onClick={() => void handleAnimateAllViaFlowBridge()}
-                      >
-                        <PlayIcon size={13} />
-                        <span>Render Semua di Flow ({plans.length})</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      className="btn btnSm"
-                      onClick={() => batchVideoInputRef.current?.click()}
-                      title="Pilih beberapa berkas MP4 hasil Google Flow sekaligus untuk dipasang berurutan"
-                    >
-                      <UploadIcon size={13} />
-                      <span>Unggah Banyak MP4</span>
-                    </button>
-                  </div>
-                </div>
-                <p className="fieldHint" style={{ margin: 0 }}>
-                  Otomatis beralih ke mode <strong>Video (Veo · Ingredients to Video · 1–3 Aset · x1)</strong>, upload
-                  aset 1x lalu ganti prompt per segmen lewat ekstensi <strong>v2.9.5</strong>, otomatis kembali ke
-                  nmcGen untuk memasang MP4 secara bertahap (chunked), lalu melanjutkan klip berikutnya dalam antrean.
-                </p>
-              </section>
-
-              {/* Clean Per-Clip Cards (2 primary buttons per card) */}
+              {/* Clean Compact Per-Clip Cards */}
               <div className="omniClipGrid">
                 {plans.map((plan, idx) => {
                   const st = clipStates[plan.id];
@@ -3245,6 +3160,7 @@ export default function AnimateStep({
                     },
                   );
                   const cliCopyKey = `cli-${plan.id}`;
+                  const shot = segObj?.flowShot;
 
                   return (
                     <article
@@ -3269,9 +3185,11 @@ export default function AnimateStep({
                       onDrop={(e) => void handleDropVideoOnPlan(e, plan)}
                     >
                       <div className="omniClipHead">
-                        <div className="metaInline">
-                          <span className="frameIndexPill mono">KLIP {String(idx + 1).padStart(2, "0")}</span>
-                          <strong>{plan.label}</strong>
+                        <div className="metaInline" style={{ gap: 6, minWidth: 0 }}>
+                          <span className="frameIndexPill mono">{String(idx + 1).padStart(2, "0")}</span>
+                          <strong style={{ fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {plan.label.replace(/^Segmen\s+\d+\s*:\s*/i, "")}
+                          </strong>
                         </div>
                         <span
                           className="statusBadge mono"
@@ -3286,270 +3204,63 @@ export default function AnimateStep({
                           {st?.status === "processing"
                             ? "Merender..."
                             : st?.status === "queued"
-                              ? "Mengantre"
+                              ? "Antre"
                               : st?.blobUrl
-                                ? "Terpasang"
+                                ? "Siap"
                                 : st?.status === "error"
                                   ? "Gagal"
                                   : isWaiting
-                                    ? "Menunggu MP4..."
-                                    : `${plan.durationSec} dtk`}
+                                    ? "Menunggu..."
+                                    : `${plan.durationSec}s`}
                         </span>
                       </div>
 
-                      <div className="metaInline" style={{ gap: 6, flexWrap: "wrap" }}>
-                        {segObj ? (
-                          <>
-                            {isHybrid ? (
-                              <select
-                                aria-label={`Durasi Sumber Flow Klip ${idx + 1}`}
-                                className="select inputSm mono"
-                                style={{ width: "auto", fontSize: 11.5 }}
-                                value={segObj.flowClipSec ?? plan.durationSec}
-                                disabled={flowBridgeQueueRunning}
-                                title="Durasi klip sumber yang dirender di Google Flow (8s = Multi-Shot Dialog, 4s = Fast-Cut Insert/Aksi)"
-                                onChange={(e) => {
-                                  const nextFlow = Number(e.target.value) as 4 | 6 | 8;
-                                  const isMulti = nextFlow === 8 && !segObj.visualOnly;
-                                  const shotMeta = segObj.shotType ? SHOT_TYPE_CATALOG[segObj.shotType] : undefined;
-                                  handlePatchSegmentMeta(segObj.id, {
-                                    flowClipSec: nextFlow,
-                                    multiShotBeats: isMulti,
-                                    durationSec: isMulti ? 7.6 : nextFlow === 6 ? 4.5 : shotMeta?.defaultDurationSec ?? 2.6,
-                                  });
-                                }}
-                              >
-                                <option value={8}>8s Multi-Shot</option>
-                                <option value={6}>6s Hook</option>
-                                <option value={4}>4s Fast-Cut</option>
-                              </select>
-                            ) : null}
-                            <select
-                              aria-label={`Tipe Shot Klip ${idx + 1}`}
-                              className="select inputSm"
-                              style={{ width: "auto", fontSize: 11.5 }}
-                              value={segObj.shotType ?? plan.shotType ?? "two-shot"}
-                              disabled={flowBridgeQueueRunning}
-                              onChange={(e) => {
-                                const nextType = e.target.value as ShotType;
-                                const meta = SHOT_TYPE_CATALOG[nextType];
-                                const nextFlow: 4 | 6 | 8 = !meta.faceVisible
-                                  ? 4
-                                  : nextType === "end-hook"
-                                    ? 6
-                                    : isHybrid
-                                      ? 8
-                                      : 4;
-                                const isMulti = isHybrid && nextFlow === 8 && meta.faceVisible;
-                                handlePatchSegmentMeta(segObj.id, {
-                                  shotType: nextType,
-                                  ...(isHybrid ? { flowClipSec: nextFlow, multiShotBeats: isMulti } : {}),
-                                  ...(isMicrodrama || isHybrid
-                                    ? { durationSec: isMulti ? 7.6 : meta.defaultDurationSec }
-                                    : {}),
-                                  ...(!meta.faceVisible ? { visualOnly: true } : {}),
-                                });
-                              }}
-                            >
-                              {SHOT_TYPE_LIST.map((stOpt) => (
-                                <option key={stOpt.id} value={stOpt.id}>
-                                  {stOpt.shortLabel}
-                                </option>
-                              ))}
-                            </select>
-                            <label className="inlineControl" title="Durasi potong shot di hasil film gabungan (detik)">
-                              <span className="fieldLabel mono" style={{ fontSize: 11 }}>
-                                Potong:
-                              </span>
-                              <input
-                                type="number"
-                                step={0.2}
-                                min={1.3}
-                                max={isMicrodrama ? 5.0 : isHybrid ? 8.0 : 10.0}
-                                className="input inputSm mono"
-                                style={{ width: 64, fontSize: 11.5 }}
-                                value={segObj.durationSec ?? plan.targetTrimSec ?? plan.durationSec}
-                                disabled={flowBridgeQueueRunning}
-                                onChange={(e) => {
-                                  const v = parseFloat(e.target.value);
-                                  if (Number.isFinite(v)) {
-                                    handlePatchSegmentMeta(segObj.id, {
-                                      durationSec: clampShotDuration(v, editStyle, plan.durationSec),
-                                    });
-                                  }
-                                }}
-                              />
-                              <span className="fieldLabel mono" style={{ fontSize: 11 }}>
-                                s
-                              </span>
-                            </label>
-                            {!segObj.visualOnly && ((plan.voWords ?? 0) > 0 || segObj.subtitleOffsetSec !== undefined) ? (
-                              <label
-                                className="inlineControl"
-                                title="Jeda awal munculnya subtitle burn-in & .srt (detik dari awal shot) agar tepat saat karakter mulai berbicara"
-                              >
-                                <span className="fieldLabel mono" style={{ fontSize: 11 }}>
-                                  Sub:
-                                </span>
-                                <input
-                                  aria-label={`Offset Subtitle Klip ${idx + 1}`}
-                                  type="number"
-                                  step={0.1}
-                                  min={0}
-                                  max={4}
-                                  className="input inputSm mono"
-                                  style={{ width: 58, fontSize: 11.5 }}
-                                  value={
-                                    segObj.subtitleOffsetSec ??
-                                    ((plan.targetTrimSec ?? plan.durationSec) >= 5 ? (idx === 0 ? 0.65 : 0.45) : 0.3)
-                                  }
-                                  disabled={flowBridgeQueueRunning}
-                                  onChange={(e) => {
-                                    const v = parseFloat(e.target.value);
-                                    if (Number.isFinite(v)) {
-                                      handlePatchSegmentMeta(segObj.id, {
-                                        subtitleOffsetSec: Math.max(0, Math.min(4, Math.round(v * 100) / 100)),
-                                      });
-                                    }
-                                  }}
-                                />
-                                <span className="fieldLabel mono" style={{ fontSize: 11 }}>
-                                  s
-                                </span>
-                              </label>
-                            ) : null}
-                            <select
-                              aria-label={`Transisi Keluar Klip ${idx + 1}`}
-                              className="select inputSm"
-                              style={{ width: "auto", fontSize: 11.5 }}
-                              value={segObj.transitionOut ?? plan.transitionOut ?? "cut"}
-                              disabled={flowBridgeQueueRunning}
-                              onChange={(e) =>
-                                handlePatchSegmentMeta(segObj.id, {
-                                  transitionOut: e.target.value as ShotTransition,
-                                  lCutTailSec: e.target.value === "l-cut" ? segObj.lCutTailSec || 0.65 : 0,
-                                })
-                              }
-                            >
-                              <option value="cut">Hard Cut</option>
-                              <option value="l-cut">L-Cut Audio</option>
-                              <option value="dip-black">Dip Hitam (0,25s)</option>
-                            </select>
-                          </>
-                        ) : null}
+                      {/* Minimal Essential Badges */}
+                      <div className="metaInline" style={{ gap: 5 }}>
                         <span
                           className="metaTag mono"
                           data-tone={isRelayTarget || idx === 0 || isPostInsertRelock ? "ok" : undefined}
                         >
-                          {idx === 0
-                            ? `Klip Pembuka · Ingredients (${plan.images.length} Aset)`
-                            : isRelayTarget
-                              ? prevLastFrame
-                                ? `Estafet Siap · Frame Akhir Klip ${String(idx).padStart(2, "0")}`
-                                : `Estafet Otomatis · Sambung Klip ${String(idx).padStart(2, "0")}`
-                              : isPostInsertRelock
-                                ? `Re-Lock Karakter · Ingredients (${plan.images.length} Aset)`
-                                : isFaceFreeInsertCard
-                                  ? `Insert Fokus · Ingredients (${plan.images.length} Aset)`
-                                  : `Pindah Lokasi · Ingredients (${plan.images.length} Aset)`}
+                          {isRelayTarget
+                            ? prevLastFrame
+                              ? `Estafet #${String(idx).padStart(2, "0")}`
+                              : "Estafet Auto"
+                            : isPostInsertRelock
+                              ? `Re-Lock (${plan.images.length})`
+                              : isFaceFreeInsertCard
+                                ? `Insert (${plan.images.length})`
+                                : `Ingredients (${plan.images.length})`}
                         </span>
-                        <span
-                          className="metaTag mono"
-                          data-tone={plan.hasFlowShot ? "ok" : "warn"}
-                          title={
-                            plan.hasFlowShot
-                              ? "Prompt sudah dikompilasi Sutradara Veo AI menjadi 1-take visual bahasa Inggris"
-                              : "Klik 'Susun Prompt Sutradara Veo (AI)' di atas agar alur cerita lebih runut di Veo"
-                          }
-                        >
-                          {plan.hasFlowShot ? "Sutradara Veo (EN)" : "Prompt Dasar"}
+                        <span className="metaTag mono" data-tone={plan.voOver ? "warn" : undefined}>
+                          {(plan.voWords ?? 0) > 0 ? `VO ${plan.voWords}/${plan.voBudget ?? 15}` : "Hening"}
                         </span>
-                        <span
-                          className="metaTag mono"
-                          data-tone={plan.voOver ? "warn" : (plan.voWords ?? 0) > 0 ? "ok" : undefined}
-                          title="Jumlah kata VO/dialog dibanding batas ideal durasi klip"
-                        >
-                          {(plan.voWords ?? 0) > 0
-                            ? `VO: ${plan.voWords}/${plan.voBudget ?? 15} kata`
-                            : "Audio: Ambien/Hening"}
-                        </span>
-                        <span
-                          className="metaTag mono"
-                          data-tone={clipAudit.ok ? "ok" : "warn"}
-                          title={clipAudit.ok ? "Prompt klip padat dan siap render di Google Flow" : clipAudit.warnings.join(" | ")}
-                        >
-                          {clipAudit.ok ? `Audit OK (${promptWords} kata)` : `Cek Prompt (${clipAudit.warnings.length})`}
-                        </span>
+                        {!clipAudit.ok && !st?.blobUrl ? (
+                          <span className="metaTag mono" data-tone="warn" title={clipAudit.warnings.join(" | ")}>
+                            Cek Prompt
+                          </span>
+                        ) : null}
                       </div>
 
-                      {!clipAudit.ok && !st?.blobUrl ? (
-                        <p className="fieldHint" style={{ margin: 0, color: "var(--warn)", fontSize: 12 }}>
-                          {clipAudit.warnings[0]}
-                        </p>
-                      ) : null}
-
-                      {isRelayTarget && prevLastFrame ? (
-                        <div className="omniThumbRow">
-                          <div
-                            className="omniThumbItem"
-                            title={`Start Frame otomatis dari frame terakhir Klip ${String(idx).padStart(2, "0")}`}
-                          >
-                            <img
-                              src={prevLastFrame}
-                              alt={`Frame Akhir Klip ${idx}`}
-                              width={112}
-                              height={64}
-                            />
-                            <span className="mono">START: AKHIR KLIP {String(idx).padStart(2, "0")}</span>
-                          </div>
-                        </div>
-                      ) : plan.images.length > 0 ? (
-                        <div className="omniThumbRow">
-                          {plan.images.map((im, i) => (
-                            <div key={`${plan.id}-im-${i}`} className="omniThumbItem" title={im.label}>
-                              <img src={im.dataUrl} alt={im.label} width={78} height={48} />
-                              <span className="mono">ASET {i + 1}</span>
+                      {/* Show input asset thumbnails when video isn't attached yet */}
+                      {!st?.blobUrl ? (
+                        isRelayTarget && prevLastFrame ? (
+                          <div className="omniThumbRow">
+                            <div className="omniThumbItem" title={`Frame akhir Klip ${String(idx).padStart(2, "0")}`}>
+                              <img src={prevLastFrame} alt={`Frame Akhir Klip ${idx}`} width={112} height={64} />
+                              <span className="mono">ESTAFET</span>
                             </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="fieldHint" style={{ margin: 0 }}>
-                          Belum ada gambar aset ACC. Generate atau unggah 1–3 gambar karakter/lokasi di Tahap 3 (Aset ACC) terlebih dahulu.
-                        </p>
-                      )}
-
-                      {(() => {
-                        const segObj = segments.find((s) => s.id === plan.segmentId);
-                        const shot = segObj?.flowShot;
-                        if (!shot?.actionPrompt) return null;
-                        return (
-                          <div
-                            className="fieldHint"
-                            style={{
-                              margin: 0,
-                              padding: "6px 9px",
-                              borderRadius: 8,
-                              border: "1px solid var(--border)",
-                              background: "var(--surface-2, rgba(255,255,255,0.03))",
-                              fontSize: 12,
-                              lineHeight: 1.45,
-                            }}
-                          >
-                            {shot.storyGoal ? (
-                              <div>
-                                <strong>Alur:</strong> {shot.storyGoal}
-                              </div>
-                            ) : null}
-                            {shot.startPose || shot.endPose ? (
-                              <div style={{ opacity: 0.85, marginTop: shot.storyGoal ? 2 : 0 }}>
-                                {shot.startPose ? <span><strong>Mulai:</strong> {shot.startPose}</span> : null}
-                                {shot.startPose && shot.endPose ? <span> → </span> : null}
-                                {shot.endPose ? <span><strong>Akhir:</strong> {shot.endPose}</span> : null}
-                              </div>
-                            ) : null}
                           </div>
-                        );
-                      })()}
+                        ) : plan.images.length > 0 ? (
+                          <div className="omniThumbRow">
+                            {plan.images.map((im, i) => (
+                              <div key={`${plan.id}-im-${i}`} className="omniThumbItem" title={im.label}>
+                                <img src={im.dataUrl} alt={im.label} width={78} height={48} />
+                                <span className="mono">#{i + 1}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null
+                      ) : null}
 
                       {st?.progressText ? (
                         <div className="alertBox" role="status">
@@ -3563,94 +3274,234 @@ export default function AnimateStep({
                         </div>
                       ) : null}
 
-                      {/* Primary Automatic Flow Bridge Action + Manual Fallback */}
-                      <div className="actionGroup">
-                        <button
-                          type="button"
-                          className={st?.blobUrl ? "btn btnSm" : "btn btnPrimary btnSm"}
-                          disabled={isBusyFlowClip || flowBridgeQueueRunning}
-                          onClick={() => void runFlowExtensionClipJob(plan)}
-                          title={
-                            isRelayTarget && prevLastFrame
-                              ? `Kirim otomatis Frame Akhir Klip ${String(idx).padStart(2, "0")} (Frames to Video) + prompt Estafet ke Google Flow`
-                              : plan.mode === "ingredients"
-                                ? "Kirim otomatis 1–3 gambar aset (Ingredients to Video) + prompt ke tab Google Flow via ekstensi dan pasang MP4 hasilnya"
-                                : "Kirim otomatis Frame Awal & Akhir + prompt ke tab Google Flow via ekstensi dan pasang MP4 hasilnya"
-                          }
-                        >
-                          {st?.blobUrl ? <RefreshIcon size={13} /> : <PlayIcon size={13} />}
-                          <span>{st?.blobUrl ? "Render Ulang (Flow)" : "Render Otomatis (Flow)"}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          className="btn btnSm"
-                          onClick={() => void handleLaunchFlowForClip(plan)}
-                          title={
-                            isRelayTarget && prevLastFrame
-                              ? "Mode manual: salin prompt Estafet, unduh Frame Akhir klip sebelumnya, lalu buka Google Flow"
-                              : plan.mode === "ingredients"
-                                ? "Mode manual: salin prompt, unduh gambar aset Ingredients, lalu buka Google Flow"
-                                : "Mode manual: salin prompt, unduh Frame Awal & Akhir, lalu buka Google Flow"
-                          }
-                        >
-                          <ExternalLinkIcon size={13} />
-                          <span>Buka Flow Manual</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          className={isWaiting ? "btn btnOk btnSm" : "btn btnSm"}
-                          onClick={() => triggerSingleVideoPicker(plan.id)}
-                          title="Pilih berkas MP4 hasil unduhan untuk ditempel ke klip ini"
-                        >
-                          <UploadIcon size={13} />
-                          <span>{st?.blobUrl ? "Ganti MP4" : "Pasang MP4"}</span>
-                        </button>
-                      </div>
-
                       {/* Embedded Video Player when MP4 is attached */}
                       {st?.blobUrl ? (
                         <div className="omniClipVideoBox">
                           <video src={st.blobUrl} controls playsInline className="omniVideoPlayer" />
-                          <div className="actionGroup" style={{ justifyContent: "space-between" }}>
-                            <span className="fieldHint mono">
-                              {st.filename || `${plan.id}.mp4`} · Tersimpan lokal
-                            </span>
-                            <div className="actionGroup">
-                              <button
-                                type="button"
-                                className="btn btnSm"
-                                onClick={() => {
-                                  if (!st.blob) return;
-                                  const slug =
-                                    project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") ||
-                                    "nmcgen";
-                                  downloadBlob(st.blob, `${slug}-klip-${String(idx + 1).padStart(2, "0")}.mp4`);
-                                }}
-                              >
-                                <DownloadIcon size={13} />
-                                <span>Unduh</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btnGhost btnSm"
-                                aria-label={`Lepas video ${plan.label}`}
-                                onClick={() => void handleRemoveClipVideo(plan)}
-                                title="Lepas video dari klip ini"
-                              >
-                                <TrashIcon size={13} />
-                              </button>
-                            </div>
-                          </div>
                         </div>
                       ) : null}
 
-                      {/* Collapsible Secondary Tools per Clip */}
+                      {/* Clean 2-Button Action Row */}
+                      <div className="actionGroup" style={{ justifyContent: "space-between", gap: 6 }}>
+                        <div className="actionGroup" style={{ gap: 6 }}>
+                          <button
+                            type="button"
+                            className={st?.blobUrl ? "btn btnSm" : "btn btnPrimary btnSm"}
+                            disabled={isBusyFlowClip || flowBridgeQueueRunning}
+                            onClick={() => void runFlowExtensionClipJob(plan)}
+                          >
+                            {st?.blobUrl ? <RefreshIcon size={12} /> : <PlayIcon size={12} />}
+                            <span>{st?.blobUrl ? "Ulang" : "Render Flow"}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            className={isWaiting ? "btn btnOk btnSm" : "btn btnSm"}
+                            onClick={() => triggerSingleVideoPicker(plan.id)}
+                          >
+                            <UploadIcon size={12} />
+                            <span>{st?.blobUrl ? "Ganti" : "MP4"}</span>
+                          </button>
+                        </div>
+
+                        {st?.blobUrl ? (
+                          <div className="actionGroup" style={{ gap: 4 }}>
+                            <button
+                              type="button"
+                              className="btn btnGhost btnSm btnIcon"
+                              aria-label={`Unduh klip ${idx + 1}`}
+                              title="Unduh MP4"
+                              onClick={() => {
+                                if (!st.blob) return;
+                                const slug =
+                                  project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") ||
+                                  "nmcgen";
+                                downloadBlob(st.blob, `${slug}-klip-${String(idx + 1).padStart(2, "0")}.mp4`);
+                              }}
+                            >
+                              <DownloadIcon size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btnGhost btnSm btnIcon"
+                              aria-label={`Lepas video ${plan.label}`}
+                              onClick={() => void handleRemoveClipVideo(plan)}
+                              title="Hapus video klip"
+                            >
+                              <TrashIcon size={13} />
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      {/* Single Collapsible Drawer for Shot Timing, Director Notes, Manual Flow & Prompt */}
                       <details className="subtleDetails">
-                        <summary>Lainnya (Prompt {promptWords} kata, Frame, CLI)</summary>
+                        <summary>
+                          Shot, Timing &amp; Prompt ({promptWords} kata)
+                        </summary>
                         <div className="subtleDetailsBody">
-                          <div className="actionGroup">
+                          {segObj ? (
+                            <div className="compactSubGrid">
+                              {isHybrid ? (
+                                <select
+                                  aria-label={`Durasi Sumber Flow Klip ${idx + 1}`}
+                                  className="select inputSm mono"
+                                  value={segObj.flowClipSec ?? plan.durationSec}
+                                  disabled={flowBridgeQueueRunning}
+                                  onChange={(e) => {
+                                    const nextFlow = Number(e.target.value) as 4 | 6 | 8;
+                                    const isMulti = nextFlow === 8 && !segObj.visualOnly;
+                                    const shotMeta = segObj.shotType ? SHOT_TYPE_CATALOG[segObj.shotType] : undefined;
+                                    handlePatchSegmentMeta(segObj.id, {
+                                      flowClipSec: nextFlow,
+                                      multiShotBeats: isMulti,
+                                      durationSec: isMulti ? 7.6 : nextFlow === 6 ? 4.5 : shotMeta?.defaultDurationSec ?? 2.6,
+                                    });
+                                  }}
+                                >
+                                  <option value={8}>8s Multi-Shot</option>
+                                  <option value={6}>6s Hook</option>
+                                  <option value={4}>4s Fast-Cut</option>
+                                </select>
+                              ) : null}
+
+                              <select
+                                aria-label={`Tipe Shot Klip ${idx + 1}`}
+                                className="select inputSm"
+                                value={segObj.shotType ?? plan.shotType ?? "two-shot"}
+                                disabled={flowBridgeQueueRunning}
+                                onChange={(e) => {
+                                  const nextType = e.target.value as ShotType;
+                                  const meta = SHOT_TYPE_CATALOG[nextType];
+                                  const nextFlow: 4 | 6 | 8 = !meta.faceVisible
+                                    ? 4
+                                    : nextType === "end-hook"
+                                      ? 6
+                                      : isHybrid
+                                        ? 8
+                                        : 4;
+                                  const isMulti = isHybrid && nextFlow === 8 && meta.faceVisible;
+                                  handlePatchSegmentMeta(segObj.id, {
+                                    shotType: nextType,
+                                    ...(isHybrid ? { flowClipSec: nextFlow, multiShotBeats: isMulti } : {}),
+                                    ...(isMicrodrama || isHybrid
+                                      ? { durationSec: isMulti ? 7.6 : meta.defaultDurationSec }
+                                      : {}),
+                                    ...(!meta.faceVisible ? { visualOnly: true } : {}),
+                                  });
+                                }}
+                              >
+                                {SHOT_TYPE_LIST.map((stOpt) => (
+                                  <option key={stOpt.id} value={stOpt.id}>
+                                    {stOpt.shortLabel}
+                                  </option>
+                                ))}
+                              </select>
+
+                              <select
+                                aria-label={`Transisi Keluar Klip ${idx + 1}`}
+                                className="select inputSm"
+                                value={segObj.transitionOut ?? plan.transitionOut ?? "cut"}
+                                disabled={flowBridgeQueueRunning}
+                                onChange={(e) =>
+                                  handlePatchSegmentMeta(segObj.id, {
+                                    transitionOut: e.target.value as ShotTransition,
+                                    lCutTailSec: e.target.value === "l-cut" ? segObj.lCutTailSec || 0.65 : 0,
+                                  })
+                                }
+                              >
+                                <option value="cut">Hard Cut</option>
+                                <option value="l-cut">L-Cut Audio</option>
+                                <option value="dip-black">Dip Hitam</option>
+                              </select>
+
+                              <div className="actionGroup" style={{ gap: 6 }}>
+                                <label className="inlineControl" title="Durasi potong (detik)">
+                                  <span className="fieldLabel mono" style={{ fontSize: 11 }}>
+                                    Potong
+                                  </span>
+                                  <input
+                                    type="number"
+                                    step={0.2}
+                                    min={1.3}
+                                    max={isMicrodrama ? 5.0 : isHybrid ? 8.0 : 10.0}
+                                    className="input inputSm mono"
+                                    style={{ width: 60 }}
+                                    value={segObj.durationSec ?? plan.targetTrimSec ?? plan.durationSec}
+                                    disabled={flowBridgeQueueRunning}
+                                    onChange={(e) => {
+                                      const v = parseFloat(e.target.value);
+                                      if (Number.isFinite(v)) {
+                                        handlePatchSegmentMeta(segObj.id, {
+                                          durationSec: clampShotDuration(v, editStyle, plan.durationSec),
+                                        });
+                                      }
+                                    }}
+                                  />
+                                </label>
+                                {!segObj.visualOnly && ((plan.voWords ?? 0) > 0 || segObj.subtitleOffsetSec !== undefined) ? (
+                                  <label className="inlineControl" title="Offset subtitle (detik)">
+                                    <span className="fieldLabel mono" style={{ fontSize: 11 }}>
+                                      Sub
+                                    </span>
+                                    <input
+                                      aria-label={`Offset Subtitle Klip ${idx + 1}`}
+                                      type="number"
+                                      step={0.1}
+                                      min={0}
+                                      max={4}
+                                      className="input inputSm mono"
+                                      style={{ width: 54 }}
+                                      value={
+                                        segObj.subtitleOffsetSec ??
+                                        ((plan.targetTrimSec ?? plan.durationSec) >= 5 ? (idx === 0 ? 0.65 : 0.45) : 0.3)
+                                      }
+                                      disabled={flowBridgeQueueRunning}
+                                      onChange={(e) => {
+                                        const v = parseFloat(e.target.value);
+                                        if (Number.isFinite(v)) {
+                                          handlePatchSegmentMeta(segObj.id, {
+                                            subtitleOffsetSec: Math.max(0, Math.min(4, Math.round(v * 100) / 100)),
+                                          });
+                                        }
+                                      }}
+                                    />
+                                  </label>
+                                ) : null}
+                              </div>
+                            </div>
+                          ) : null}
+
+                          {shot?.actionPrompt && (shot.storyGoal || shot.startPose || shot.endPose) ? (
+                            <div
+                              className="fieldHint"
+                              style={{
+                                padding: "6px 8px",
+                                borderRadius: 6,
+                                border: "1px solid var(--border)",
+                                background: "var(--surface)",
+                              }}
+                            >
+                              {shot.storyGoal ? <div><strong>Alur:</strong> {shot.storyGoal}</div> : null}
+                              {shot.startPose || shot.endPose ? (
+                                <div style={{ opacity: 0.85, marginTop: 2 }}>
+                                  {shot.startPose ? <span>{shot.startPose}</span> : null}
+                                  {shot.startPose && shot.endPose ? <span> → </span> : null}
+                                  {shot.endPose ? <span>{shot.endPose}</span> : null}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          <div className="actionGroup" style={{ gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btnSm"
+                              onClick={() => void handleLaunchFlowForClip(plan)}
+                            >
+                              <ExternalLinkIcon size={12} />
+                              <span>Flow Manual</span>
+                            </button>
                             {isRelayTarget && prevLastFrame ? (
                               <button
                                 type="button"
@@ -3659,8 +3510,8 @@ export default function AnimateStep({
                                   downloadBlob(base64DataUrlToBlob(prevLastFrame), `${plan.id}-estafet-start.jpg`)
                                 }
                               >
-                                <DownloadIcon size={13} />
-                                <span>Unduh Frame Estafet</span>
+                                <DownloadIcon size={12} />
+                                <span>Frame</span>
                               </button>
                             ) : plan.images.length > 0 ? (
                               <button
@@ -3668,8 +3519,8 @@ export default function AnimateStep({
                                 className="btn btnSm"
                                 onClick={() => void handleSaveFramesForPlan(plan)}
                               >
-                                <DownloadIcon size={13} />
-                                <span>Unduh Frame</span>
+                                <DownloadIcon size={12} />
+                                <span>Frame</span>
                               </button>
                             ) : null}
                             <button
@@ -3677,17 +3528,16 @@ export default function AnimateStep({
                               className="btn btnSm"
                               onClick={() => void handleCopyText(displayPrompt, plan.id)}
                             >
-                              {copyFeedback === plan.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                              <span>{copyFeedback === plan.id ? "Tersalin" : "Salin Prompt"}</span>
+                              {copyFeedback === plan.id ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                              <span>{copyFeedback === plan.id ? "Tersalin" : "Prompt"}</span>
                             </button>
                             <button
                               type="button"
                               className="btn btnGhost btnSm"
                               onClick={() => void handleCopyText(cliCmd, cliCopyKey)}
-                              title={`Salin perintah Flow Connector CLI untuk Klip ${idx + 1}`}
                             >
-                              {copyFeedback === cliCopyKey ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                              <span>{copyFeedback === cliCopyKey ? "CLI Tersalin" : "Salin CLI Flow"}</span>
+                              {copyFeedback === cliCopyKey ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                              <span>CLI</span>
                             </button>
                           </div>
 
@@ -3706,13 +3556,13 @@ export default function AnimateStep({
                 })}
               </div>
 
-              {/* Collapsed Advanced Automation & Power Tools (100% preserved, hidden by default) */}
+              {/* Collapsed Desktop Power Tools */}
               <details className="subtleDetails animateAdvancedDetails">
                 <summary className="animateDetailsSummary">
-                  <span>Opsi Lanjutan: Otomatisasi Flow Connector, Pantau Downloads &amp; Tautan</span>
+                  <span>Alat Lanjutan Desktop (CLI Flow Connector &amp; Pantau Downloads)</span>
                   {watchFolderName ? (
                     <span className="statusBadge mono" data-tone="ok">
-                      Pantau Aktif: {watchFolderName}
+                      Aktif: {watchFolderName}
                     </span>
                   ) : null}
                 </summary>

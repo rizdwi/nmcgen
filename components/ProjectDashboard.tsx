@@ -6,7 +6,6 @@ import {
   matchVisualStylePreset,
   VISUAL_STYLE_PRESETS,
 } from "@/lib/presets";
-import { getGenreRulebook, STORY_GENRE_LIST } from "@/lib/genreRules";
 import { countApprovedAssets, ensureStoryboard, getStoryboardCover } from "@/lib/storyboard";
 import { getProjectCover } from "@/lib/validator";
 import { CheckIcon, CloseIcon, EditIcon, PlusIcon, SlidersIcon, TrashIcon } from "./Icons";
@@ -196,9 +195,6 @@ export default function ProjectDashboard({
     }
   };
 
-  const selectedStylePresetId = matchVisualStylePreset(draft.visualStyle);
-  const selectedStyleObj = VISUAL_STYLE_PRESETS.find((p) => p.id === selectedStylePresetId);
-
   return (
     <div className="dashboardShell">
       <header className="topBar">
@@ -266,12 +262,10 @@ export default function ProjectDashboard({
           <section className="dashboardHero" aria-labelledby="dashboard-heading">
             <div className="dashboardHeroCopy">
               <h1 id="dashboard-heading" className="dashboardHeading">
-                Flow Video Studio
+                Proyek Studio
               </h1>
               <p className="dashboardSub">
-                Alur hemat Google Flow Ingredients: <strong>1. Naskah</strong> →{" "}
-                <strong>2. VO &amp; Suara</strong> → <strong>3. Aset ACC (1–3 gambar)</strong> →{" "}
-                <strong>4. Video Flow Ingredients</strong>.
+                Naskah → VO → Aset → Video Flow
               </p>
             </div>
 
@@ -310,11 +304,8 @@ export default function ProjectDashboard({
           ) : projects.length === 0 ? (
             <section className="dashboardEmpty" aria-label="Workspace kosong">
               <div className="emptyCard">
-                <h2>Mulai Storyboard Pertama Anda</h2>
-                <p>
-                  Tulis ide cerita, generate naskah, kunci &amp; ACC aset karakter sesuai naskah lewat Gemini Web
-                  Extension, lalu susun storyboard per-frame secara berurutan.
-                </p>
+                <h2>Belum Ada Proyek</h2>
+                <p>Buat proyek baru untuk mulai menulis naskah, VO, aset, dan render video Google Flow.</p>
                 <div className="emptyActions">
                   <button type="button" className="btn btnPrimary" onClick={openCreateModal}>
                     <PlusIcon size={14} />
@@ -461,7 +452,7 @@ export default function ProjectDashboard({
           <div className="modalDialog modalDialogCompact" onClick={(e) => e.stopPropagation()}>
             <div className="modalHeader">
               <h2 id="project-form-title">
-                {formMode === "create" ? "Buat Proyek Storyboard Baru" : "Edit Info Proyek"}
+                {formMode === "create" ? "Proyek Baru" : "Ubah Judul Proyek"}
               </h2>
               <button
                 type="button"
@@ -491,98 +482,7 @@ export default function ProjectDashboard({
                     className="input"
                     value={draft.name}
                     onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
-                    placeholder="Contoh: Kopi Terakhir di Stasiun"
-                  />
-                </div>
-
-                <div className="fieldGroup">
-                  <label className="fieldLabel" htmlFor="dash-project-genre">
-                    Jenis Tema Video (Aturan Narasi)
-                  </label>
-                  <select
-                    id="dash-project-genre"
-                    className="select"
-                    value={draft.genre ?? "umum"}
-                    onChange={(e) => {
-                      const nextGenre = e.target.value as StoryGenre;
-                      const rule = getGenreRulebook(nextGenre);
-                      const recPreset = VISUAL_STYLE_PRESETS.find((p) => p.id === rule.recommendedVisualStyleId);
-                      setDraft((d) => ({
-                        ...d,
-                        genre: nextGenre,
-                        ...(recPreset ? { visualStyle: recPreset.prompt } : {}),
-                        ...(rule.recommendedAspectRatio ? { aspectRatio: rule.recommendedAspectRatio } : {}),
-                      }));
-                    }}
-                  >
-                    {STORY_GENRE_LIST.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.label} ({g.voiceBalanceLabel})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="fieldRow">
-                  <div className="fieldGroup">
-                    <label className="fieldLabel" htmlFor="dash-project-ratio">
-                      Rasio Frame
-                    </label>
-                    <select
-                      id="dash-project-ratio"
-                      className="select"
-                      value={draft.aspectRatio}
-                      onChange={(e) =>
-                        setDraft((d) => ({ ...d, aspectRatio: e.target.value as AspectRatio }))
-                      }
-                    >
-                      <option value="16:9">16:9 Landscape</option>
-                      <option value="9:16">9:16 Vertikal</option>
-                    </select>
-                  </div>
-
-                  <div className="fieldGroup">
-                    <label className="fieldLabel" htmlFor="dash-project-style-preset">
-                      Gaya Visual
-                    </label>
-                    <select
-                      id="dash-project-style-preset"
-                      className="select"
-                      value={selectedStylePresetId}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val === "custom") return;
-                        const preset = VISUAL_STYLE_PRESETS.find((p) => p.id === val);
-                        if (preset) setDraft((d) => ({ ...d, visualStyle: preset.prompt }));
-                      }}
-                    >
-                      {VISUAL_STYLE_PRESETS.map((preset) => (
-                        <option key={preset.id} value={preset.id}>
-                          {preset.label}
-                        </option>
-                      ))}
-                      <option value="custom">Kustom</option>
-                    </select>
-                  </div>
-                </div>
-
-                {selectedStyleObj ? (
-                  <p className="fieldHint" style={{ marginTop: -4 }}>
-                    {selectedStyleObj.summary}
-                  </p>
-                ) : null}
-
-                <div className="fieldGroup">
-                  <label className="fieldLabel" htmlFor="dash-project-premise">
-                    Ide Cerita Singkat
-                  </label>
-                  <textarea
-                    id="dash-project-premise"
-                    className="textarea"
-                    style={{ minHeight: 90 }}
-                    value={draft.premise}
-                    onChange={(e) => setDraft((d) => ({ ...d, premise: e.target.value }))}
-                    placeholder="Tulis ide cerita 1–3 kalimat, nanti langsung di-generate jadi naskah di Tahap 1..."
+                    placeholder="Contoh: Lolipop Tengah Malam"
                   />
                 </div>
               </div>
@@ -592,7 +492,7 @@ export default function ProjectDashboard({
                   Batal
                 </button>
                 <button type="submit" className="btn btnPrimary" disabled={submitting}>
-                  {formMode === "create" ? "Buat & Mulai Naskah" : "Simpan Perubahan"}
+                  {formMode === "create" ? "Buat & Masuk Tahap 1" : "Simpan"}
                 </button>
               </div>
             </form>
