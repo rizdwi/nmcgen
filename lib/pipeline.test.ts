@@ -4396,11 +4396,19 @@ assert.ok(
   "Short 4-6 segment hybrid script prompt must require a clear resolved twist instead of an ambiguous silent cut",
 );
 
-// 47c. AnimateStep Pro Cinema Merger must keep WebKit single-slot safe mode, keep-alive audio clock, premature-stop detection & duration verification
+// 47c. AnimateStep Pro Cinema Merger must keep WebKit single-slot safe mode, decoupled AudioBuffer pre-decode, backup pump, premature-stop detection, duration verification & full-clip pacing option
 const animateStepSrc = readFileSync(new URL("../components/AnimateStep.tsx", import.meta.url), "utf8");
 assert.ok(
   animateStepSrc.includes("useSingleSlotSafe") && animateStepSrc.includes("keepAliveOsc"),
   "AnimateStep merger must preserve single-slot WebKit safe export and silent keep-alive audio clock",
+);
+assert.ok(
+  animateStepSrc.includes("decodedClipAudio") && animateStepSrc.includes("usePreDecodedAudio"),
+  "AnimateStep merger must pre-decode clip MP4 audio into AudioBuffers so <video> stays muted and immune to iOS gesture expiry",
+);
+assert.ok(
+  animateStepSrc.includes("backupInterval") && animateStepSrc.includes("mergeClipPacing"),
+  "AnimateStep merger must preserve 25fps rAF-backup pump and full-clip vs smart-trim pacing toggle",
 );
 assert.ok(
   animateStepSrc.includes("stoppingRecorder") && animateStepSrc.includes("verifiedDurSec"),

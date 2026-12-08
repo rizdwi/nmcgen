@@ -387,6 +387,11 @@ export default function AnimateStep({
   const [enableLCut, setEnableLCut] = useState(() => !useExternalTts);
   const [enableDipBlack, setEnableDipBlack] = useState(() => sb.genre !== "pov-explainer");
   const [exportQuality, setExportQuality] = useState<"auto" | "720p" | "1080p">("auto");
+  const [mergeClipPacing, setMergeClipPacing] = useState<"full" | "smart-trim">(() =>
+    sb.genre === "pov-explainer" || sb.genre === "pov-series" || editStyle === "microdrama"
+      ? "smart-trim"
+      : "full",
+  );
   const burnSubtitles =
     sb.burnSubtitles ??
     (sb.genre === "pov-series" ? false : sb.genre === "pov-explainer" ? true : isMicrodrama || isHybrid);
@@ -1545,8 +1550,9 @@ export default function AnimateStep({
   // - Cinema Serif vs Explainer Bold 2-4 word kinetic subtitles + 3s Smash-Cut Black Episode Title Card with synthesized bell/sub-hit!
   const runCinemaSession = async (sessionMode: "preview" | "export") => {
     const isExport = sessionMode === "export";
-    if (isExport && readyClips.length < 2) return;
-    if (!isExport && readyClips.length < 1) return;
+    const sessionClips = [...readyClips];
+    if (isExport && sessionClips.length < 2) return;
+    if (!isExport && sessionClips.length < 1) return;
     if (isExport && typeof MediaRecorder === "undefined") {
       setGlobalError("Browser ini tidak mendukung penggabungan video (MediaRecorder tidak tersedia).");
       return;
@@ -1567,7 +1573,7 @@ export default function AnimateStep({
       setMergingClips(true);
       setGlobalError("");
       setGlobalNotice(
-        `Menyiapkan ${readyClips.length}/${plans.length} klip Google Flow (Pro Cinema Merger · ${exportLabel})...`,
+        `Menyiapkan ${sessionClips.length}/${plans.length} klip Google Flow (Pro Cinema Merger · ${exportLabel})...`,
       );
     } else {
       setPreviewPlaying(true);
@@ -1621,8 +1627,9 @@ export default function AnimateStep({
     }
 
     // 1. SYNCHRONOUSLY inside user click gesture (0ms before any await!):
-    //    Create AudioContext + mount reusable in-viewport <video> slot(s) + gesture-prime!
-    //    On iOS/Safari WebKit exports, use 1 single <video> slot so a background .load() NEVER collides with active MediaRecorder hardware decoding!
+    //    Unlock AudioContext + mount reusable in-viewport <video> slot(s) kept MUTED!
+    //    Keeping <video> muted + playing pre-decoded AudioBuffers via WebAudio eliminates iOS WebKit's
+    //    ~15s user-gesture expiry & MediaElementAudioSourceNode src-swap freeze/skip bugs!
     const audioCtx = new AudioContext();
     void audioCtx.resume().catch(() => {});
 
@@ -1675,29 +1682,41 @@ export default function AnimateStep({
 
     type VideoSlot = {
       vid: HTMLVideoElement;
-      source: MediaElementAudioSourceNode;
+      source: MediaElementAudioSourceNode | null;
       gain: GainNode;
     };
 
     const createVideoSlot = (): VideoSlot => {
       const vid = document.createElement("video");
       vid.preload = "auto";
+      vid.muted = true;
+      vid.defaultMuted = true;
       vid.playsInline = true;
+      vid.setAttribute("muted", "");
       vid.setAttribute("playsinline", "");
       vid.setAttribute("webkit-playsinline", "");
       vid.crossOrigin = "anonymous";
       vid.style.cssText = "width:16px;height:16px;object-fit:cover;position:absolute;top:0;left:0;";
       stageHost.appendChild(vid);
-      const source = audioCtx.createMediaElementSource(vid);
       const gain = audioCtx.createGain();
       gain.gain.setValueAtTime(0.001, audioCtx.currentTime);
-      source.connect(gain);
       gain.connect(masterComp);
-      return { vid, source, gain };
+      return { vid, source: null, gain };
+    };
+
+    const ensureSlotElementAudio = (sl: VideoSlot) => {
+      if (sl.source) return;
+      try {
+        const src = audioCtx.createMediaElementSource(sl.vid);
+        src.connect(sl.gain);
+        sl.source = src;
+      } catch {
+        // ignore if already attached
+      }
     };
 
     const slots: VideoSlot[] = useSingleSlotSafe ? [createVideoSlot()] : [createVideoSlot(), createVideoSlot()];
-    const firstClipUrl = readyClips[0].state.blobUrl!;
+    const firstClipUrl = sessionClips[0].state.blobUrl!;
     for (const sl of slots) {
       sl.vid.muted = true;
       sl.vid.src = firstClipUrl;
@@ -1932,6 +1951,8 @@ export default function AnimateStep({
       });
     };
 
+    let usePreDecodedAudio = false;
+
     const loadClipIntoSlot = async (
       slot: VideoSlot,
       blobUrl: string,
@@ -1939,65 +1960,109 @@ export default function AnimateStep({
       clipNum: number,
     ): Promise<void> => {
       const vid = slot.vid;
+      vid.onended = null;
+      vid.onerror = null;
       vid.pause();
-      vid.muted = false;
+      vid.muted = usePreDecodedAudio;
       vid.src = blobUrl;
       await new Promise<void>((resolve, reject) => {
         let doneFlag = false;
         const finish = () => {
           if (doneFlag) return;
           doneFlag = true;
-          window.clearTimeout(timer);
+          window.clearTimeout(softTimer);
+          window.clearTimeout(hardTimer);
           vid.removeEventListener("loadeddata", onReady);
           vid.removeEventListener("canplay", onReady);
+          vid.removeEventListener("canplaythrough", onReady);
           vid.removeEventListener("error", onErr);
           resolve();
         };
         const onReady = () => {
-          if (vid.readyState >= 2 && vid.videoWidth > 0) finish();
+          if (vid.readyState >= 3 && vid.videoWidth > 0) finish();
         };
         const onErr = () => {
           if (doneFlag) return;
           doneFlag = true;
-          window.clearTimeout(timer);
+          window.clearTimeout(softTimer);
+          window.clearTimeout(hardTimer);
           vid.removeEventListener("loadeddata", onReady);
           vid.removeEventListener("canplay", onReady);
+          vid.removeEventListener("canplaythrough", onReady);
           vid.removeEventListener("error", onErr);
           reject(new Error(`Gagal memuat Klip ${clipNum} ke pemutar video.`));
         };
-        const timer = window.setTimeout(() => {
+        // Prefer readyState >= 3 (canplay) for instant frame advance, gracefully accept readyState >= 2 after 1.5s
+        const softTimer = window.setTimeout(() => {
+          if (vid.readyState >= 2 && vid.videoWidth > 0) finish();
+        }, 1500);
+        const hardTimer = window.setTimeout(() => {
           if (vid.readyState >= 2) finish();
           else onErr();
         }, 15_000);
         vid.addEventListener("loadeddata", onReady);
         vid.addEventListener("canplay", onReady);
+        vid.addEventListener("canplaythrough", onReady);
         vid.addEventListener("error", onErr);
         vid.load();
       });
       await safeSeekVideo(vid, seekSec, 2500);
+      if (seekSec <= 0.01 && (vid.currentTime || 0) > 0.05) {
+        await safeSeekVideo(vid, 0, 1500);
+      }
     };
 
     try {
       await audioCtx.resume().catch(() => {});
-      // Let synchronous gesture prime register briefly, then pause & unmute both slots
+      // Let synchronous gesture prime register briefly, then pause slots (kept muted by default!)
       await new Promise<void>((r) => window.setTimeout(r, 35));
       for (const sl of slots) {
         sl.vid.pause();
-        sl.vid.muted = false;
+        sl.vid.muted = true;
       }
 
       if (aborted) return;
 
       // 2. Sequentially probe each clip's exact duration (preload="metadata" only -> 0 hardware decoders held!)
       const probedDurations: number[] = [];
-      for (let i = 0; i < readyClips.length; i++) {
+      for (let i = 0; i < sessionClips.length; i++) {
         if (aborted) return;
-        const d = await probeVideoDuration(readyClips[i].state.blobUrl!, readyClips[i].plan.durationSec);
+        const d = await probeVideoDuration(sessionClips[i].state.blobUrl!, sessionClips[i].plan.durationSec);
         probedDurations.push(d);
       }
 
-      // Plan the exact cinema timeline (trims, dip-to-black ONLY on location shifts, L-cut overhangs, subtitles, auto-ducking)
-      const mergeInputs = readyClips.map(({ plan }, idx) => {
+      // 2b. Pre-decode every clip's native MP4 audio track into sample-accurate AudioBuffers!
+      //     This lets <video> stay permanently muted=true so iOS WebKit NEVER hits user-gesture expiry
+      //     or MediaElementAudioSourceNode src-swap freezes on Clip 2..N!
+      const decodedClipAudio: Array<AudioBuffer | null> = [];
+      for (let i = 0; i < sessionClips.length; i++) {
+        if (aborted) return;
+        if (isExport) {
+          setGlobalNotice(`Memproses audio & durasi klip ${i + 1}/${sessionClips.length}...`);
+        }
+        try {
+          const clipBlob = sessionClips[i].state.blob;
+          const rawBuf = clipBlob
+            ? await clipBlob.arrayBuffer()
+            : await fetch(sessionClips[i].state.blobUrl!).then((r) => r.arrayBuffer());
+          const decoded = rawBuf.byteLength > 0 ? await audioCtx.decodeAudioData(rawBuf.slice(0)) : null;
+          decodedClipAudio.push(decoded);
+        } catch {
+          decodedClipAudio.push(null);
+        }
+      }
+      usePreDecodedAudio = decodedClipAudio.some((b) => Boolean(b));
+      if (!usePreDecodedAudio) {
+        for (const sl of slots) {
+          ensureSlotElementAudio(sl);
+          sl.vid.muted = false;
+        }
+      }
+
+      const effectiveMergeEditStyle: EditStyle = mergeClipPacing === "full" ? "classic" : editStyle;
+
+      // Plan the exact cinema timeline (full untrimmed clips OR smart-trim/TTS-synced, dip-to-black, L-cut, subtitles)
+      const mergeInputs = sessionClips.map(({ plan }, idx) => {
         const segBase = segments.find((s) => s.id === plan.segmentId) ?? {
           id: plan.id,
           index: idx + 1,
@@ -2006,7 +2071,7 @@ export default function AnimateStep({
           scriptContent: "",
           targetPanels: 1,
         };
-        const nextPlan = idx < readyClips.length - 1 ? readyClips[idx + 1].plan : undefined;
+        const nextPlan = idx < sessionClips.length - 1 ? sessionClips[idx + 1].plan : undefined;
         const isLocationChangeAfter = Boolean(nextPlan && nextPlan.sameLocationAsPrev === false);
         const effectiveTransition: ShotTransition =
           !enableDipBlack && (segBase.transitionOut === "dip-black" || isLocationChangeAfter)
@@ -2014,17 +2079,18 @@ export default function AnimateStep({
             : !enableLCut && segBase.transitionOut === "l-cut"
               ? "cut"
               : segBase.transitionOut ?? (isLocationChangeAfter && enableDipBlack ? "dip-black" : enableLCut && (plan.voWords ?? 0) > 0 ? "l-cut" : "cut");
+        const srcDur = probedDurations[idx] || plan.durationSec;
 
         return {
           id: plan.id,
           segment: {
             ...segBase,
             shotType: segBase.shotType ?? plan.shotType,
-            durationSec: segBase.durationSec ?? plan.targetTrimSec,
+            durationSec: mergeClipPacing === "full" ? srcDur : segBase.durationSec ?? plan.targetTrimSec,
             transitionOut: effectiveTransition,
             lCutTailSec: enableLCut ? segBase.lCutTailSec ?? plan.lCutTailSec : 0,
           },
-          sourceDurationSec: probedDurations[idx] || plan.durationSec,
+          sourceDurationSec: srcDur,
           isLocationChangeAfter: enableDipBlack && isLocationChangeAfter,
         };
       });
@@ -2034,7 +2100,7 @@ export default function AnimateStep({
       const effectiveExternalTts = useExternalTts || hasMasterVoAudio || hasAnySegVoAudio;
 
       const timeline = planMicrodramaMergeTimeline(mergeInputs, {
-        editStyle,
+        editStyle: effectiveMergeEditStyle,
         dipDurationSec: 0.25,
         subtitleStyle,
         endCardStyle,
@@ -2052,8 +2118,8 @@ export default function AnimateStep({
           decodedMasterVo = null;
         }
       } else if (hasAnySegVoAudio) {
-        for (let i = 0; i < readyClips.length; i++) {
-          const segId = readyClips[i].plan.segmentId;
+        for (let i = 0; i < sessionClips.length; i++) {
+          const segId = sessionClips[i].plan.segmentId;
           const rawBuf = segId ? segVoBuffersRef.current[segId] : undefined;
           if (segId && rawBuf) {
             try {
@@ -2067,7 +2133,7 @@ export default function AnimateStep({
       }
 
       // Preload Clip 0 into Slot 0 (and Clip 1 into Slot 1 if present) before starting recorder!
-      await loadClipIntoSlot(slots[0], readyClips[0].state.blobUrl!, timeline.clips[0]?.trimStartSec ?? 0, 1);
+      await loadClipIntoSlot(slots[0], sessionClips[0].state.blobUrl!, timeline.clips[0]?.trimStartSec ?? 0, 1);
       if (aborted) return;
 
       const slotTailDone: Promise<void>[] = slots.map(() => Promise.resolve());
@@ -2075,7 +2141,7 @@ export default function AnimateStep({
       if (slots.length >= 2 && timeline.clips.length >= 2) {
         slotPreloadPromise[1] = loadClipIntoSlot(
           slots[1],
-          readyClips[1].state.blobUrl!,
+          sessionClips[1].state.blobUrl!,
           timeline.clips[1].trimStartSec,
           2,
         );
@@ -2219,8 +2285,8 @@ export default function AnimateStep({
         recorder.start(isMp4 ? 1000 : 500);
       }
 
-      // 4. Play clips sequentially through the reusable slot pool with TTS mixing, foley auto-ducking & anti-stall watchdog
-      const fadeSec = 0.055;
+      // 4. Play clips sequentially through the reusable slot pool with decoupled AudioBuffer sync, TTS mixing & zero-skip clock
+      const fadeSec = 0.045;
       let lastGlobalTime = 0;
       let lastClipElapsed = 0;
       for (let i = 0; i < timeline.clips.length; i++) {
@@ -2238,16 +2304,18 @@ export default function AnimateStep({
         const tClip = timeline.clips[i];
         const prevClip = i > 0 ? timeline.clips[i - 1] : undefined;
         const isLast = i === timeline.clips.length - 1;
-        const clipSegId = readyClips[i].plan.segmentId;
+        const clipSegId = sessionClips[i].plan.segmentId;
         const clipTtsBuffer = !decodedMasterVo && clipSegId ? decodedSegVoMap.get(clipSegId) ?? null : null;
+        const clipNativeBuffer = usePreDecodedAudio ? decodedClipAudio[i] ?? null : null;
+        const canRunLCut = usePreDecodedAudio ? Boolean(clipNativeBuffer) : slots.length >= 2;
 
         if (isExport) {
           setGlobalNotice(
-            `Menggabungkan shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${clipTtsBuffer ? " · TTS" : ""}${tClip.lCutAudioOverhangSec > 0 && slots.length >= 2 ? " · L-Cut" : ""}${tClip.dipBlackOutSec > 0 ? " · Dip Hitam" : ""})...`,
+            `Menggabungkan shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${clipTtsBuffer ? " · TTS" : ""}${tClip.lCutAudioOverhangSec > 0 && canRunLCut ? " · L-Cut" : ""}${tClip.dipBlackOutSec > 0 ? " · Dip Hitam" : ""})...`,
           );
         } else {
           setPreviewStatus(
-            `Preview Shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${clipTtsBuffer ? " · TTS" : ""}${tClip.lCutAudioOverhangSec > 0 && slots.length >= 2 ? " · L-Cut" : ""})`,
+            `Preview Shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${clipTtsBuffer ? " · TTS" : ""}${tClip.lCutAudioOverhangSec > 0 && canRunLCut ? " · L-Cut" : ""})`,
           );
         }
 
@@ -2257,14 +2325,14 @@ export default function AnimateStep({
           slotPreloadPromise[slotIdx] = null;
         } else if (i > 0) {
           await slotTailDone[slotIdx];
-          await loadClipIntoSlot(activeSlot, readyClips[i].state.blobUrl!, tClip.trimStartSec, i + 1);
+          await loadClipIntoSlot(activeSlot, sessionClips[i].state.blobUrl!, tClip.trimStartSec, i + 1);
         }
         if (aborted || recorderErr) break;
 
         // Kick off background preload of Clip i+1 into the OTHER slot ONLY in 2-slot mode (never on single-slot WebKit safe export!)
         if (slots.length >= 2 && i + 1 < timeline.clips.length && !slotPreloadPromise[nextSlotIdx]) {
           const nextIdx = i + 1;
-          const nextBlobUrl = readyClips[nextIdx].state.blobUrl!;
+          const nextBlobUrl = sessionClips[nextIdx].state.blobUrl!;
           const nextSeek = timeline.clips[nextIdx].trimStartSec;
           slotPreloadPromise[nextSlotIdx] = slotTailDone[nextSlotIdx].then(() => {
             if (aborted) return;
@@ -2274,6 +2342,7 @@ export default function AnimateStep({
 
         const video = activeSlot.vid;
         const gain = activeSlot.gain;
+        video.muted = usePreDecodedAudio;
 
         // Paint fresh clean frame of THIS clip into rawVideoCanvas before starting playback (never stale previous clip!)
         hasCleanFrame = false;
@@ -2284,12 +2353,14 @@ export default function AnimateStep({
         const foleyBaseGain = hasExternalVoiceOnClip ? 0.45 : decodedMasterVo || decodedSegVoMap.size > 0 ? 0.9 : 1.0;
 
         const now = audioCtx.currentTime;
-        gain.gain.cancelScheduledValues(now);
-        if (i > 0) {
-          gain.gain.setValueAtTime(0.001, now);
-          gain.gain.linearRampToValueAtTime(foleyBaseGain, now + fadeSec);
-        } else {
-          gain.gain.setValueAtTime(foleyBaseGain, now);
+        if (!usePreDecodedAudio) {
+          gain.gain.cancelScheduledValues(now);
+          if (i > 0) {
+            gain.gain.setValueAtTime(0.001, now);
+            gain.gain.linearRampToValueAtTime(foleyBaseGain, now + fadeSec);
+          } else {
+            gain.gain.setValueAtTime(foleyBaseGain, now);
+          }
         }
 
         // Optional pre-Smash-Cut sub-bass tension riser in the last 2.2s of the final shot!
@@ -2321,17 +2392,76 @@ export default function AnimateStep({
         }
 
         let activeClipTtsSrc: AudioBufferSourceNode | null = null;
+        let activeClipNativeSrc: AudioBufferSourceNode | null = null;
+        let activeClipNativeGain: GainNode | null = null;
 
         await new Promise<void>((resolve, reject) => {
           let raf = 0;
+          let backupInterval = 0;
           let finished = false;
+          let audioStarted = false;
           let startedPerf = performance.now();
           let lastUiTick = 0;
+          let lastPaintPerf = 0;
           let lastMediaElapsed = 0;
           let lastAdvancePerf = performance.now();
           let stallKickCount = 0;
           const dipInHalf = prevClip && prevClip.dipBlackOutSec > 0 ? prevClip.dipBlackOutSec / 2 : 0;
           const dipOutHalf = tClip.dipBlackOutSec > 0 ? tClip.dipBlackOutSec / 2 : 0;
+
+          const startClipAudio = (mediaOffsetSec: number) => {
+            if (audioStarted || finished || aborted) return;
+            audioStarted = true;
+            const tStart = audioCtx.currentTime;
+
+            if (usePreDecodedAudio && clipNativeBuffer) {
+              try {
+                const nSrc = audioCtx.createBufferSource();
+                const nGain = audioCtx.createGain();
+                nSrc.buffer = clipNativeBuffer;
+                const safeOffset = Math.max(0, Math.min(Math.max(0, clipNativeBuffer.duration - 0.05), mediaOffsetSec));
+                const maxRemain = Math.max(0.05, clipNativeBuffer.duration - safeOffset);
+                const overhang = !isLast && tClip.lCutAudioOverhangSec > 0.05 ? tClip.lCutAudioOverhangSec : 0;
+                const playSpan = Math.min(maxRemain, tClip.playDurationSec + overhang + 0.25);
+                if (i > 0) {
+                  nGain.gain.setValueAtTime(0.001, tStart);
+                  nGain.gain.linearRampToValueAtTime(foleyBaseGain, tStart + fadeSec);
+                } else {
+                  nGain.gain.setValueAtTime(foleyBaseGain, tStart);
+                }
+                nSrc.connect(nGain);
+                nGain.connect(masterComp);
+                nSrc.start(tStart, safeOffset, playSpan);
+                activeClipNativeSrc = nSrc;
+                activeClipNativeGain = nGain;
+                bgmStopCallbacks.push(() => {
+                  try {
+                    nSrc.stop();
+                    nSrc.disconnect();
+                    nGain.disconnect();
+                  } catch {
+                    // ignore
+                  }
+                });
+              } catch {
+                // non-fatal
+              }
+            }
+
+            if (clipTtsBuffer) {
+              const ttsSrc = audioCtx.createBufferSource();
+              ttsSrc.buffer = clipTtsBuffer;
+              ttsSrc.connect(narrationGain);
+              ttsSrc.start(tStart);
+              activeClipTtsSrc = ttsSrc;
+              const targetGain = activeClipNativeGain ?? gain;
+              const liftAt = tStart + Math.min(clipTtsBuffer.duration, tClip.playDurationSec);
+              if (clipTtsBuffer.duration + 0.15 < tClip.playDurationSec) {
+                targetGain.gain.setValueAtTime(0.45, liftAt);
+                targetGain.gain.linearRampToValueAtTime(0.9, liftAt + 0.22);
+              }
+            }
+          };
 
           const stopClipTts = () => {
             if (!activeClipTtsSrc) return;
@@ -2348,12 +2478,58 @@ export default function AnimateStep({
             if (finished) return;
             finished = true;
             cancelAnimationFrame(raf);
+            if (backupInterval) window.clearInterval(backupInterval);
             video.onended = null;
             video.onerror = null;
             stopClipTts();
 
-            if (!aborted && keepAudioForLCut && slots.length >= 2 && tClip.lCutAudioOverhangSec > 0.05 && !isLast) {
-              // REAL L-CUT: visual cuts immediately to next shot while this clip's dialogue tail smoothly finishes underneath!
+            if (usePreDecodedAudio) {
+              try {
+                video.pause();
+              } catch {
+                // ignore
+              }
+              slotTailDone[slotIdx] = Promise.resolve();
+              if (activeClipNativeSrc && activeClipNativeGain) {
+                const srcToStop = activeClipNativeSrc;
+                const gainToFade = activeClipNativeGain;
+                const tNow = audioCtx.currentTime;
+                gainToFade.gain.cancelScheduledValues(tNow);
+                if (!aborted && keepAudioForLCut && tClip.lCutAudioOverhangSec > 0.05 && !isLast) {
+                  const overhang = tClip.lCutAudioOverhangSec;
+                  gainToFade.gain.setValueAtTime(Math.max(0.01, gainToFade.gain.value), tNow);
+                  gainToFade.gain.setValueAtTime(
+                    Math.max(0.01, gainToFade.gain.value),
+                    tNow + Math.max(0.05, overhang - 0.14),
+                  );
+                  gainToFade.gain.linearRampToValueAtTime(0.001, tNow + overhang);
+                  const timer = window.setTimeout(() => {
+                    try {
+                      srcToStop.stop();
+                      srcToStop.disconnect();
+                      gainToFade.disconnect();
+                    } catch {
+                      // ignore
+                    }
+                  }, Math.round((overhang + 0.08) * 1000));
+                  activeLCutTimers.push(timer);
+                } else {
+                  gainToFade.gain.setValueAtTime(Math.max(0.001, gainToFade.gain.value), tNow);
+                  gainToFade.gain.linearRampToValueAtTime(0.001, tNow + 0.035);
+                  const timer = window.setTimeout(() => {
+                    try {
+                      srcToStop.stop();
+                      srcToStop.disconnect();
+                      gainToFade.disconnect();
+                    } catch {
+                      // ignore
+                    }
+                  }, 55);
+                  activeLCutTimers.push(timer);
+                }
+              }
+            } else if (!aborted && keepAudioForLCut && slots.length >= 2 && tClip.lCutAudioOverhangSec > 0.05 && !isLast) {
+              // REAL L-CUT fallback for MediaElementAudioSourceNode
               const overhang = tClip.lCutAudioOverhangSec;
               const tNow = audioCtx.currentTime;
               gain.gain.cancelScheduledValues(tNow);
@@ -2390,37 +2566,57 @@ export default function AnimateStep({
           activeAbortClip = () => finishVisualClip(false);
           let hasAdvancedOnce = false;
 
-          const drawLoop = () => {
+          const stepFrame = () => {
             if (finished || aborted || recorderErr) {
               finishVisualClip(false);
               return;
             }
             const perfNow = performance.now();
+            if (perfNow - lastPaintPerf < 24) return;
+            lastPaintPerf = perfNow;
+
             const mediaElapsed = Number.isFinite(video.currentTime)
               ? Math.max(0, video.currentTime - tClip.trimStartSec)
               : 0;
 
-            if (mediaElapsed > lastMediaElapsed + 0.015) {
+            if (mediaElapsed > lastMediaElapsed + 0.01) {
               if (!hasAdvancedOnce) {
                 hasAdvancedOnce = true;
                 startedPerf = perfNow - mediaElapsed * 1000;
+                startClipAudio(video.currentTime);
               }
               lastMediaElapsed = mediaElapsed;
               lastAdvancePerf = perfNow;
-            } else if (perfNow - lastAdvancePerf > 450 && stallKickCount < 2 && !video.ended) {
-              stallKickCount += 1;
-              void video.play().catch(() => {});
+            } else {
+              const stalledMsNow = perfNow - lastAdvancePerf;
+              // If audio hasn't started after 220ms and decoder is warm, start audio right away
+              if (!audioStarted && stalledMsNow > 220 && video.readyState >= 2) {
+                startClipAudio(tClip.trimStartSec);
+              }
+              if (stalledMsNow > 900 && stallKickCount < 4 && !video.ended) {
+                stallKickCount += 1;
+                lastAdvancePerf = perfNow - 400;
+                try {
+                  if (stallKickCount === 2 && Number.isFinite(video.currentTime)) {
+                    video.currentTime = Math.min(
+                      Math.max(0, (video.duration || tClip.playDurationSec) - 0.1),
+                      video.currentTime + 0.03,
+                    );
+                  }
+                } catch {
+                  // ignore
+                }
+                void video.play().catch(() => {});
+              }
             }
-            const perfElapsed = (perfNow - startedPerf) / 1000;
 
-            // Anti-stall watchdog: lock to media clock when advancing smoothly, fall back to wall clock if WebKit stalls a frame
+            const perfElapsed = (perfNow - startedPerf) / 1000;
             const stalledMs = perfNow - lastAdvancePerf;
-            const elapsed =
-              stalledMs > 900
-                ? Math.max(mediaElapsed, perfElapsed)
-                : mediaElapsed > 0.02
-                  ? mediaElapsed
-                  : perfElapsed;
+
+            // ZERO-SKIP CLOCK: always lock to actual decoded video.currentTime (mediaElapsed)!
+            // Never let startup buffering or brief stutters jump ahead by wall-clock and skip a clip!
+            const hardStalled = stalledMs > 6000;
+            const elapsed = hardStalled ? Math.max(mediaElapsed, perfElapsed) : mediaElapsed;
             const globalTime = tClip.timelineStartSec + Math.min(elapsed, tClip.playDurationSec);
             lastGlobalTime = globalTime;
             lastClipElapsed = elapsed;
@@ -2442,14 +2638,35 @@ export default function AnimateStep({
 
             compositeFrame(video, globalTime, timeline.subtitles, dipAlpha, isLast, elapsed);
 
-            if (elapsed >= tClip.playDurationSec || perfElapsed >= tClip.playDurationSec + 2.5 || video.ended) {
-              finishVisualClip(!video.ended && slots.length >= 2 && tClip.lCutAudioOverhangSec > 0.05);
-              return;
+            const reachedTarget = hasAdvancedOnce && elapsed >= tClip.playDurationSec - 0.02;
+            const reachedRealEnd =
+              hasAdvancedOnce &&
+              video.ended &&
+              (mediaElapsed >= Math.min(0.4, tClip.playDurationSec * 0.4) ||
+                (Number.isFinite(video.duration) && video.currentTime >= video.duration - 0.15));
+            const exceededHardTimeout = hardStalled && perfElapsed >= tClip.playDurationSec + 6.0;
+
+            if (reachedTarget || reachedRealEnd || exceededHardTimeout) {
+              finishVisualClip(!video.ended && canRunLCut && tClip.lCutAudioOverhangSec > 0.05);
             }
-            raf = requestAnimationFrame(drawLoop);
+          };
+
+          const drawLoop = () => {
+            if (finished) return;
+            stepFrame();
+            if (!finished) {
+              raf = requestAnimationFrame(drawLoop);
+            }
           };
 
           video.onended = () => {
+            // Guard against stale frame-0 ended events on reused video slots!
+            const curElapsed = Number.isFinite(video.currentTime)
+              ? Math.max(0, video.currentTime - tClip.trimStartSec)
+              : 0;
+            if (!hasAdvancedOnce && curElapsed < 0.25 && tClip.playDurationSec > 1.0) {
+              return;
+            }
             compositeFrame(video, tClip.timelineStartSec + tClip.playDurationSec, timeline.subtitles, 0, isLast, tClip.playDurationSec);
             finishVisualClip(false);
           };
@@ -2464,22 +2681,15 @@ export default function AnimateStep({
               if (finished || aborted) return;
               startedPerf = performance.now();
               lastAdvancePerf = startedPerf;
-              // Start this clip's synced TTS audio right as the shot starts + lift Veo foley cleanly once TTS ends!
-              if (clipTtsBuffer) {
-                const ttsSrc = audioCtx.createBufferSource();
-                ttsSrc.buffer = clipTtsBuffer;
-                ttsSrc.connect(narrationGain);
-                const tStart = audioCtx.currentTime;
-                ttsSrc.start(tStart);
-                activeClipTtsSrc = ttsSrc;
-                const liftAt = tStart + Math.min(clipTtsBuffer.duration, tClip.playDurationSec);
-                if (clipTtsBuffer.duration + 0.15 < tClip.playDurationSec) {
-                  gain.gain.setValueAtTime(0.45, liftAt);
-                  gain.gain.linearRampToValueAtTime(0.9, liftAt + 0.22);
-                }
-              }
               compositeFrame(video, tClip.timelineStartSec, timeline.subtitles, dipInHalf > 0 ? 1 : 0, isLast, 0);
+              if (video.readyState >= 3) {
+                startClipAudio(video.currentTime || tClip.trimStartSec);
+              }
               raf = requestAnimationFrame(drawLoop);
+              // Backup 25fps interval pump during export so brief mobile rAF throttling never skips frames/clips!
+              if (isExport) {
+                backupInterval = window.setInterval(stepFrame, 40);
+              }
             })
             .catch((err) => {
               finishVisualClip(false);
@@ -2630,7 +2840,7 @@ export default function AnimateStep({
           (project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen") +
           `-cinema.${isMp4 ? "mp4" : "webm"}`;
         downloadBlob(mergedBlob, slug);
-        const missingCount = Math.max(0, plans.length - readyClips.length);
+        const missingCount = Math.max(0, plans.length - sessionClips.length);
         const isTruncated =
           verifiedDurSec > 0 && timeline.totalDurationSec >= 6 && verifiedDurSec < timeline.totalDurationSec * 0.82;
         if (isTruncated) {
@@ -2667,7 +2877,7 @@ export default function AnimateStep({
           sl.vid.pause();
           sl.vid.removeAttribute("src");
           sl.vid.load();
-          sl.source.disconnect();
+          sl.source?.disconnect();
           sl.gain.disconnect();
         } catch {
           // ignore
@@ -3052,7 +3262,8 @@ export default function AnimateStep({
               {/* Collapsible Pro Cinema Finishing Options (Zero Clutter!) */}
               <details className="subtleDetails">
                 <summary>
-                  Finishing &amp; Ekspor · {exportQuality === "auto" ? "Auto 720p/1080p" : exportQuality} ·{" "}
+                  Finishing &amp; Ekspor · {mergeClipPacing === "full" ? "Utuh Penuh" : "Potong Cepat"} ·{" "}
+                  {exportQuality === "auto" ? "Auto 720p/1080p" : exportQuality} ·{" "}
                   {bgmMode === "none" ? "Tanpa BGM" : bgmMode === "upload" ? "BGM Kustom" : "Ambient"} ·{" "}
                   {burnSubtitles ? "Sub ON" : "Sub OFF"}
                   {masterVoName || segVoCount > 0 ? " · VO TTS" : ""}
@@ -3060,6 +3271,19 @@ export default function AnimateStep({
 
                 <div className="subtleDetailsBody" style={{ gap: 10 }}>
                   <div className="compactSubGrid">
+                    <div className="fieldGroup">
+                      <label className="fieldLabel">Durasi Klip</label>
+                      <select
+                        className="select inputSm"
+                        value={mergeClipPacing}
+                        disabled={mergingClips}
+                        onChange={(e) => setMergeClipPacing(e.target.value as "full" | "smart-trim")}
+                      >
+                        <option value="full">Utuh Penuh (Anti-Terpotong)</option>
+                        <option value="smart-trim">Potong Ritme Cepat / TTS</option>
+                      </select>
+                    </div>
+
                     <div className="fieldGroup">
                       <label className="fieldLabel">Ekspor</label>
                       <select
