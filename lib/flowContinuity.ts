@@ -22,7 +22,7 @@ import {
   defaultSubtitleStyleForGenre,
   defaultVoAudioModeForGenre,
 } from "./audioUtils.ts";
-import { uid } from "./presets.ts";
+import { adaptCharacterDescForMedium, detectVisualMedium, uid } from "./presets.ts";
 import { FLOW_POLICY_DIRECTOR_RULES_EN, sanitizePromptForFlowPolicy } from "./policyGuard.ts";
 
 export function resolveVoAudioMode(
@@ -1253,20 +1253,27 @@ export function buildContinuityCast(assets: StoryAsset[]): ContinuityCastMember[
     .map((a) => ({ name: a.name.trim(), look: clipClean(a.visualDesc || a.roleInScript || "", 55) }));
 }
 
-const ILLUSTRATED_STYLE_RE =
-  /\b(anime|cel[- ]?shad|comic|webtoon|editorial|illustration|watercolor|gouache|2d|lineart|hand[- ]?painted)\b/i;
-
 /** Compact global film bible repeated verbatim across clips without crowding out scene action. */
 export function buildContinuityBible(sb: StoryboardData, opts?: { omitCast?: boolean }): string {
+  const medium = detectVisualMedium(sb.visualStyle);
   const cast = opts?.omitCast ? [] : buildContinuityCast(sb.assets ?? []);
   const castText = cast.length
-    ? cast.map((c) => `${c.name}${c.look ? ` (${c.look})` : ""}`).join("; ")
+    ? cast
+        .map((c) => {
+          const look = c.look ? adaptCharacterDescForMedium(c.look, sb.visualStyle) : "";
+          return `${c.name}${look ? ` (${look})` : ""}`;
+        })
+        .join("; ")
     : "";
-  const styleText = clipClean(sb.visualStyle || "cinematic", 90);
-  const isIllustrated = ILLUSTRATED_STYLE_RE.test(styleText);
-  const mediumLock = isIllustrated
-    ? "consistent linework, shading, color palette & lighting"
-    : "35mm lens, identical lighting & color grade";
+  const styleText = clipClean(sb.visualStyle || "cinematic", medium === "clay-stopmotion" ? 130 : 90);
+  const mediumLock =
+    medium === "clay-stopmotion"
+      ? "handcrafted matte plasticine claymation puppet figures ONLY (NEVER live-action human actors or realistic skin)"
+      : medium === "miniature-diorama"
+        ? "tactile miniature diorama & stylized figures ONLY (NEVER live-action actors)"
+        : medium === "illustrated-2d"
+          ? "consistent linework, shading, color palette & lighting"
+          : "35mm lens, identical lighting & color grade";
   const parts = [
     `CONTINUITY LOCK: ${styleText}, ${sb.aspectRatio === "9:16" ? "9:16 vertical" : "16:9 widescreen"}, ${mediumLock}.`,
     sb.genre === "history" ? "Strict historical period accuracy, zero modern anachronisms." : "",
@@ -1392,6 +1399,7 @@ export function buildFlowIngredientsPrompt(params: {
   const shotMeta = segment.shotType && isValidShotType(segment.shotType) ? SHOT_TYPE_CATALOG[segment.shotType] : undefined;
   const faceFreeInsert = Boolean(shotMeta && !shotMeta.faceVisible);
   const charIngredients = ingredients.filter((ing) => ing.category === "character");
+  const visualMedium = detectVisualMedium(sb.visualStyle);
   const castLookLocks = faceFreeInsert
     ? ""
     : (
@@ -1402,39 +1410,75 @@ export function buildFlowIngredientsPrompt(params: {
               .map((c) => ({ name: c.name, look: clipClean(c.look, 74) }))
       )
         .filter((c) => c.name && c.look)
-        .map((c) => `${c.name} (${c.look})`)
+        .map((c) => `${c.name} (${adaptCharacterDescForMedium(c.look, sb.visualStyle)})`)
         .join("; ");
 
   const isMultiShot = Boolean(segment.multiShotBeats && durationSec >= 6);
+  const isPovGenre = isSecondPersonPovGenre(sb.genre);
+  const mediumFrontLock =
+    visualMedium === "clay-stopmotion"
+      ? " STRICT CLAYMATION LOCK: 100% handcrafted matte plasticine clay stop-motion puppet figurines ONLY (sculpted clay faces, clay hands, subtle fingerprint texture, miniature knit/felt clothes — NEVER morph into real live-action humans)."
+      : visualMedium === "illustrated-2d"
+        ? " Keep stylized animated/illustrated medium (no live-action)."
+        : visualMedium === "miniature-diorama"
+          ? " Keep tactile miniature diorama scale & stylized figures (no full-size live-action humans)."
+          : "";
+  const relayCameraCue = (type?: ShotType): string => {
+    switch (type) {
+      case "insert-macro":
+        return "Smooth continuous camera push-in directly from the attached starting frame toward the tactile hand/prop/mechanism detail (ZERO jump cut, ZERO angle reset).";
+      case "establishing-aerial":
+        return "Smooth continuous camera pull-back or slow crane glide directly from the attached starting frame to reveal the broader evolving stage/room (ZERO jump cut).";
+      case "tracking-action":
+        return "Smooth continuous tracking camera glide directly from the attached starting frame following the next physical movement (ZERO jump cut).";
+      case "reaction-cu":
+        return "Smooth continuous camera push-in directly from the attached starting frame onto the subject's silent expression (ZERO jump cut).";
+      case "end-hook":
+        return "Slow deliberate continuous push-in directly from the attached starting frame holding peak cliffhanger tension (ZERO jump cut).";
+      default:
+        return "Smooth continuous camera motion evolving directly from the exact attached starting frame (ZERO jump cut, ZERO scene reset).";
+    }
+  };
   const shotFramingPrefix = shotMeta
     ? isMultiShot
       ? `Multi-shot mini-scene (${durationSec}s, 2 clean speaker-locked shot-reverse-shot cuts, identical faces, outfits & lighting across cuts): `
-      : `Shot grammar (${shotMeta.id}): ${shotMeta.cameraDirective}. `
+      : deliveryMode === "relay-frame"
+        ? `${relayCameraCue(shotMeta.id)} `
+        : `Shot grammar (${shotMeta.id}): ${shotMeta.cameraDirective}. `
     : "";
 
+  const identityNoun =
+    visualMedium === "clay-stopmotion"
+      ? "identical sculpted matte clay puppet faces, miniature outfits, stop-motion set, lighting & claymation style"
+      : "identical faces, outfits, stage/room, lighting & style";
+
   if (deliveryMode === "relay-frame") {
-    const startCue = hasDirectedShot && clean(shot?.startPose)
-      ? ` (${clean(shot!.startPose).replace(/\.$/, "")})`
+    const startCueText =
+      (hasDirectedShot && clean(shot?.startPose)) ||
+      (prevSegment?.flowShot?.endPose ? clean(prevSegment.flowShot.endPose) : "");
+    const startCue = startCueText ? ` (${startCueText.replace(/\.$/, "")})` : "";
+    const povStageLock = isPovGenre
+      ? " Preserve every previously built layer, object position, material texture, lighting & camera continuity from the attached starting frame while smoothly evolving only the next physical change."
       : "";
     lines.push(
-      `Continue seamlessly in ${isMultiShot ? `a cohesive ${durationSec}-second multi-shot sequence` : `one unbroken ${durationSec}-second shot`} from the attached starting frame${startCue}, identical faces, outfits, room, lighting & style.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
+      `Continue seamlessly in ${isMultiShot ? `a cohesive ${durationSec}-second multi-shot sequence` : `one unbroken ${durationSec}-second shot`} from the attached final frame of the previous clip${startCue}, ${identityNoun}.${mediumFrontLock}${povStageLock}${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
     );
   } else if (ingredients.length > 0) {
     const refNames = ingredients
       .map((ing) => `${CATEGORY_EN[ing.category] || "Ref"}: ${ing.name}`)
       .join(", ");
     lines.push(
-      `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${refNames}) in ${isMultiShot ? `a cohesive ${durationSec}-second multi-shot mini-scene` : `one unbroken ${durationSec}-second shot`}.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
+      `Use the ${ingredients.length} attached ingredient reference image${ingredients.length > 1 ? "s" : ""} (${refNames}) in ${isMultiShot ? `a cohesive ${durationSec}-second multi-shot mini-scene` : `one unbroken ${durationSec}-second shot`}.${mediumFrontLock}${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
     );
   } else {
     lines.push(
-      `Render ${isMultiShot ? `a cohesive ${durationSec}-second multi-shot mini-scene` : `one unbroken ${durationSec}-second shot`} with identical faces, outfits, and lighting.${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
+      `Render ${isMultiShot ? `a cohesive ${durationSec}-second multi-shot mini-scene` : `one unbroken ${durationSec}-second shot`} with ${identityNoun}.${mediumFrontLock}${shotFramingPrefix ? ` ${shotFramingPrefix.trim()}` : ""}${castLookLocks ? ` Character lock: ${castLookLocks}.` : ""}`,
     );
   }
 
   // 2. Scene bridge + Front-loaded single-take physical choreography (continuous living motion, zero frozen posing!)
   if (hasDirectedShot && shot) {
-    if (prevSegment && !isSameLocation(prevSegment, segment)) {
+    if (prevSegment && deliveryMode !== "relay-frame" && !isSameLocation(prevSegment, segment) && sb.genre !== "pov-explainer") {
       lines.push(
         `Continuity from previous clip: identical faces, outfits, and art style entering ${location || segment.title}.`,
       );
@@ -1456,8 +1500,8 @@ export function buildFlowIngredientsPrompt(params: {
         ? clipClean(prevSegment.flowShot.endPose, 110)
         : clipClean(buildVisualBeats(prevSegment, 2).slice(-1)[0] || prevSegment.title, 100);
       lines.push(
-        isSameLocation(prevSegment, segment)
-          ? `Direct continuation: this clip starts at the exact moment the previous clip ended (${prevAnchor}), same room, lighting, positions, and outfits.`
+        deliveryMode === "relay-frame" || sb.genre === "pov-explainer" || isSameLocation(prevSegment, segment)
+          ? `Direct continuation: this clip starts at the exact moment and visual state where the previous clip ended (${prevAnchor}), preserving all existing layers, room, lighting, positions, and outfits.`
           : `Continuity from previous clip: keep identical faces, outfits, and art style as the story moves into ${location || segment.title}.`,
       );
     }
@@ -1522,8 +1566,16 @@ export function buildFlowIngredientsPrompt(params: {
   const ttsNoSpeechGuard = useExternalTts
     ? ", spoken dialogue, lip movement, talking mouth"
     : "";
+  const mediumAvoidGuard =
+    visualMedium === "clay-stopmotion"
+      ? ", real live-action human actors, photorealistic human skin, realistic human faces, realistic pores, live-action footage, morphing clay puppets into real people"
+      : visualMedium === "illustrated-2d"
+        ? ", live-action footage, real human actors, photorealistic photography"
+        : visualMedium === "miniature-diorama"
+          ? ", full-size live-action human actors, realistic human skin"
+          : "";
   lines.push(
-    `Clip ${segment.index}/${total} (${arcRoleForSegment(segment.index, total, sb.genre)}). ${buildContinuityBible(sb)} Avoid: unrelated location changes, jump cuts, background music, voice switching, art style shifts, frozen staring, extra characters, outfit/face morphing, on-screen text, subtitles${ttsNoSpeechGuard}${historyGuard}.`,
+    `Clip ${segment.index}/${total} (${arcRoleForSegment(segment.index, total, sb.genre)}). ${buildContinuityBible(sb)} Avoid: unrelated location changes, jump cuts, background music, voice switching, art style shifts, frozen staring, extra characters, outfit/face morphing, on-screen text, subtitles${ttsNoSpeechGuard}${mediumAvoidGuard}${historyGuard}.`,
   );
 
   return sanitizePromptForFlowPolicy(lines.join(" "), { kind: "video" }).prompt;
@@ -1551,6 +1603,7 @@ export function buildFlowDirectorPromptsPrompt(params: {
   const isPovSeries = params.sb.genre === "pov-series";
   const isPovGenre = isPovExplainer || isPovSeries;
   const useExternalTts = resolveVoAudioMode(params.sb) === "tts-external";
+  const directorMedium = detectVisualMedium(params.sb.visualStyle);
   const assetsList = (params.sb.assets ?? [])
     .map((a) => {
       const p = a.anchorProfile;
@@ -1563,7 +1616,10 @@ export function buildFlowDirectorPromptsPrompt(params: {
               .filter(Boolean)
               .join("; ")
           : "";
-      return `- [${a.category.toUpperCase()}${a.isAnchor ? " ANCHOR" : ""}] ${a.name}: ${clip(a.visualDesc || a.roleInScript, 150)}${traits ? ` | Living traits: ${traits}` : ""}`;
+      const rawDesc = a.visualDesc || a.roleInScript;
+      const descForDirector =
+        a.category === "character" ? adaptCharacterDescForMedium(rawDesc, params.sb.visualStyle) : rawDesc;
+      return `- [${a.category.toUpperCase()}${a.isAnchor ? " ANCHOR" : ""}] ${a.name}: ${clip(descForDirector, 165)}${traits ? ` | Living traits: ${traits}` : ""}`;
     })
     .join("\n");
   const segList = params.segments
@@ -1574,8 +1630,9 @@ export function buildFlowDirectorPromptsPrompt(params: {
       const sameAsPrevBatch =
         idx === 0 &&
         Boolean(params.previousBatchEndPose) &&
-        Boolean(params.previousBatchLocationHint) &&
-        isSameLocationHint(params.previousBatchLocationHint, s.locationHint);
+        (isPovExplainer ||
+          (Boolean(params.previousBatchLocationHint) &&
+            isSameLocationHint(params.previousBatchLocationHint, s.locationHint)));
       const prevInBatch = idx > 0 ? params.segments[idx - 1] : undefined;
       const prevWasFaceFree = Boolean(
         prevInBatch?.shotType && isValidShotType(prevInBatch.shotType) && !SHOT_TYPE_CATALOG[prevInBatch.shotType].faceVisible,
@@ -1583,20 +1640,33 @@ export function buildFlowDirectorPromptsPrompt(params: {
       const curIsFaceFree = Boolean(
         s.shotType && isValidShotType(s.shotType) && !SHOT_TYPE_CATALOG[s.shotType].faceVisible,
       );
+      const samePlaceLabel = isPovExplainer
+        ? "SAME MASTER STAGE"
+        : isPovSeries
+          ? "SAME ROOM"
+          : "SAME LOCATION";
       const relayTag =
         idx === 0
-          ? sameAsPrevBatch
-            ? `SAME LOCATION, DIRECT ESTAFET FROM CLIP ${s.index - 1}'S FINAL FRAME`
-            : s.index === 1
-              ? "OPENING (Ingredients)"
+          ? s.index === 1
+            ? "OPENING (Ingredients)"
+            : isPovExplainer || sameAsPrevBatch
+              ? `${samePlaceLabel}, DIRECT ESTAFET FROM CLIP ${s.index - 1}'S FINAL FRAME`
               : "LOCATION TRANSITION (Ingredients)"
-          : isSameLocation(params.segments[idx - 1], s)
-            ? !isPovExplainer && (prevWasFaceFree || curIsFaceFree)
-              ? "SAME LOCATION AFTER/INTO INSERT (Ingredients — Re-Lock Exact Character Faces & Outfits)"
-              : `SAME LOCATION, DIRECT ESTAFET FROM CLIP ${params.segments[idx - 1].index}'S FINAL FRAME`
-            : "LOCATION TRANSITION (Ingredients)";
+          : isPovExplainer
+            ? `${samePlaceLabel}, DIRECT ESTAFET FROM CLIP ${params.segments[idx - 1].index}'S FINAL FRAME`
+            : isSameLocation(params.segments[idx - 1], s)
+              ? !isPovSeries && (prevWasFaceFree || curIsFaceFree)
+                ? "SAME LOCATION AFTER/INTO INSERT (Ingredients — Re-Lock Exact Character Faces & Outfits)"
+                : `${samePlaceLabel}, DIRECT ESTAFET FROM CLIP ${params.segments[idx - 1].index}'S FINAL FRAME`
+              : "LOCATION TRANSITION (Ingredients)";
       const arcRole = arcRoleForSegment(s.index, totalSegs, params.sb.genre);
-      const framingTarget = shotProgressionHint(s.index, totalSegs);
+      const isDirectEstafet = relayTag.includes("DIRECT ESTAFET");
+      const framingTarget =
+        isDirectEstafet && isPovExplainer
+          ? `Smooth Continuous Camera Glide from Clip ${s.index - 1} End Frame (slow push-in, lateral pan, or gentle pull-back revealing the next layer on the SAME Master Stage — ZERO angle jump)`
+          : isDirectEstafet && isPovSeries
+            ? `Smooth Continuous Camera Move from Clip ${s.index - 1} End Frame (slow dolly-in, tactile tilt, or unbroken tracking inside the SAME room — ZERO teleport or angle reset)`
+            : shotProgressionHint(s.index, totalSegs);
       const holdTag = s.suspenseHold ? " [LONG HOLD 8s SUSPENSE]" : "";
       return `CLIP ${s.index}/${totalSegs} [${relayTag}]${holdTag} | Beat: ${arcRole} | Framing Target: ${framingTarget} | ${s.title}${s.locationHint ? ` | ${s.locationHint}` : ""}\nScript: ${s.scriptContent.trim()}${vo ? `\nSpoken Indonesian${useExternalTts ? " (External TTS Voiceover — ZERO lip-sync on screen)" : ""}: ${vo}` : ""}`;
     })
@@ -1608,17 +1678,19 @@ export function buildFlowDirectorPromptsPrompt(params: {
   const isMicrodrama = resolvedStyle === "microdrama";
   const isHybrid = resolvedStyle === "hybrid";
   const povExplainerHint = [
-    "POV: EXPLAINER PROGRESSIVE DIORAMA SHOT GRAMMAR (Mildly Elsewhere DNA):",
+    "POV: EXPLAINER PROGRESSIVE DIORAMA SHOT GRAMMAR (Mildly Elsewhere DNA + STRICT ESTAFET):",
+    "- STRICT FRAME-END ESTAFET (END FRAME N-1 -> START FRAME N): Every Clip 2..N renders via Frames-to-Video starting pixel-exact from Clip N-1's FINAL FRAME! Therefore Clip N's `startPose` MUST match Clip N-1's exact `endPose` (same diorama side, all previously built layers from Clips 1..N-1 STILL visibly intact on screen!), and `actionPrompt` MUST smoothly glide/push-in/pull-back the camera FROM that exact frame while adding ONLY the next domino layer — ZERO scene reset, ZERO teleporting, ZERO sudden angle jump-cuts!",
     "- MASTER STAGE EVOLUTION: Every single clip builds ONE concrete physical layer, cause, or side-effect directly on top of the previous clip's Master Stage / Cutaway Diorama!",
     "- ZERO LIP-SYNC & ZERO TALKING CHARACTERS: Narration is overlaid externally via TTS. Never direct a character talking to camera — direct physical mechanisms, hands/miniatures building, cutaway layers reacting, water/light/coins/gears moving!",
     "- PACING & TRANSITIONS: Use `flowClipSec: 4` or `6`, `multiShotBeats: false`, `durationSec: 3.5-5.5`, `transitionOut: \"cut\"` (ZERO `dip-black`!).",
     "- TACTILE FOLEY SFX ONLY: In `sfx`, specify super-crisp physical sounds (digging soil, timber click, valve hiss, water rush, coins clinking, mechanical lock).",
   ].join("\n");
   const povSeriesHint = [
-    "POV: SERIES CINEMATIC MINIATURE / DIEGETIC THRILLER SHOT GRAMMAR (Eliot Room / Fable 9 DNA):",
+    "POV: SERIES CINEMATIC MINIATURE / DIEGETIC THRILLER SHOT GRAMMAR (Eliot Room / Fable 9 DNA + STRICT ESTAFET):",
     params.sb.seriesWorldRule?.trim()
       ? `- LOCKED WORLD RULE (MUST BE VISIBLY OBEYED IN EVERY SHOT): ${params.sb.seriesWorldRule.trim()}`
       : "",
+    "- STRICT FRAME-END ESTAFET INSIDE SAME ROOM (END FRAME N-1 -> START FRAME N): Every clip tagged `DIRECT ESTAFET FROM CLIP N-1'S FINAL FRAME` renders via Frames-to-Video starting pixel-exact from Clip N-1's FINAL FRAME! Therefore Clip N's `startPose` MUST visually match Clip N-1's exact `endPose` (same room corner, warm tungsten light, character posture, and prop state), and `actionPrompt` MUST glide/push-in/pan smoothly FROM that exact frame into the next beat — ZERO jarring angle teleports or scene resets! Only clips tagged `LOCATION TRANSITION` enter Room 2 cleanly.",
     "- ZERO LIP-SYNC & DIEGETIC STORYTELLING: Narration is 2nd-person inner voice overlaid via TTS. NEVER show talking mouths! Convey realizations through silent glances, trembling hands touching the signature imperfect prop, glowing dials, notes, clocks, and warm tungsten light shifts.",
     "- RHYTHM CONTRAST (FAST-CUT vs 8s LONG HOLD): Normal beats use `flowClipSec: 4`, `multiShotBeats: false`, `durationSec: 1.8-2.8` (`insert-macro`, `tracking-action`, `reaction-cu`). Clips tagged `[LONG HOLD 8s SUSPENSE]` MUST use `flowClipSec: 8`, `durationSec: 7.6`, slow dread-filled push-in with eerie stillness and subtle environmental cues!",
     "- FINAL SMASH-CUT BUILDUP: Last clip (`end-hook`, `durationSec: 3.5-4.5`) must escalate directly to the peak desperate action/reveal right before an abrupt SMASH CUT TO BLACK title card!",
@@ -1654,10 +1726,10 @@ export function buildFlowDirectorPromptsPrompt(params: {
           : "";
 
   return {
-    system: `You are an elite Film Director & Veo 3.1 Cinematographer specializing in ${genreRule.label} short films for Google Flow. Your job is to turn a multi-segment Indonesian script into ONE unbroken narrative chain of 100% concrete, filmable ENGLISH choreography${isPovExplainer ? " on a progressive evolving Master Stage / Cutaway Diorama with ZERO character lip-sync and crisp tactile foley" : isPovSeries ? " using cinematic miniature/diegetic thriller framing (fast-cuts contrasted with 8s suspense holds, ZERO lip-sync)" : isHybrid ? " using Hybrid Adaptive editing (native 8s 2-3 internal-cut shot-reverse-shot dialogue mini-scenes + 4s single-take face-free inserts & reactions)" : isMicrodrama ? " with crisp 2-4.5s microdrama shot grammar (shot-reverse-shot, L-cuts, face-free inserts, and emotional reaction close-ups)" : " with continuous 3-beat motion per clip"} so Veo NEVER produces frozen statues, random character drift, or choppy jump cuts. Reply ONLY with valid JSON.`,
+    system: `You are an elite Film Director & Veo 3.1 Cinematographer specializing in ${genreRule.label} short films for Google Flow. Your job is to turn a multi-segment Indonesian script into ONE unbroken narrative chain of 100% concrete, filmable ENGLISH choreography${isPovExplainer ? " on a progressive evolving Master Stage / Cutaway Diorama with strict END FRAME N-1 -> START FRAME N visual Estafet, ZERO character lip-sync, and crisp tactile foley" : isPovSeries ? " using cinematic miniature/diegetic thriller framing with strict END FRAME N-1 -> START FRAME N Estafet inside the same room (smooth glides between beats + 8s suspense holds, ZERO lip-sync)" : isHybrid ? " using Hybrid Adaptive editing (native 8s 2-3 internal-cut shot-reverse-shot dialogue mini-scenes + 4s single-take face-free inserts & reactions)" : isMicrodrama ? " with crisp 2-4.5s microdrama shot grammar (shot-reverse-shot, L-cuts, face-free inserts, and emotional reaction close-ups)" : " with continuous 3-beat motion per clip"} so Veo NEVER produces frozen statues, random character drift, or choppy jump cuts. Reply ONLY with valid JSON.`,
     prompt: [
       `Film Title: ${params.projectName}${isPovSeries && params.sb.episodeNumber ? ` (Episode ${params.sb.episodeNumber})` : ""}`,
-      `Editing Mode: ${isPovExplainer ? "POV: EXPLAINER PROGRESSIVE DIORAMA (4s-6s single-take layers, 0% lip-sync, External TTS + Veo Tactile Foley)" : isPovSeries ? "POV: SERIES CINEMATIC EPISODE (1.8-2.6s fast-cuts + 8s suspense long-holds, 0% lip-sync, External TTS + Smash-Cut Cliffhanger)" : isHybrid ? "HYBRID ADAPTIVE (8s native multi-shot dialogue mini-scenes + 4s fast-cut inserts/action/reactions)" : isMicrodrama ? "MICRODRAMA FAST-CUT (1 segment = 1 crisp 1.8-4.8s shot, 4s Flow clip trimmed in final edit)" : `CLASSIC CONTINUOUS (${dur}s per clip)`}`,
+      `Editing Mode: ${isPovExplainer ? "POV: EXPLAINER PROGRESSIVE DIORAMA (4s-6s single-take layers with END-FRAME ESTAFET, 0% lip-sync, External TTS + Veo Tactile Foley)" : isPovSeries ? "POV: SERIES CINEMATIC EPISODE (same-room END-FRAME ESTAFET + 8s suspense long-holds, 0% lip-sync, External TTS + Smash-Cut Cliffhanger)" : isHybrid ? "HYBRID ADAPTIVE (8s native multi-shot dialogue mini-scenes + 4s fast-cut inserts/action/reactions)" : isMicrodrama ? "MICRODRAMA FAST-CUT (1 segment = 1 crisp 1.8-4.8s shot, 4s Flow clip trimmed in final edit)" : `CLASSIC CONTINUOUS (${dur}s per clip)`}`,
       `Genre / Theme: ${genreRule.label} (${genreRule.voiceBalanceLabel})`,
       `Genre Camera Grammar: ${genreRule.flowCameraStyle}`,
       `Genre Lighting Direction: ${genreRule.flowLightingStyle}`,
@@ -1667,10 +1739,15 @@ export function buildFlowDirectorPromptsPrompt(params: {
         ? `Series World Rule: ${params.sb.seriesWorldRule.trim()}`
         : "",
       `Visual Style (MUST stay 100% identical across every clip): ${params.sb.visualStyle}`,
+      directorMedium === "clay-stopmotion"
+        ? "STRICT CLAYMATION CHARACTER MEDIUM LOCK: EVERY character in `startPose`, `actionPrompt`, and `endPose` MUST explicitly remain a handcrafted matte plasticine clay stop-motion puppet figurine (write 'clay puppet', 'sculpted matte clay face', 'sculpted clay hands', 'miniature knit/fabric clothes' — NEVER describe realistic human skin, real actors, or live-action people so Veo NEVER morphs clay characters into normal humans!)."
+        : directorMedium === "illustrated-2d"
+          ? "STRICT ILLUSTRATED MEDIUM LOCK: Keep every shot 100% faithful to the project's illustrated/animated style — NEVER describe live-action photography or realistic human skin."
+          : "",
       params.sb.continuityNotes ? `Continuity Rules: ${params.sb.continuityNotes}` : "",
       assetsList ? `Locked Reference Assets:\n${assetsList}` : "",
       params.previousBatchEndPose
-        ? `PREVIOUS BATCH FINAL FRAME (Clip ${(params.segments[0]?.index ?? 2) - 1} ended on): ${params.previousBatchEndPose}`
+        ? `PREVIOUS BATCH FINAL FRAME (Clip ${(params.segments[0]?.index ?? 2) - 1} ended on — Clip ${params.segments[0]?.index ?? 2}'s startPose MUST continue directly from this exact state): ${params.previousBatchEndPose}`
         : "",
       shotCatalogHint ? `\n${shotCatalogHint}` : "",
       "",
@@ -1680,25 +1757,25 @@ export function buildFlowDirectorPromptsPrompt(params: {
       "CRITICAL VEO 3.1 MICRODRAMA & CONTINUITY DIRECTING RULES:",
       `1. Write startPose, actionPrompt, endPose, and sfx in crisp, concrete, filmable CINEMATIC ENGLISH (zero Indonesian prose inside actionPrompt${useExternalTts ? "; narration is mixed externally via TTS so NEVER show characters speaking or moving lips!" : "; spoken Indonesian dialogue is added automatically"}). Write \`storyGoal\` in 1 short Indonesian phrase (6-12 words) stating how this clip advances the Benang Merah.`,
       isPovGenre
-        ? `2. SINGLE-TAKE PHYSICAL CHOREOGRAPHY (ZERO TALKING MOUTHS!): Keep \`multiShotBeats: false\`. Every clip is ONE unbroken visual take showing tangible physical action, diorama layers transforming, or diegetic tension reacting to the narrator's beat — ZERO static slideshows!`
+        ? `2. SINGLE-TAKE CONTINUOUS ESTAFET CHOREOGRAPHY (ZERO TALKING MOUTHS, ZERO JUMP CUTS!): Keep \`multiShotBeats: false\`. Every clip is ONE unbroken visual take continuing directly from the previous clip's ending frame/state with smooth camera movement (push-in, pan, tilt, pull-back) showing tangible physical action, diorama layers transforming, or diegetic tension reacting to the narrator's beat — ZERO static slideshows and ZERO scene resets!`
         : isHybrid
           ? `2. HYBRID MULTI-SHOT vs SINGLE-TAKE: For \`multiShotBeats: true\` (8s dialogue mini-scenes), structure \`actionPrompt\` with explicit timestamped internal shot-reverse-shot beats (\`[0-3s] ... -> [3-5.5s] ... -> [5.5-8s] ...\`) maintaining 100% identical faces, outfits, room & light. For \`multiShotBeats: false\` (4s inserts/reactions/action), write ONE unbroken single camera take with continuous motion from 0s to 4s.`
           : isMicrodrama
             ? `2. CRISP SINGLE-BEAT MICRODRAMA ACTION (ZERO FROZEN STATUES!): Each shot lasts 1.8-4.8s in the final cut (generated as a ${dur}s clip). Fill EVERY second with continuous natural physical motion, eye movement, prop touch, or camera drift from 0s to ${dur}s so there is zero dead air.`
             : `2. 3-MICRO-BEAT CONTINUOUS MOTION (ZERO FROZEN STATUES!): Structure every ${dur}s \`actionPrompt\` as 3 unbroken physical beats (0-${mid1}s active trigger/continuation -> ${mid1}-${mid2}s clear physical reaction, prop interaction, or lip-synced speaking turn -> ${mid2}-${dur}s forward momentum gesture or movement carrying straight into the next clip). NEVER let a character stop moving and stare blankly for 5 seconds!`,
-      `3. NO STATIC ASSET POSING / NO SLIDESHOW / NO IDENTICAL SHOTS: Follow each clip's Framing Target above and start motion within the first 0.5 seconds.`,
+      `3. NO STATIC ASSET POSING / NO SLIDESHOW / NO SUDDEN TELEPORTS: Start motion within the first 0.5 seconds directly from \`startPose\`, and move smoothly to \`endPose\`.`,
       `4. LIVING ACTING & EXACT ACTION MATCH: Incorporate each anchored asset's exact physical traits and materials. If the script/VO describes a physical step, prop test, or consequence, it MUST visibly happen on screen!`,
       isHybrid && !isPovGenre
         ? `5. CAMERA GRAMMAR: Match ${genreRule.label} Camera Grammar above. Keep 180-degree spatial consistency on every internal cut in 8s dialogue scenes, and zero internal cuts on 4s insert/reaction clips.`
         : `5. ONE UNBROKEN SINGLE CAMERA TAKE per clip. NEVER write cuts, flashbacks, montages, or "cut to" inside one clip. Use one smooth, motivated camera movement matching the ${genreRule.label} Camera Grammar above.`,
-      "6. STRICT PHYSICAL BATON-PASS & 180-DEGREE BLOCKING: For every clip marked SAME LOCATION, keep consistent spatial orientation, lighting, wardrobe, and prop placement.",
+      "6. STRICT PHYSICAL BATON-PASS & 180-DEGREE BLOCKING (END FRAME N-1 -> START FRAME N): For EVERY clip tagged `DIRECT ESTAFET FROM CLIP N-1'S FINAL FRAME`, `startPose` MUST visually match Clip N-1's exact `endPose` (identical camera framing, built diorama layers/props, lighting, spatial orientation, and wardrobe) and glide smoothly from that exact frame into the new action — NEVER jump-cut or reset the scene!",
       "7. SHOW, DON'T TELL (ZERO ABSTRACT PROSE OR TINY TEXT): Never write unfilmable metaphors ('doubt squeezes his chest', 'his soul erupts') or microscopic text. Convert EVERY emotion, domino step, and twist into concrete physical motion, prop interaction, and lighting shifts.",
       params.sb.genre === "history"
         ? "8. STRICT HISTORICAL ANTI-ANACHRONISM: Every garment, tool, light source, and background detail MUST belong strictly to the script's historical era (zero modern clothes, phones, cars, asphalt, or LED lights)."
         : isHybrid && !isPovGenre
           ? "8. KEEP `actionPrompt` TIGHT: 55 to 80 English words for 8s multi-shot dialogue scenes (with `[0-3s] / [3-5.5s] / [5.5-8s]` beats), and 30 to 50 English words for 4s single-take inserts/reactions."
           : isMicrodrama || isPovGenre
-            ? "8. KEEP `actionPrompt` CRISP: 35 to 60 English words ONLY, focused tightly on ONE vivid physical beat + camera motion for clean editing."
+            ? "8. KEEP `actionPrompt` CRISP: 35 to 60 English words ONLY, focused tightly on ONE vivid continuous physical beat + smooth camera motion from `startPose` to `endPose`."
             : `8. KEEP \`actionPrompt\` TIGHT: 50 to 75 English words ONLY, dense with concrete 3-beat physical choreography, facial emotion, and camera motion so Veo executes the full ${dur}s smoothly.`,
       "9. Reference assets ONLY by their exact asset names above. Keep exact same outfits, materials, and key thread prop throughout. In `sfx`, write ONLY realistic room ambience & physical foley (NEVER write 'music', 'piano score', or 'soundtrack').",
       ...FLOW_POLICY_DIRECTOR_RULES_EN.map((r, i) => `${10 + i}. ${r}`),

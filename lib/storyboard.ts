@@ -17,7 +17,7 @@ import type {
   StoryGenre,
   StorySegment,
 } from "./types.ts";
-import { DEFAULT_VISUAL_STYLE, uid } from "./presets.ts";
+import { adaptCharacterDescForMedium, DEFAULT_VISUAL_STYLE, detectVisualMedium, uid } from "./presets.ts";
 import { buildZip, type ZipEntryInput } from "./zip.ts";
 import {
   getEmotionEnglishCue,
@@ -915,7 +915,8 @@ function buildFlowContinuousStoryRules(
 ): string[] {
   if (genre === "pov-explainer") {
     return [
-      `SATU PANGGUNG MASTER / DIORAMA BERTUMBUH (${segCount} SEGMEN): Seluruh ${segCount} segmen WAJIB memakai 1 label lokasi Master Stage / Penampang Utama yang PERSIS IDENTIK agar setiap segmen membangun lapisan baru langsung di atas frame sebelumnya lewat Estafet!`,
+      `SATU PANGGUNG MASTER / DIORAMA BERTUMBUH (${segCount} SEGMEN): Seluruh ${segCount} segmen WAJIB memakai 1 teks header lokasi Master Stage / Penampang Utama yang PERSIS IDENTIK huruf-per-huruf (JANGAN ubah-ubah nama lokasi di tiap segmen!) agar Estafet Frame Akhir aktif penuh dari S1 sampai S${segCount}!`,
+      `ESTAFET VISUAL KUMULATIF (AKHIR SEGMEN N -> AWAL SEGMEN N+1): Kalimat visual pertama SEGMEN 2 sampai SEGMEN ${segCount} WAJIB melanjutkan LANGSUNG dari keadaan fisik akhir segmen sebelumnya (semua lapisan/objek dari segmen sebelumnya TETAP ADA dan terlihat utuh di panggung yang sama, lalu kamera bergerak mulus menambahkan 1 perubahan/lapisan baru tanpa reset dan tanpa loncat sudut acak!).`,
       "MESIN TANGGA DOMINO (WAJIB): Setiap segmen adalah rantai sebab-akibat ketat memakai kata hubung natural: 'Kalau kamu...' -> 'Tapi...' -> 'Jadi kamu...' -> 'Sekarang..., tapi...' -> 'Aha! Di dunia nyata...' -> 'Selamat, kamu baru saja...'. DILARANG menulis daftar poin terpisah!",
       "100% NARATOR ORANG KE-2 ('Kamu...'): Gunakan HANYA `Narator: \"...\"` sepanjang seluruh segmen (8–15 kata lugas santai per segmen ~150 WPM). DILARANG menulis dialog tokoh/lip-sync agar audio TTS murni + Veo fokus animasi fisik & tactile foley!",
       "AKSI FISIK TAKTIL DI TIAP SEGMEN: Setiap segmen wajib mendeskripsikan 1 perubahan fisik konkret pada diorama/penampang/objek (lapisan tanah, aliran air, koin, katup, struktur, reaksi mikro) beserta isyarat suara foley nyata.",
@@ -923,7 +924,8 @@ function buildFlowContinuousStoryRules(
   }
   if (genre === "pov-series") {
     return [
-      `RUANG UTAMA + BUKAAN RUANG KE-2 (${segCount} SEGMEN): Kunci 1 Ruang Utama yang hangat-claustrophobic untuk Babak 1–3, lalu buka tepat 1 Ruang Ke-2 bersebelahan di Babak 4 sebagai puncak konsekuensi! Tulis header lokasi PERSIS IDENTIK untuk segmen di ruangan yang sama.`,
+      `RUANG UTAMA + BUKAAN RUANG KE-2 (${segCount} SEGMEN): Kunci 1 Ruang Utama yang hangat-claustrophobic untuk Babak 1–3, lalu buka tepat 1 Ruang Ke-2 bersebelahan di Babak 4 sebagai puncak konsekuensi! Tulis header lokasi PERSIS IDENTIK huruf-per-huruf untuk semua segmen di ruangan yang sama agar Estafet Frame Akhir menyambung mulus.`,
+      `ESTAFET VISUAL REAL-TIME (AKHIR SEGMEN N -> AWAL SEGMEN N+1 — ANTI-LOMPAT): Untuk semua segmen di ruangan yang sama, kalimat pertama SEGMEN N+1 WAJIB melanjutkan LANGSUNG dari posisi tangan, tubuh, objek, dan keadaan akhir SEGMEN N (kamera meluncur mulus dari frame akhir video sebelumnya — DILARANG loncat acak antar sudut/momen atau time-skip mendadak!).`,
       "100% NARATOR BATIN ORANG KE-2 ('Kamu...', 0% LIP-SYNC): Gunakan HANYA `Narator: \"...\"` tenang-mencekam (~120 WPM, 6–13 kata per segmen bernarasi) sebagai suara batin penonton. DILARANG menulis dialog lip-sync karakter — gunakan aksi tangan, ekspresi sunyi, catatan, layar, jam, dan pergeseran cahaya (diegetic storytelling)!",
       "KONTRAS RITME FAST-CUT vs LONG HOLD 8s: Sisipkan 2–3 segmen `[VISUAL ONLY]` hening/foley dan tandai minimal 1 segmen puncak peringatan di Babak 2/3 dengan `[LONG HOLD 8s]` agar kontras potongan cepat (1.8–2.6s) vs jeda 8 detik terasa seperti serial festival!",
       "PROPERTI CACAT IKONIK & SMASH-CUT CLIFFHANGER: Pertahankan 1 Properti Cacat Ikonik dari Segmen 1 sampai Segmen akhir, dan tutup segmen terakhir di detik puncak aksi putus asa tepat sebelum SMASH-CUT HITAM (`JUDUL | EPISODE N`)!",
@@ -1306,6 +1308,13 @@ export function buildExtractAssetsFromScriptPrompt(params: {
   const lockedNames = (params.existingAnchors ?? [])
     .filter((a) => a.category === "character" && (a.isAnchor || Boolean(a.anchorProfile)))
     .map((a) => `${a.name} (${a.visualDesc.slice(0, 100)})`);
+  const visualMedium = detectVisualMedium(params.visualStyle);
+  const mediumAssetRule =
+    visualMedium === "clay-stopmotion"
+      ? "5b. KHUSUS GAYA CLAYMATION / STOP-MOTION: Untuk setiap aset karakter, WAJIB deskripsikan sebagai boneka figurin tanah liat pahat (`sculpted matte plasticine clay stop-motion puppet figurine`, wajah tanah liat pahat, rambut tanah liat, tangan tanah liat, baju kain rajut/felt miniatur) — DILARANG menyebut kulit manusia realistis atau manusia live-action!"
+      : visualMedium === "illustrated-2d"
+        ? "5b. KHUSUS GAYA ILUSTRASI/ANIME: Hindari kata-kata kulit fotorealistis atau foto live-action di visualDesc; jaga bentuk karakter tetap sesuai gaya ilustrasi proyek."
+        : "";
   return {
     system:
       "Kamu adalah Art Director & Google Flow Continuity Supervisor. Tugasmu mengekstrak SEMUA aset inti yang penting langsung dari naskah secara KOMPLIT (2–3 tokoh inti yang berdialog/muncul + 1–2 lokasi utama + 1 benda benang merah kunci — total 4–6 aset; nantinya tiap klip Flow otomatis memilih 3 aset paling relevan untuk adegan itu) agar seluruh karakter dan cerita tampil 100% konsisten tanpa ada tokoh yang terlewat. Balas HANYA JSON array valid tanpa markdown.",
@@ -1321,14 +1330,17 @@ export function buildExtractAssetsFromScriptPrompt(params: {
         ? `3. KARAKTER ANCHOR SUDAH TERKUNCI DI PROYEK (${lockedNames.join("; ")}): tetap cantumkan namanya bila muncul di naskah dengan roleInScript terbaru, tetapi JANGAN ubah pakaian, rambut, atau identitas fisiknya!`
         : "3. Tempatkan TOKOH UTAMA (Protagonis) di urutan PERTAMA array JSON dengan ciri wajah, rambut, dan kostum super spesifik (termasuk warna jaket/selendang/baju ikonik!) agar otomatis menjadi Karakter Anchor Slot 1 di semua klip.",
       "4. KHUSUS ASET LOKASI (`location`): JANGAN memecah 1 tempat menjadi beberapa kartu lokasi (mis. jangan buat kartu terpisah untuk 'Meja Gudang' dan 'Gudang Tua' — gabung jadi 1 lokasi utuh!). Wajib sertakan waktu hari, cuaca, dan pencahayaan persis sesuai naskah, tanpa manusia.",
-      "5. Field visualDesc WAJIB bahasa Inggris murni (25-50 kata) yang mengunci warna & detail kostum ikonik, tanpa nama gaya seni, tanpa sudut kamera, tanpa dialog, tanpa simbol @.",
+      "5. Field visualDesc WAJIB bahasa Inggris murni (25-50 kata) yang mengunci warna & detail kostum ikonik, tanpa sudut kamera, tanpa dialog, tanpa simbol @.",
+      mediumAssetRule,
       "6. JUMLAH ASET IDEAL FLOW: 4 sampai 6 aset inti komplit (SEMUA 2–3 karakter kunci + 1–2 lokasi utama + 1 properti benang merah). Jangan lewatkan karakter penting mana pun, dan jangan mengekstrak lebih dari 7 aset!",
       ...FLOW_POLICY_ASSET_RULES_ID.map((r, i) => `${7 + i}. ${r}`),
       "",
-      `Gaya visual proyek (untuk konteks saja): ${params.visualStyle}`,
+      `Gaya visual proyek: ${params.visualStyle}`,
       "",
       `NASKAH LENGKAP:\n${params.scriptText.trim().slice(0, 9000)}`,
-    ].join("\n"),
+    ]
+      .filter(Boolean)
+      .join("\n"),
   };
 }
 
@@ -1444,31 +1456,42 @@ export function buildAssetImagePrompt(
   visualStyle: string,
 ): string {
   const style = (visualStyle || DEFAULT_VISUAL_STYLE).trim();
+  const medium = detectVisualMedium(style);
   const rawDesc = cleanPromptSnippet(asset.visualDesc || asset.name);
 
   if (asset.category === "character") {
-    const safeDesc = sanitizePromptForFlowPolicy(rawDesc, {
+    const mediumAdapted = adaptCharacterDescForMedium(rawDesc, style);
+    const safeDesc = sanitizePromptForFlowPolicy(mediumAdapted, {
       kind: "image",
       stripNames: [asset.name],
     }).prompt;
     const anchorClause = asset.isAnchor
-      ? " Primary locked anchor character identity with crisp memorable facial structure, hairstyle, and signature outfit for multi-shot consistency."
+      ? medium === "clay-stopmotion"
+        ? " Primary locked anchor clay puppet identity with unmistakable sculpted matte clay face, sculpted clay hair, and miniature knit/felt signature outfit for multi-shot stop-motion consistency."
+        : " Primary locked anchor character identity with crisp memorable facial structure, hairstyle, and signature outfit for multi-shot consistency."
       : "";
-    return sanitizePromptForFlowPolicy(
-      `${style}. Original fictional adult character design sheet (completely fictional non-real persona, not based on any real person or celebrity) depicting one adult character standing upright with natural well-proportioned body anatomy, three-quarter to full body view, clear face looking toward camera, centered on a plain solid neutral light-grey studio background. Subject: ${safeDesc}.${anchorClause} Exact outfit, hairstyle, and features, single character only, no split panels, no multiple angles, no cropped head, no text, no watermark.`,
-      { kind: "image", stripNames: [asset.name], isCharacterSheet: true },
-    ).prompt;
+    const bodyPrompt =
+      medium === "clay-stopmotion"
+        ? `${style}. Original fictional adult claymation stop-motion puppet figurine design sheet (completely fictional non-real handcrafted matte plasticine clay puppet character, not based on any real person or celebrity; sculpted clay face, sculpted clay hair, sculpted clay hands, subtle handmade thumbprint texture, miniature knit/felt clothing — STRICTLY NOT a real human person, NOT live-action photography, NOT realistic human skin) standing upright as a tabletop stop-motion figurine, three-quarter to full body view, clear sculpted clay face looking toward camera, centered on a plain solid neutral light-grey studio background. Clay puppet subject: ${safeDesc}.${anchorClause} Exact miniature fabric outfit, sculpted clay hairstyle, and matte clay features, single clay puppet figurine only, no real humans, no realistic human skin, no split panels, no multiple angles, no cropped head, no text, no watermark.`
+        : `${style}. Original fictional adult character design sheet (completely fictional non-real persona, not based on any real person or celebrity) depicting one adult character standing upright with natural well-proportioned body anatomy, three-quarter to full body view, clear face looking toward camera, centered on a plain solid neutral light-grey studio background. Subject: ${safeDesc}.${anchorClause} Exact outfit, hairstyle, and features, single character only, no split panels, no multiple angles, no cropped head, no text, no watermark.`;
+    return sanitizePromptForFlowPolicy(bodyPrompt, {
+      kind: "image",
+      stripNames: [asset.name],
+      isCharacterSheet: true,
+    }).prompt;
   }
   if (asset.category === "location") {
-    return sanitizePromptForFlowPolicy(
-      `${style}. Wide establishing background illustration of an empty location with NO people, NO characters, NO silhouettes, and NO temporary movable props. Setting: ${rawDesc}. Strictly match the exact time of day, weather, and lighting atmosphere described, clear foreground, midground, and background depth, single clean frame, no text, no watermark.`,
-      { kind: "image" },
-    ).prompt;
+    const locPrompt =
+      medium === "clay-stopmotion"
+        ? `${style}. Wide establishing handcrafted tabletop stop-motion miniature diorama set made of carved matte wood, sculpted clay, and miniature textiles with NO real people, NO live-action elements, NO characters, NO silhouettes, and NO temporary movable props. Miniature set: ${rawDesc}. Strictly match the exact time of day, weather, and practical tungsten/ambient lighting atmosphere described, clear foreground, midground, and background depth, single clean frame, no text, no watermark.`
+        : `${style}. Wide establishing background illustration of an empty location with NO people, NO characters, NO silhouettes, and NO temporary movable props. Setting: ${rawDesc}. Strictly match the exact time of day, weather, and lighting atmosphere described, clear foreground, midground, and background depth, single clean frame, no text, no watermark.`;
+    return sanitizePromptForFlowPolicy(locPrompt, { kind: "image" }).prompt;
   }
-  return sanitizePromptForFlowPolicy(
-    `${style}. Single isolated object reference centered on a plain neutral grey background, no hands, no people. Object: ${rawDesc}. Crisp clear details and exact colors, single item only, no split grid, no text, no watermark.`,
-    { kind: "image" },
-  ).prompt;
+  const propPrompt =
+    medium === "clay-stopmotion"
+      ? `${style}. Single isolated handcrafted miniature claymation and carved wood stop-motion prop figurine centered on a plain neutral grey background, no hands, no real people. Miniature prop: ${rawDesc}. Crisp handmade clay/wood textures and exact colors, single item only, no split grid, no text, no watermark.`
+      : `${style}. Single isolated object reference centered on a plain neutral grey background, no hands, no people. Object: ${rawDesc}. Crisp clear details and exact colors, single item only, no split grid, no text, no watermark.`;
+  return sanitizePromptForFlowPolicy(propPrompt, { kind: "image" }).prompt;
 }
 
 // ============================================================================
@@ -1858,6 +1881,7 @@ export function composeStoryboardFramePrompt(
   options?: { approvedOnly?: boolean; refStyle?: "flux2" | "natural"; stableAnchorMode?: boolean },
 ): { prompt: string; refs: ResolvedFrameReference[] } {
   const style = (sb.visualStyle || DEFAULT_VISUAL_STYLE).trim();
+  const medium = detectVisualMedium(style);
   const refStyle = options?.refStyle ?? "flux2";
   const refs = selectFrameReferences(frame, sb.assets, previousFrame, {
     approvedOnly: options?.approvedOnly,
@@ -1873,9 +1897,14 @@ export function composeStoryboardFramePrompt(
     .filter((a): a is StoryAsset => Boolean(a && a.category === "character"));
   const lockedDirectives = visibleChars
     .filter((c) => c.isAnchor || Boolean(c.anchorProfile))
-    .map((c) => buildLockedIdentityDirective(c));
+    .map((c) => adaptCharacterDescForMedium(buildLockedIdentityDirective(c), style));
 
   const parts: string[] = [`${style}.`, `${shotLabel}, ${angleLabel}.`];
+  if (medium === "clay-stopmotion") {
+    parts.push(
+      "STRICT CLAYMATION MEDIUM LOCK: 100% handcrafted matte plasticine clay stop-motion puppet figurines in a tactile miniature set (sculpted clay faces, sculpted clay hands, miniature fabric outfits — STRICTLY NO real live-action humans, NO realistic human skin, NO live-action actors).",
+    );
+  }
   if (sb.genre === "history") {
     parts.push("Historical era accuracy strictly enforced: period-authentic wardrobe, architecture, lighting, and props; no modern objects, phones, LED lights, or anachronisms.");
   }
@@ -1899,8 +1928,12 @@ export function composeStoryboardFramePrompt(
         : `image ${idx} shows ${r.roleDesc}`,
     );
     const hasPrevRef = refs.some((r) => r.kind === "previous-frame");
+    const proportionClause =
+      medium === "clay-stopmotion"
+        ? "exact sculpted matte clay puppet face, clay hair, miniature figurine proportions, and miniature fabric clothing"
+        : "exact face, hair, age, natural body proportions, and clothing";
     parts.push(
-      `Reference alignment: ${refClauses.join("; ")}. Keep the exact face, hair, age, natural body proportions, and clothing of any referenced character while composing a fresh camera angle and expressive living pose matching this shot.${
+      `Reference alignment: ${refClauses.join("; ")}. Keep the ${proportionClause} of any referenced character while composing a fresh camera angle and expressive living pose matching this shot.${
         hasPrevRef
           ? " Use the previous shot reference ONLY for lighting, color palette, and environment continuity, never copy its layout or pose, and never alter the anchored character's face."
           : ""
@@ -1910,13 +1943,23 @@ export function composeStoryboardFramePrompt(
     const fallbackDescs = frame.assetIds
       .map((id) => sb.assets.find((a) => a.id === id))
       .filter((a): a is StoryAsset => Boolean(a))
-      .map((a) => `${a.name}: ${cleanPromptSnippet(a.visualDesc)}`);
+      .map((a) =>
+        `${a.name}: ${
+          a.category === "character"
+            ? adaptCharacterDescForMedium(cleanPromptSnippet(a.visualDesc), style)
+            : cleanPromptSnippet(a.visualDesc)
+        }`,
+      );
     if (fallbackDescs.length > 0) {
       parts.push(`Subjects & setting: ${fallbackDescs.join("; ")}.`);
     }
   }
 
-  parts.push("Single cohesive storyboard frame, consistent art style, no text, no speech bubbles, no subtitles, no split panels, no watermark.");
+  parts.push(
+    medium === "clay-stopmotion"
+      ? "Single cohesive handcrafted claymation stop-motion frame, consistent matte clay puppet aesthetic, no real humans, no live-action skin, no text, no speech bubbles, no subtitles, no split panels, no watermark."
+      : "Single cohesive storyboard frame, consistent art style, no text, no speech bubbles, no subtitles, no split panels, no watermark.",
+  );
 
   return {
     prompt: parts.join(" ").replace(/\s+/g, " ").trim(),
@@ -1937,6 +1980,7 @@ export function buildQuickEditPrompt(params: {
   refStyle?: "flux2" | "natural";
 }): { system: string; prompt: string } {
   const isNatural = params.refStyle === "natural";
+  const isClay = detectVisualMedium(params.visualStyle) === "clay-stopmotion";
   const targetRef = isNatural ? "attached reference image" : "`image 0` (gambar saat ini)";
   const exampleRef = isNatural
     ? "Edit the attached reference image: keep the same character, pose, and art style, but change..."
@@ -1947,11 +1991,16 @@ export function buildQuickEditPrompt(params: {
     prompt: [
       `Mode: ${params.mode === "asset" ? "Edit gambar referensi aset" : "Edit gambar frame storyboard"} (${params.label}).`,
       `Gaya visual wajib dipertahankan: ${params.visualStyle}`,
+      isClay
+        ? "WAJIB KUNCI MEDIUM CLAYMATION: Pertahankan 100% wujud boneka tanah liat matte (sculpted plasticine clay stop-motion puppet figurine) — DILARANG mengubah karakter menjadi manusia realistis/live-action!"
+        : "",
       `Deskripsi visual saat ini: ${params.currentVisualDesc}`,
       `Instruksi revisi pengguna: "${params.instruction.trim()}"`,
       "Aturan TOS Google Flow/Gemini: Gambarkan tokoh fiktif dewasa original saja (tanpa selebriti/figur publik/IP berhak cipta/anak di bawah umur/darah/luka/senjata berbahaya).",
       `Balas JSON object: {"editPrompt":"Pure English edit prompt (${exampleRef})","updatedVisualDesc":"Updated pure English visual description incorporating the change"}`,
-    ].join("\n"),
+    ]
+      .filter(Boolean)
+      .join("\n"),
   };
 }
 

@@ -34,6 +34,7 @@ import {
   SHOT_TYPE_CATALOG,
   voBudgetStatus,
 } from "./flowContinuity.ts";
+import { detectVisualMedium } from "./presets.ts";
 import { sanitizePromptForFlowPolicy } from "./policyGuard.ts";
 
 export const ANIMATION_APP_LINKS = {
@@ -334,18 +335,22 @@ function buildSegmentTimestampPrompt(params: {
   const { segment, frames, durationSec, visualStyle, imageCount } = params;
   const count = Math.max(1, frames.length);
   const lines: string[] = [];
+  const clayLock =
+    detectVisualMedium(visualStyle) === "clay-stopmotion"
+      ? " STRICT CLAYMATION LOCK: Keep every character 100% handcrafted matte plasticine clay stop-motion puppet figurines (NEVER morph into real live-action humans or realistic human skin)."
+      : "";
 
   if (imageCount === 1) {
     lines.push(
-      `Use the attached image as the starting frame and visual reference. Animate this ${durationSec}-second cinematic scene in the exact style (${visualStyle}), keeping character likeness, wardrobe, lighting, and location completely consistent.`,
+      `Use the attached image as the starting frame and visual reference. Animate this ${durationSec}-second cinematic scene in the exact style (${visualStyle}), keeping character likeness, wardrobe, lighting, and location completely consistent.${clayLock}`,
     );
   } else if (imageCount === 2) {
     lines.push(
-      `Use the first image as the starting frame and the second image as the final frame, smoothly animating this ${durationSec}-second sequence in the exact style (${visualStyle}) while keeping character faces, clothing, and setting consistent.`,
+      `Use the first image as the starting frame and the second image as the final frame, smoothly animating this ${durationSec}-second sequence in the exact style (${visualStyle}) while keeping character faces, clothing, and setting consistent.${clayLock}`,
     );
   } else {
     lines.push(
-      `Use the ${imageCount} attached images in order as storyboard keyframes and character/environment visual references for this cohesive ${durationSec}-second sequence in the exact style (${visualStyle}). Preserve exact character faces, outfits, props, and lighting smoothly across every beat without jarring jump cuts.`,
+      `Use the ${imageCount} attached images in order as storyboard keyframes and character/environment visual references for this cohesive ${durationSec}-second sequence in the exact style (${visualStyle}). Preserve exact character faces, outfits, props, and lighting smoothly across every beat without jarring jump cuts.${clayLock}`,
     );
   }
 
@@ -386,15 +391,20 @@ function buildTransitionPrompt(params: {
   const toShot = SHOT_SIZE_META[toFrame.shotSize]?.en || "medium shot";
   const toAngle = CAMERA_ANGLE_META[toFrame.cameraAngle]?.en || "eye-level angle";
   const dialogue = cleanLine(fromFrame.dialogue || toFrame.dialogue);
+  const clayLock =
+    detectVisualMedium(visualStyle) === "clay-stopmotion"
+      ? "Keep every character 100% handcrafted matte plasticine clay stop-motion puppet figurines (NEVER morph into real live-action humans)."
+      : "";
 
   const parts = [
     `Use the first image as the starting frame and the second image as the final frame.`,
     `In a single continuous ${durationSec}-second shot with smooth natural camera movement and no unwanted jump cuts, transition seamlessly from "${fromFrame.title}" (${fromDesc}) into "${toFrame.title}" (${toShot}, ${toAngle}: ${toDesc}).`,
     `Maintain exact character identity, clothing, lighting, and ${visualStyle} aesthetic throughout.`,
+    clayLock,
     dialogue
       ? `Audio: Natural Indonesian dialogue "${dialogue}" with accurate lip-sync and realistic ambient sound, no on-screen text.`
       : `Audio: Realistic ambient environmental sound and subtle cinematic score, no dialogue, no on-screen text.`,
-  ];
+  ].filter(Boolean);
   return sanitizePromptForFlowPolicy(parts.join(" "), { kind: "video" }).prompt;
 }
 
@@ -408,14 +418,19 @@ function buildSinglePanelPrompt(params: {
   const angle = CAMERA_ANGLE_META[frame.cameraAngle]?.en || "eye-level angle";
   const desc = cleanLine(frame.visualPrompt || frame.sceneSummary || frame.title);
   const dialogue = cleanLine(frame.dialogue);
+  const clayLock =
+    detectVisualMedium(visualStyle) === "clay-stopmotion"
+      ? "Keep every character 100% handcrafted matte plasticine clay stop-motion puppet figurines (NEVER morph into real live-action humans)."
+      : "";
 
   const parts = [
     `Use this image as the starting frame. In a single unbroken ${durationSec}-second continuous shot (${shot}, ${angle}) with gentle cinematic camera motion and natural physics, animate: ${desc}.`,
     `Preserve exact character appearance, wardrobe, and ${visualStyle} look.`,
+    clayLock,
     dialogue
       ? `Audio: Natural Indonesian spoken line "${dialogue}" with clear lip-sync and matching ambient sounds, no on-screen text.`
       : `Audio: Subtle atmospheric ambient sound effects matching the scene, no spoken dialogue, no on-screen text.`,
-  ];
+  ].filter(Boolean);
   return sanitizePromptForFlowPolicy(parts.join(" "), { kind: "video" }).prompt;
 }
 
@@ -438,9 +453,14 @@ export function isClipRelayEligibleForPlans(
 ): boolean {
   if (!prevPlan || relayMode === "off") return false;
   if (relayMode === "all-clips") return true;
-  if (!plan.sameLocationAsPrev) return false;
-  // POV: Explainer builds progressive layers on the SAME Master Diorama Stage — Estafet Frame Akhir is ideal!
+  // POV: Explainer continuously evolves ONE Master Stage / Diorama layer-by-layer —
+  // always relay from Clip N-1's ending frame even if sub-layer location hints vary!
   if (genre === "pov-explainer") return true;
+  if (!plan.sameLocationAsPrev) return false;
+  // POV: Series uses 0% lip-sync diegetic storytelling inside the same room —
+  // relay seamlessly across ALL same-room shots (including tactile inserts, tracking, reactions & holds)
+  // so lighting, room geometry, and prop state never reset or jump-cut!
+  if (genre === "pov-series") return true;
   if (isFaceFreeShotType(prevPlan.shotType)) return false;
   if (isFaceFreeShotType(plan.shotType)) return false;
   return true;
@@ -471,7 +491,9 @@ export function buildOmniClipPlans(
     const resolvedStyle = resolveEditStyle(sb.editStyle);
     const isMicrodrama = resolvedStyle === "microdrama";
     const isHybrid = resolvedStyle === "hybrid";
-    const isPovGenre = sb.genre === "pov-explainer" || sb.genre === "pov-series";
+    const isPovExplainer = sb.genre === "pov-explainer";
+    const isPovSeries = sb.genre === "pov-series";
+    const isPovGenre = isPovExplainer || isPovSeries;
     const resolvedSegments =
       isMicrodrama || isHybrid || isPovGenre
         ? inferMicrodramaShotDefaults(segments, resolvedStyle, sb.genre)
@@ -485,7 +507,8 @@ export function buildOmniClipPlans(
     resolvedSegments.forEach((seg, idx) => {
       const prevSeg = idx > 0 ? resolvedSegments[idx - 1] : undefined;
       const nextSeg = idx < resolvedSegments.length - 1 ? resolvedSegments[idx + 1] : undefined;
-      const sameLocationAsPrev = isSameLocation(prevSeg, seg);
+      // POV: Explainer always stays on ONE continuous evolving Master Stage / Diorama across all steps
+      const sameLocationAsPrev = isPovExplainer ? Boolean(prevSeg) : isSameLocation(prevSeg, seg);
       const segFrames = ordered.filter((f) => f.segmentId === seg.id);
       const shotMeta = seg.shotType && isValidShotType(seg.shotType) ? SHOT_TYPE_CATALOG[seg.shotType] : undefined;
       const faceFreeInsert = Boolean(shotMeta && !shotMeta.faceVisible);
@@ -494,23 +517,25 @@ export function buildOmniClipPlans(
         ? clampOmniDuration(seg.flowClipSec ?? (seg.visualOnly ? 4 : isPovGenre ? 4 : 8), "ingredients")
         : safeDuration;
 
-      // For face-free macro/aerial inserts, prioritize Location & Prop assets so Veo doesn't force a face close-up
-      const assetPool = faceFreeInsert
+      // For face-free macro/aerial inserts (non-POV), prioritize Location & Prop assets so Veo doesn't force a face close-up.
+      // For POV: Explainer / POV: Series, keep core stage/character assets locked consistently as fallback too!
+      const assetPool = faceFreeInsert && !isPovGenre
         ? (() => {
             const nonChars = sb.assets.filter((a) => a.category !== "character" && Boolean(getSelectedAssetImage(a)));
             return nonChars.length > 0 ? nonChars : sb.assets;
           })()
         : sb.assets;
 
+      const lockAcrossFaceFree = isPovGenre;
       const picked = selectSegmentIngredientAssets(seg, segFrames, assetPool, 3, {
-        prevPicked: faceFreeInsert ? undefined : prevPicked,
-        sameLocationAsPrev: faceFreeInsert ? false : sameLocationAsPrev,
-        lockedCoreIds: faceFreeInsert ? undefined : lockedCoreIds,
+        prevPicked: faceFreeInsert && !lockAcrossFaceFree ? undefined : prevPicked,
+        sameLocationAsPrev: faceFreeInsert && !lockAcrossFaceFree ? false : sameLocationAsPrev,
+        lockedCoreIds: faceFreeInsert && !lockAcrossFaceFree ? undefined : lockedCoreIds,
       });
       if (idx === 0) {
         for (const p of picked) lockedCoreIds.add(p.asset.id);
       }
-      if (!faceFreeInsert) prevPicked = picked;
+      if (!faceFreeInsert || lockAcrossFaceFree) prevPicked = picked;
 
       const images: OmniInputImage[] = picked.map(({ asset, assetIndex, dataUrl }) => {
         const dec = parseDataUrlBase64(dataUrl);
@@ -554,7 +579,7 @@ export function buildOmniClipPlans(
       });
 
       const relayPrompt =
-        prevSeg && (sameLocationAsPrev || Boolean(options.forceRelayAll))
+        prevSeg && (sameLocationAsPrev || isPovExplainer || Boolean(options.forceRelayAll))
           ? buildIngredientsPrompt({
               sb,
               segment: seg,

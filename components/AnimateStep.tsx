@@ -163,7 +163,7 @@ function computePlanRelayExtractTimeSec(
   return Math.max(0.12, trimStart + playDur - 0.08);
 }
 
-/** Extracts a crisp JPEG at the clip's exact cut-point (`targetTimeSec`) or final visible frame (~0.14s before end) for seamless clip-to-clip relay. */
+/** Extracts a crisp, non-blank JPEG at the clip's exact cut-point (`targetTimeSec`) or final visible frame (~0.14s before end) for seamless clip-to-clip relay (including iOS WebKit / Orion & background tabs). */
 async function extractVideoLastFrameDataUrl(blob: Blob, targetTimeSec?: number): Promise<string | null> {
   if (typeof document === "undefined") return null;
   return new Promise((resolve) => {
@@ -171,40 +171,93 @@ async function extractVideoLastFrameDataUrl(blob: Blob, targetTimeSec?: number):
     const video = document.createElement("video");
     video.muted = true;
     video.playsInline = true;
+    video.setAttribute("playsinline", "");
+    video.setAttribute("webkit-playsinline", "");
     video.preload = "auto";
     video.crossOrigin = "anonymous";
     let settled = false;
+    let seekTriggered = false;
+    let retryCount = 0;
+    let lastDesired = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
     const finish = (val: string | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (retryTimer) clearTimeout(retryTimer);
+      video.onloadedmetadata = null;
+      video.onloadeddata = null;
+      video.onseeked = null;
+      video.onerror = null;
       video.pause();
       video.removeAttribute("src");
       video.load();
       URL.revokeObjectURL(url);
       resolve(val);
     };
-    const timer = setTimeout(() => finish(null), 9000);
+
+    const timer = setTimeout(() => finish(null), 12000);
     video.onerror = () => finish(null);
-    video.onloadedmetadata = () => {
+
+    const isLikelyBlankFrame = (ctx: CanvasRenderingContext2D, cw: number, ch: number): boolean => {
+      try {
+        let sumLuma = 0;
+        let maxChannel = 0;
+        let samples = 0;
+        for (let gy = 0; gy < 4; gy++) {
+          for (let gx = 0; gx < 4; gx++) {
+            const x = Math.min(cw - 1, Math.max(0, Math.round(((gx + 0.5) / 4) * cw)));
+            const y = Math.min(ch - 1, Math.max(0, Math.round(((gy + 0.5) / 4) * ch)));
+            const px = ctx.getImageData(x, y, 1, 1).data;
+            const r = px[0] ?? 0;
+            const g = px[1] ?? 0;
+            const b = px[2] ?? 0;
+            const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            sumLuma += luma;
+            if (r > maxChannel) maxChannel = r;
+            if (g > maxChannel) maxChannel = g;
+            if (b > maxChannel) maxChannel = b;
+            samples += 1;
+          }
+        }
+        return samples > 0 && maxChannel <= 4 && sumLuma / samples < 2.5;
+      } catch {
+        return false;
+      }
+    };
+
+    const startInitialSeek = () => {
+      if (settled || seekTriggered) return;
+      seekTriggered = true;
       const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
       const desired =
         typeof targetTimeSec === "number" && Number.isFinite(targetTimeSec) && targetTimeSec > 0
           ? Math.max(0, Math.min(Math.max(0, dur - 0.08), targetTimeSec))
           : Math.max(0, dur - 0.14);
+      lastDesired = desired;
       try {
         video.currentTime = desired;
       } catch {
         finish(null);
       }
     };
-    video.onseeked = () => {
+
+    const captureCurrentFrame = (allowRetry: boolean) => {
+      if (settled) return;
       try {
-        const vw = video.videoWidth || 1280;
-        const vh = video.videoHeight || 720;
-        const scale = Math.min(1, 1024 / Math.max(vw, vh));
-        const cw = Math.max(16, Math.round(vw * scale));
-        const ch = Math.max(16, Math.round(vh * scale));
+        const vw = video.videoWidth || 0;
+        const vh = video.videoHeight || 0;
+        if ((vw === 0 || vh === 0 || video.readyState < 2) && allowRetry && retryCount < 2) {
+          retryCount += 1;
+          retryTimer = setTimeout(() => captureCurrentFrame(retryCount < 2), 120);
+          return;
+        }
+        const safeW = vw || 1280;
+        const safeH = vh || 720;
+        const scale = Math.min(1, 1024 / Math.max(safeW, safeH));
+        const cw = Math.max(16, Math.round(safeW * scale));
+        const ch = Math.max(16, Math.round(safeH * scale));
         const canvas = document.createElement("canvas");
         canvas.width = cw;
         canvas.height = ch;
@@ -214,11 +267,41 @@ async function extractVideoLastFrameDataUrl(blob: Blob, targetTimeSec?: number):
           return;
         }
         ctx.drawImage(video, 0, 0, cw, ch);
+        if (allowRetry && retryCount < 2 && isLikelyBlankFrame(ctx, cw, ch)) {
+          retryCount += 1;
+          const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+          const fallbackTarget =
+            lastDesired > 0.25
+              ? Math.max(0.05, lastDesired - 0.18)
+              : Math.min(Math.max(0, dur - 0.05), lastDesired + 0.08);
+          if (Math.abs(fallbackTarget - lastDesired) > 0.01) {
+            lastDesired = fallbackTarget;
+            retryTimer = setTimeout(() => {
+              if (settled) return;
+              try {
+                video.currentTime = fallbackTarget;
+              } catch {
+                captureCurrentFrame(false);
+              }
+            }, 90);
+            return;
+          }
+          retryTimer = setTimeout(() => captureCurrentFrame(false), 140);
+          return;
+        }
         const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
         finish(dataUrl && dataUrl.length > 500 ? dataUrl : null);
       } catch {
         finish(null);
       }
+    };
+
+    video.onloadedmetadata = startInitialSeek;
+    video.onloadeddata = startInitialSeek;
+    video.onseeked = () => {
+      if (settled) return;
+      // Use a short timer (not requestAnimationFrame) so frame decode completes even when nmcgen is backgrounded during Flow batch renders.
+      retryTimer = setTimeout(() => captureCurrentFrame(true), 45);
     };
     video.src = url;
     video.load();
@@ -261,7 +344,20 @@ export default function AnimateStep({
   const [directingBusy, setDirectingBusy] = useState(false);
   const [clipLastFrames, setClipLastFrames] = useState<Record<string, string>>({});
   const clipLastFramesRef = useRef<Record<string, string>>({});
-  clipLastFramesRef.current = clipLastFrames;
+  const setClipLastFrameEntry = (clipId: string, frameUrl: string) => {
+    clipLastFramesRef.current = { ...clipLastFramesRef.current, [clipId]: frameUrl };
+    setClipLastFrames((prev) => ({ ...prev, [clipId]: frameUrl }));
+  };
+  const removeClipLastFrameEntry = (clipId: string) => {
+    const nextFrames = { ...clipLastFramesRef.current };
+    delete nextFrames[clipId];
+    clipLastFramesRef.current = nextFrames;
+    setClipLastFrames(nextFrames);
+  };
+  const resetClipLastFrames = () => {
+    clipLastFramesRef.current = {};
+    setClipLastFrames({});
+  };
   const [durationSec, setDurationSec] = useState<number>(() =>
     clampOmniDuration(editStyle === "microdrama" ? 4 : 8, "ingredients"),
   );
@@ -344,7 +440,6 @@ export default function AnimateStep({
   const latestSbRef = useRef<StoryboardData>(sb);
   latestSbRef.current = sb;
   const clipStatesRef = useRef<Record<string, RuntimeClipState>>(clipStates);
-  clipStatesRef.current = clipStates;
 
   const segments = useMemo(() => getStoryboardSegments(sb), [sb]);
   const orderedFrames = useMemo(() => reindexStoryboardFrames(sb.frames, segments), [sb.frames, segments]);
@@ -428,6 +523,8 @@ export default function AnimateStep({
   };
 
   const setClipState = (planId: string, patch: Partial<RuntimeClipState>) => {
+    const merged: RuntimeClipState = { ...(clipStatesRef.current[planId] ?? { status: "idle" }), ...patch };
+    clipStatesRef.current = { ...clipStatesRef.current, [planId]: merged };
     setClipStates((prev) => ({
       ...prev,
       [planId]: { ...(prev[planId] ?? { status: "idle" }), ...patch },
@@ -472,29 +569,31 @@ export default function AnimateStep({
   useEffect(() => {
     let active = true;
     setClipsHydrated(false);
+    resetClipLastFrames();
     void clipVideoDb
       .listByProject(project.id)
       .then((items) => {
         if (!active || items.length === 0) return;
-        setClipStates((prev) => {
-          const next = { ...prev };
-          for (const item of items) {
-            if (next[item.clipId]?.blobUrl) continue;
-            const blobUrl = URL.createObjectURL(item.blob);
-            blobUrlsRef.current.push(blobUrl);
-            next[item.clipId] = {
-              ...(next[item.clipId] ?? { status: "ready" }),
-              status: "ready",
-              blob: item.blob,
-              blobUrl,
-              filename: item.filename,
-              source: item.source === "flow-extension" ? "flow-extension" : "flow-upload",
-              error: undefined,
-              progressText: undefined,
-            };
-          }
-          return next;
-        });
+        const hydratedEntries: Record<string, RuntimeClipState> = {};
+        for (const item of items) {
+          if (clipStatesRef.current[item.clipId]?.blobUrl) continue;
+          const blobUrl = URL.createObjectURL(item.blob);
+          blobUrlsRef.current.push(blobUrl);
+          hydratedEntries[item.clipId] = {
+            ...(clipStatesRef.current[item.clipId] ?? { status: "ready" }),
+            status: "ready",
+            blob: item.blob,
+            blobUrl,
+            filename: item.filename,
+            source: item.source === "flow-extension" ? "flow-extension" : "flow-upload",
+            error: undefined,
+            progressText: undefined,
+          };
+        }
+        if (Object.keys(hydratedEntries).length > 0) {
+          clipStatesRef.current = { ...clipStatesRef.current, ...hydratedEntries };
+          setClipStates((prev) => ({ ...prev, ...hydratedEntries }));
+        }
         // Pre-extract cut-point frames in background so Estafet Seamless matches trimmed shots even after reload
         const curStyle = resolveEditStyle(latestSbRef.current.editStyle);
         const curSegs = getStoryboardSegments(latestSbRef.current);
@@ -506,8 +605,7 @@ export default function AnimateStep({
           const cutSec = computePlanRelayExtractTimeSec(matchedPlan, matchedSeg, curStyle);
           void extractVideoLastFrameDataUrl(item.blob, cutSec).then((frameUrl) => {
             if (!active || !frameUrl) return;
-            clipLastFramesRef.current = { ...clipLastFramesRef.current, [item.clipId]: frameUrl };
-            setClipLastFrames((prev) => ({ ...prev, [item.clipId]: frameUrl }));
+            setClipLastFrameEntry(item.clipId, frameUrl);
           });
         }
       })
@@ -599,8 +697,7 @@ export default function AnimateStep({
     const cutSec = computePlanRelayExtractTimeSec(plan, matchedSeg, curStyle);
     const lastFrameUrl = await extractVideoLastFrameDataUrl(blob, cutSec).catch(() => null);
     if (lastFrameUrl) {
-      clipLastFramesRef.current = { ...clipLastFramesRef.current, [plan.id]: lastFrameUrl };
-      setClipLastFrames((prev) => ({ ...prev, [plan.id]: lastFrameUrl }));
+      setClipLastFrameEntry(plan.id, lastFrameUrl);
     }
 
     await clipVideoDb
@@ -641,10 +738,7 @@ export default function AnimateStep({
       error: undefined,
       progressText: undefined,
     });
-    const nextFrames = { ...clipLastFramesRef.current };
-    delete nextFrames[plan.id];
-    clipLastFramesRef.current = nextFrames;
-    setClipLastFrames(nextFrames);
+    removeClipLastFrameEntry(plan.id);
     persistClipRecord(plan, { status: "idle" });
     await clipVideoDb.del(project.id, plan.id).catch(() => {});
     setGlobalNotice(`Video pada ${plan.label} dilepas.`);
@@ -846,8 +940,7 @@ export default function AnimateStep({
           () => null,
         );
         if (relayStartFrame) {
-          clipLastFramesRef.current = { ...clipLastFramesRef.current, [prevPlan.id]: relayStartFrame };
-          setClipLastFrames((prev) => ({ ...prev, [prevPlan.id]: relayStartFrame! }));
+          setClipLastFrameEntry(prevPlan.id, relayStartFrame);
         }
       }
     }
@@ -999,8 +1092,20 @@ export default function AnimateStep({
     setGlobalError("");
     const planIdx = plansRef.current.findIndex((p) => p.id === plan.id);
     const prevPlan = planIdx > 0 ? plansRef.current[planIdx - 1] : null;
-    const prevLastFrame =
+    let prevLastFrame =
       isClipRelayEligible(plan, prevPlan) && prevPlan ? clipLastFramesRef.current[prevPlan.id] ?? null : null;
+    if (!prevLastFrame && isClipRelayEligible(plan, prevPlan) && prevPlan && clipStatesRef.current[prevPlan.id]?.blob) {
+      const prevSeg = prevPlan.segmentId
+        ? getStoryboardSegments(latestSbRef.current).find((s) => s.id === prevPlan.segmentId)
+        : undefined;
+      const cutSec = computePlanRelayExtractTimeSec(prevPlan, prevSeg, editStyle);
+      prevLastFrame = await extractVideoLastFrameDataUrl(clipStatesRef.current[prevPlan.id].blob!, cutSec).catch(
+        () => null,
+      );
+      if (prevLastFrame) {
+        setClipLastFrameEntry(prevPlan.id, prevLastFrame);
+      }
+    }
     const useRelayFrame = Boolean(prevLastFrame);
     const activePrompt =
       promptOverrides[plan.id]?.trim() || (useRelayFrame && plan.relayPrompt ? plan.relayPrompt : plan.prompt);
@@ -1376,8 +1481,7 @@ export default function AnimateStep({
         const cutSec = computePlanRelayExtractTimeSec(matchedPlan, updatedSeg, editStyle);
         void extractVideoLastFrameDataUrl(clipBlob, cutSec).then((frameUrl) => {
           if (!frameUrl) return;
-          clipLastFramesRef.current = { ...clipLastFramesRef.current, [matchedPlan.id]: frameUrl };
-          setClipLastFrames((prev) => ({ ...prev, [matchedPlan.id]: frameUrl }));
+          setClipLastFrameEntry(matchedPlan.id, frameUrl);
         });
       }
     }

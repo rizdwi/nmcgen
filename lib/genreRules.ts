@@ -346,12 +346,12 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "BABAK 3 (Efek Samping & Aha! Dunia Nyata): Eskalasi rantai masalah ke lapisan lebih dalam lalu kaitkan dengan 1 momen 'Aha!' fakta dunia nyata yang bikin penonton spontan paham kenapa dunia/sistem nyata bekerja seperti itu.",
       "BABAK 4 (Klimaks Sistem Utuh & Bukti Nyata): Perlihatkan seluruh lapisan solusi dan mekanisme dari Segmen 1 hingga sekarang bekerja serempak dalam 1 panggung visual utuh yang memuaskan mata!",
       "BABAK 5 (Payoff Inversi & Twist Penutup): Balikkan ekspektasi awal lewat 1 punchline inversi cerdas ('Selamat, kamu baru saja menciptakan...' atau 'Itulah kenapa sebenarnya...') yang mengait balik tepat ke premis Segmen 1.",
-      "WAJIB 100% 1 suara `Narator: \"...\"` memakai sudut pandang 'Kamu...' (0% dialog karakter, 0% lip-sync). Setiap segmen wajib punya 1 aksi visual konkret yang bertambah/berubah di atas Panggung Master (Diorama/Penampang) yang SAMA!",
+      "WAJIB 100% 1 suara `Narator: \"...\"` memakai sudut pandang 'Kamu...' (0% dialog karakter, 0% lip-sync). Setiap segmen wajib melanjutkan LANGSUNG dari kondisi akhir visual segmen sebelumnya (Estafet Frame Akhir) di atas 1 Panggung Master / Diorama yang SAMA agar semua lapisan bertumbuh mulus tanpa loncat-loncat!",
     ],
     forbiddenRules: [
       "DILARANG memakai dialog tokoh atau lip-sync (`Budi: \"...\"`) — seluruh ucapan HANYA lewat `Narator: \"...\"` agar audio TTS super bersih dan visual Veo fokus 100% animasi + tactile foley SFX.",
       "DILARANG terdengar seperti ceramah kuliah datar atau daftar poin tanpa rantai 'Tapi... -> Jadi... -> Sekarang...' (Tangga Domino).",
-      "DILARANG melompat-lompat antar ruangan/dunia acak; pertahankan 1 Master Stage / Diorama / Penampang Utama yang berevolusi lapis demi lapis!",
+      "DILARANG melompat-lompat antar ruangan/dunia acak atau mereset panggung; pertahankan 1 Master Stage / Diorama Utama yang berevolusi kumulatif lapis demi lapis dari frame akhir segmen sebelumnya!",
     ],
     assetRules: [
       "Fokus pada 1 Aset Panggung Utama / Master Diorama (`location` berupa penampang cutaway/isometrik/macro sistem yang dibahas) + 1-3 elemen/properti mekanisme kunci (`prop`) dan opsional 1 figur miniatur tanpa bicara (`character`) jika perlu menunjukkan skala.",
@@ -361,7 +361,7 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Prioritaskan `narration` (100% Narator 'Kamu...') dan deskripsikan suara foley fisik taktil yang memuaskan (gali tanah, klik tuas, aliran air, koin berdenting, katup menutup).",
     ],
     flowCameraStyle:
-      "smooth steady architectural diorama push-ins, clean cutaway cross-section reveals, and tactile macro close-ups tracking step-by-step physical layers building continuously on the same master stage",
+      "smooth continuous architectural diorama camera glides, push-ins, and cutaway reveals continuing seamlessly from each previous ending frame without jump cuts",
     flowLightingStyle:
       "bright clean natural studio daylight with crisp readable material textures, gentle soft shadows, and zero gloomy darkness",
     flowSoundStyle:
@@ -389,7 +389,7 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
     label: "POV: Series (Sinematik Berseri)",
     badge: "POV Series",
     summary:
-      "Narasi batin orang ke-2 ('Kamu...') gaya fabel sinematik berseri (DNA Eliot Room / Fable 9), 1 Aturan Dunia konsisten, 0% lip-sync & diegetic storytelling, ritme Fast-Cut (1.8-2.6s) dikontras Long Hold 8s, ditutup Smash-Cut Black Title Card Episode!",
+      "Narasi batin orang ke-2 ('Kamu...') gaya fabel sinematik berseri (DNA Eliot Room / Fable 9), 1 Aturan Dunia konsisten, 0% lip-sync & diegetic storytelling, Estafet Frame Akhir mulus di dalam ruangan, kontras ritme vs Long Hold 8s, ditutup Smash-Cut Black Title Card Episode!",
     recommendedVisualStyleId: "stop-motion-wood",
     voiceBalance: "narrator-heavy",
     voiceBalanceLabel: "1 Narator Batin 'Kamu...' (TTS + Foley + Dark BGM · 0% lip-sync)",
@@ -410,12 +410,12 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "BABAK 3 (Hubris & Fase Mainan Eskalasi): Setelah merasa aman, 'Kamu' jadi serakah/nekat mempermainkan aturan itu berulang kali dengan ritme potongan cepat (`fast-cut` aksi beruntun & detail taktil) sampai melampaui batas wajar.",
       "BABAK 4 (Klimaks Konsekuensi & Bukaan Ruang Ke-2): Aturan dunia membalas telak! Pintu/dinding/jalur menuju Ruang Ke-2 yang bersebelahan akhirnya terbuka atau terungkap — memperlihatkan skala konsekuensi mengerikan/mengejutkan dari tindakanmu.",
       "BABAK 5 (Aksi Putus Asa & Twist Cliffhanger): Di segmen terakhir, 'Kamu' melakukan 1 tindakan putus asa/nekat terakhir yang justru memicu twist fatal/aneh di detik puncak — tahan ketegangan tepat sebelum SMASH-CUT HITAM (`JUDUL | EPISODE N`)!",
-      "WAJIB 100% 1 suara `Narator: \"...\"` memakai sudut pandang 'Kamu...' (0% dialog lip-sync tokoh!). Sisipkan 2-3 segmen `[VISUAL ONLY]` hening/foley + minimal 1 segmen bertanda `[LONG HOLD 8s]` untuk kontras tensi ekstrem!",
+      "WAJIB 100% 1 suara `Narator: \"...\"` memakai sudut pandang 'Kamu...' (0% dialog lip-sync tokoh!). Untuk segmen di ruangan yang sama, awal SEGMEN N+1 WAJIB melanjutkan langsung secara visual dari posisi akhir SEGMEN N (Estafet Frame Akhir mulus tanpa loncat-loncat). Sisipkan 2-3 segmen `[VISUAL ONLY]` hening/foley + minimal 1 segmen `[LONG HOLD 8s]`!",
     ],
     forbiddenRules: [
       "DILARANG menulis dialog lip-sync antar karakter (`Tokoh: \"...\"`) — karakter boleh bereaksi, menoleh, menyentuh, atau membaca objek diegetik, tetapi suara bicara HANYA 1 Narator batin 'Kamu...'.",
       "DILARANG melanggar Aturan Dunia (World Rule) yang sudah ditetapkan di Babak 1 secara acak.",
-      "DILARANG membuang terlalu banyak lokasi; kunci maksimal 1 Ruang Utama + 1 Ruang Ke-2 bersebelahan agar atmosfer claustrophobic & sinematik tetap pekat.",
+      "DILARANG membuang terlalu banyak lokasi atau melompat-lompat acak; kunci maksimal 1 Ruang Utama + 1 Ruang Ke-2 bersebelahan dengan sambungan Estafet Frame Akhir yang rapi.",
     ],
     assetRules: [
       "Ekstrak tepat 1 Protagonis 'Kamu' (ciri kostum & siluet taktil khas, tanpa perlu lip-sync), 1 Ruang Utama (`location` dengan lampu tungsten hangat & bayangan dalam), opsional 1 Ruang Ke-2 bersebelahan (`location`), dan 1-2 Properti Cacat Ikonik / Alat Aturan Dunia (`prop`).",
@@ -425,7 +425,7 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
       "Kontraskan potongan cepat (`1.8-2.6s`) saat aksi/eskalasi dengan 1-2 shot panjang tenang (`8s` long hold) saat ancaman/aturan dunia bekerja.",
     ],
     flowCameraStyle:
-      "cinematic miniature & tabletop thriller camera grammar: tight tactile inserts of hands and imperfect props, uneasy over-the-shoulder reveals, rhythmic rapid cuts contrasted with slow deliberate 8-second suspense push-ins",
+      "cinematic miniature & tabletop thriller camera grammar: smooth continuous camera glides, push-ins toward hands and imperfect props, uneasy pans continuing seamlessly from each previous ending frame, contrasted with slow deliberate 8-second suspense push-ins",
     flowLightingStyle:
       "moody warm practical tungsten key light carved against deep enveloping atmospheric shadows, subtle dust motes, flickering indicator glow, dramatic high-contrast color separation",
     flowSoundStyle:

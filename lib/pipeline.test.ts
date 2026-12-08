@@ -68,10 +68,12 @@ import {
   STORY_GENRE_LIST,
 } from "./genreRules.ts";
 import {
+  adaptCharacterDescForMedium,
   canConnect,
   createDefaultNode,
   createEmptyProject,
   createStarterProject,
+  detectVisualMedium,
   matchVisualStylePreset,
   VISUAL_STYLE_PRESETS,
 } from "./presets.ts";
@@ -173,7 +175,7 @@ import {
   isClipRelayEligibleForPlans,
   matchDownloadedVideoToPlan,
 } from "./omniAnimation.ts";
-import type { NmcProject, SegmentNodeData, StoryboardData, StorySegment } from "./types.ts";
+import type { NmcProject, SegmentNodeData, StoryAsset, StoryboardData, StorySegment } from "./types.ts";
 
 // Synthetic test fixture built in test code only (no hardcoded sample in app source)
 function makeFixtureProject(): NmcProject {
@@ -3953,6 +3955,368 @@ assert.equal(
   povSerCliffhangerAudit.warnings.some((w) => /menggantung/i.test(w)),
   false,
   "POV: Series audit must allow intentional Smash-Cut cliffhanger endings",
+);
+
+// =========================================================================
+// 45. SEAMLESS END-FRAME ESTAFET & SMOOTH CAMERA GLIDES FOR POV EXPLAINER & POV SERIES
+// =========================================================================
+
+// 45a. POV: Explainer stays Estafet relay-eligible even if sub-layer locationHint differs or shotType is face-free
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: false, shotType: "insert-macro", visualOnly: false },
+    { shotType: "establishing-aerial", visualOnly: false },
+    "same-location",
+    "pov-explainer",
+  ),
+  true,
+  "POV: Explainer must stay Estafet relay-eligible across ALL evolving Master Stage sub-layers",
+);
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: true, shotType: "insert-macro", visualOnly: false },
+    { shotType: "establishing-aerial", visualOnly: false },
+    "off",
+    "pov-explainer",
+  ),
+  false,
+  "Explicit relayMode='off' must still disable Estafet for POV: Explainer",
+);
+
+// 45b. POV: Series stays Estafet relay-eligible across ALL same-room shots (including face-free inserts/tracking),
+//      and only switches back to Ingredients on genuine Room 1 -> Room 2 transitions!
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: true, shotType: "insert-macro", visualOnly: true },
+    { shotType: "reaction-cu", visualOnly: false },
+    "same-location",
+    "pov-series",
+  ),
+  true,
+  "POV: Series same-room insert-macro must stay Estafet relay-eligible (no jump cut reset)",
+);
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: true, shotType: "end-hook", visualOnly: false },
+    { shotType: "insert-macro", visualOnly: true },
+    "same-location",
+    "pov-series",
+  ),
+  true,
+  "POV: Series clip right after same-room insert-macro must stay Estafet relay-eligible",
+);
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: false, shotType: "establishing-aerial", visualOnly: false },
+    { shotType: "tracking-action", visualOnly: false },
+    "same-location",
+    "pov-series",
+  ),
+  false,
+  "POV: Series Room 1 -> Room 2 location transition must anchor Room 2 via Ingredients",
+);
+
+// 45c. buildOmniClipPlans forces sameLocationAsPrev & generates relayPrompt for POV: Explainer even when locationHint varies
+const povExpRelayProj = createStoryboardProject("Rumah Bukit Estafet", {
+  genre: "pov-explainer",
+  visualStyle: VISUAL_STYLE_PRESETS.find((p) => p.id === "cutaway-diorama")!.prompt,
+  aspectRatio: "16:9",
+});
+povExpRelayProj.storyboard!.assets = [
+  {
+    id: "loc-diorama",
+    name: "Diorama Bukit",
+    category: "location",
+    roleInScript: "Master stage",
+    visualDesc: "Cutaway hillside diorama",
+    approved: true,
+    candidates: [{ id: "c1", dataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRg==", model: "test", createdAt: 1 }],
+    selectedCandidateId: "c1",
+  },
+];
+povExpRelayProj.storyboard!.segments = [
+  {
+    ...povExpSeg,
+    id: "pe-r1",
+    index: 1,
+    locationHint: "EXT. BUKIT BAGIAN ATAS - SIANG",
+    shotType: "establishing-aerial",
+  },
+  {
+    ...povExpSeg,
+    id: "pe-r2",
+    index: 2,
+    title: "Lapisan Drainase",
+    locationHint: "INT. RONGGA TANAH BAWAH - SIANG",
+    shotType: "insert-macro",
+    flowShot: {
+      startPose: "Damp mud cavity with droplets pooling along the cut ridge",
+      actionPrompt: "Clay drainage pipes slide neatly into the mud trench as water diverts away smoothly.",
+      endPose: "Installed drainage channels keeping the inner soil cavity dry",
+      sfx: "crisp pipe click, steady water diversion trickle",
+    },
+  },
+];
+const povExpPlans = buildOmniClipPlans(povExpRelayProj, { mode: "ingredients", durationSec: 4, resolution: "720p" });
+assert.equal(povExpPlans.length, 2);
+assert.equal(povExpPlans[1].sameLocationAsPrev, true, "POV: Explainer Clip 2 must force sameLocationAsPrev=true");
+assert.ok(povExpPlans[1].relayPrompt && povExpPlans[1].relayPrompt.length > 50, "POV: Explainer Clip 2 must compile relayPrompt");
+
+// 45d. relay-frame prompt uses smooth continuous camera glide (ZERO static Shot grammar cut!) & preserves built layers
+const povRelayPrompt = buildFlowIngredientsPrompt({
+  sb: povExpRelayProj.storyboard!,
+  segment: povExpRelayProj.storyboard!.segments[1],
+  prevSegment: povExpRelayProj.storyboard!.segments[0],
+  totalSegments: 6,
+  ingredients: [],
+  durationSec: 4,
+  deliveryMode: "relay-frame",
+});
+assert.ok(
+  povRelayPrompt.includes("Smooth continuous camera push-in directly from the attached starting frame"),
+  "relay-frame insert-macro must use smooth continuous camera push-in instead of static jump-cut framing",
+);
+assert.equal(
+  povRelayPrompt.includes("Shot grammar (insert-macro):"),
+  false,
+  "relay-frame mode must NOT inject contradictory static Shot grammar directive",
+);
+assert.ok(
+  povRelayPrompt.includes("Preserve every previously built layer"),
+  "POV relay-frame prompt must preserve all previously built layers from the attached start frame",
+);
+
+// 45e. Director AI prompt tags POV: Explainer & POV: Series same-stage/same-room clips with DIRECT ESTAFET & smooth Framing Target
+const povExpDirBuilt = buildFlowDirectorPromptsPrompt({
+  projectName: "Rumah Bukit Estafet",
+  sb: povExpRelayProj.storyboard!,
+  segments: povExpRelayProj.storyboard!.segments,
+  durationSec: 4,
+});
+assert.ok(
+  povExpDirBuilt.prompt.includes("SAME MASTER STAGE, DIRECT ESTAFET FROM CLIP 1'S FINAL FRAME"),
+  "POV: Explainer director prompt must tag Clip 2 as DIRECT ESTAFET on the same Master Stage",
+);
+assert.ok(
+  povExpDirBuilt.prompt.includes("Smooth Continuous Camera Glide from Clip 1 End Frame"),
+  "POV: Explainer Estafet clips must use smooth continuous Framing Target instead of static angle jump",
+);
+assert.ok(
+  povExpDirBuilt.prompt.includes("END FRAME N-1 -> START FRAME N"),
+  "Director prompt must enforce END FRAME N-1 -> START FRAME N baton pass",
+);
+
+const povSerDirBuilt = buildFlowDirectorPromptsPrompt({
+  projectName: "Fable 9",
+  sb: povSerSb,
+  segments: [
+    { ...povSerInferred[0], shotType: "establishing-aerial" },
+    { ...povSerInferred[1], shotType: "insert-macro" },
+    { ...povSerInferred[2], shotType: "reaction-cu" },
+  ],
+  durationSec: 4,
+});
+assert.ok(
+  povSerDirBuilt.prompt.includes("SAME ROOM, DIRECT ESTAFET FROM CLIP 1'S FINAL FRAME") &&
+    povSerDirBuilt.prompt.includes("SAME ROOM, DIRECT ESTAFET FROM CLIP 2'S FINAL FRAME"),
+  "POV: Series director prompt must tag same-room insert & post-insert clips as DIRECT ESTAFET",
+);
+assert.ok(
+  povSerDirBuilt.prompt.includes("Smooth Continuous Camera Move from Clip 1 End Frame"),
+  "POV: Series same-room Estafet clips must use smooth continuous Framing Target",
+);
+
+// 45f. Script generation prompts for POV: Explainer & POV: Series enforce ESTAFET VISUAL continuation
+const povExpScriptBuilt = buildGenerateScriptPrompt({
+  projectName: "Rumah Bukit",
+  idea: "Membangun rumah bawah tanah di dalam bukit",
+  genre: "pov-explainer",
+  visualStyle: povExpSb.visualStyle,
+  aspectRatio: "16:9",
+  targetSegments: 8,
+  editStyle: "hybrid",
+});
+assert.ok(
+  povExpScriptBuilt.prompt.includes("ESTAFET VISUAL KUMULATIF"),
+  "POV: Explainer script prompt must enforce cumulative end-to-start Estafet visual continuity",
+);
+assert.ok(
+  povSerScriptPrompt.prompt.includes("ESTAFET VISUAL REAL-TIME"),
+  "POV: Series script prompt must enforce real-time same-room Estafet visual continuity",
+);
+
+// =========================================================================
+// 46. STRICT CLAYMATION / STOP-MOTION CHARACTER MEDIUM LOCK (ANTI-LIVE-ACTION DRIFT)
+// =========================================================================
+
+const clayPresetPrompt = VISUAL_STYLE_PRESETS.find((p) => p.id === "stop-motion-wood")!.prompt;
+const legacyClayPrompt =
+  "Handcrafted Laika-inspired stop-motion miniature aesthetic, carved matte wood grain, knit wool fabrics, subtle tactile clay textures, miniature tabletop photography";
+
+assert.equal(detectVisualMedium(clayPresetPrompt), "clay-stopmotion");
+assert.equal(detectVisualMedium(legacyClayPrompt), "clay-stopmotion");
+assert.equal(detectVisualMedium("Boneka karakter tanah liat claymation"), "clay-stopmotion");
+assert.equal(detectVisualMedium(VISUAL_STYLE_PRESETS.find((p) => p.id === "cutaway-diorama")!.prompt), "miniature-diorama");
+assert.equal(detectVisualMedium(VISUAL_STYLE_PRESETS.find((p) => p.id === "anime-modern")!.prompt), "illustrated-2d");
+assert.equal(detectVisualMedium(VISUAL_STYLE_PRESETS[0].prompt), "live-action");
+assert.equal(matchVisualStylePreset(legacyClayPrompt), "stop-motion-wood", "Legacy stop-motion-wood string must still match preset");
+
+const adaptedClayChar = adaptCharacterDescForMedium(
+  "Raka: young adult man, warm Indonesian tan skin, neatly swept side-parted hair, wearing denim jacket",
+  clayPresetPrompt,
+);
+assert.ok(
+  /sculpted claymation puppet figurine/i.test(adaptedClayChar),
+  `Clay character adaptation must explicitly lock puppet figurine wording, got: ${adaptedClayChar}`,
+);
+assert.equal(
+  /\bskin\b/i.test(adaptedClayChar),
+  false,
+  `Clay character adaptation must scrub raw human 'skin' cues, got: ${adaptedClayChar}`,
+);
+
+// 46b. buildContinuityBible for claymation must NEVER force 35mm lens and must explicitly forbid live-action humans
+const clayCharAsset: StoryAsset = {
+  id: "clay-raka",
+  name: "Raka",
+  category: "character",
+  roleInScript: "Protagonis utama",
+  visualDesc: "young adult man, warm Indonesian tan skin, wearing mustard knit sweater and dark trousers",
+  approved: true,
+  isAnchor: true,
+  candidates: [],
+};
+const claySb: StoryboardData = {
+  ...createEmptyStoryboard({ genre: "pov-series", visualStyle: clayPresetPrompt }),
+  assets: [clayCharAsset],
+};
+const clayBible = buildContinuityBible(claySb);
+assert.equal(clayBible.includes("35mm lens"), false, "Claymation Continuity Bible must NEVER inject 35mm lens");
+assert.ok(
+  /claymation|plasticine clay/i.test(clayBible),
+  `Claymation Continuity Bible must preserve claymation medium without truncating it away, got: ${clayBible}`,
+);
+assert.ok(
+  clayBible.includes("NEVER live-action human actors"),
+  "Claymation Continuity Bible must explicitly forbid live-action human actors",
+);
+
+// 46c. buildAssetImagePrompt for claymation character must enforce sculpted clay puppet figurine sheet (zero human skin)
+const clayAssetImgPrompt = buildAssetImagePrompt(clayCharAsset, clayPresetPrompt);
+assert.ok(
+  clayAssetImgPrompt.includes("claymation stop-motion puppet figurine design sheet"),
+  "Clay character asset image prompt must explicitly request a claymation stop-motion puppet figurine sheet",
+);
+assert.ok(
+  clayAssetImgPrompt.includes("STRICTLY NOT a real human person"),
+  "Clay character asset image prompt must explicitly forbid real human photography",
+);
+assert.equal(
+  /warm Indonesian tan skin/i.test(clayAssetImgPrompt),
+  false,
+  "Clay character asset image prompt must adapt human skin wording into matte sculpted clay",
+);
+
+// 46d. buildFlowIngredientsPrompt (Ingredients & Relay) for claymation locks clay puppet medium at TOP and Avoid guardrails
+const claySeg: StorySegment = {
+  id: "cl-1",
+  index: 1,
+  title: "Sentuh Tuas Merah",
+  locationHint: "INT. KAMAR KAYU - MALAM",
+  scriptContent: 'Narator: "Kamu menatap tuas merah di depanmu."',
+  targetPanels: 1,
+  voLines: [{ id: "cv1", kind: "narration", text: "Kamu menatap tuas merah di depanmu." }],
+  flowShot: {
+    startPose: "Raka clay puppet standing beside the wooden desk under a warm tungsten desk lamp",
+    actionPrompt: "The sculpted clay puppet slowly reaches out one matte clay hand toward the glowing red lever.",
+    endPose: "Clay fingertips resting right above the red lever",
+    sfx: "wood creak, gentle tungsten hum",
+  },
+};
+const clayVeoIngredients = buildFlowIngredientsPrompt({
+  sb: claySb,
+  segment: claySeg,
+  totalSegments: 8,
+  ingredients: [{ category: "character", name: "Raka", desc: clayCharAsset.visualDesc }],
+  durationSec: 4,
+  deliveryMode: "ingredients",
+});
+const clayVeoRelay = buildFlowIngredientsPrompt({
+  sb: claySb,
+  segment: { ...claySeg, id: "cl-2", index: 2 },
+  prevSegment: claySeg,
+  totalSegments: 8,
+  ingredients: [],
+  durationSec: 4,
+  deliveryMode: "relay-frame",
+});
+for (const [label, prompt] of [
+  ["ingredients", clayVeoIngredients],
+  ["relay-frame", clayVeoRelay],
+] as const) {
+  assert.ok(
+    prompt.includes("STRICT CLAYMATION LOCK"),
+    `Clay Veo ${label} prompt must front-load STRICT CLAYMATION LOCK`,
+  );
+  assert.ok(
+    prompt.includes("real live-action human actors, photorealistic human skin"),
+    `Clay Veo ${label} prompt must forbid live-action human actors & human skin in Avoid guardrails`,
+  );
+  assert.equal(
+    /warm Indonesian tan skin/i.test(prompt),
+    false,
+    `Clay Veo ${label} prompt must adapt Character lock away from raw human skin cues`,
+  );
+}
+
+// 46e. Director AI, Asset Extraction, and Frame Composition also enforce claymation puppet lock
+const clayDirBuilt = buildFlowDirectorPromptsPrompt({
+  projectName: "Kamar Kayu",
+  sb: claySb,
+  segments: [claySeg],
+  durationSec: 4,
+});
+assert.ok(
+  clayDirBuilt.prompt.includes("STRICT CLAYMATION CHARACTER MEDIUM LOCK"),
+  "Clay Director AI prompt must enforce STRICT CLAYMATION CHARACTER MEDIUM LOCK",
+);
+const clayExtractBuilt = buildExtractAssetsFromScriptPrompt({
+  projectName: "Kamar Kayu",
+  scriptText: 'SEGMEN 1 | INT. KAMAR KAYU\nRaka berdiri di kamar kayu.',
+  visualStyle: clayPresetPrompt,
+  genre: "pov-series",
+});
+assert.ok(
+  clayExtractBuilt.prompt.includes("KHUSUS GAYA CLAYMATION / STOP-MOTION"),
+  "Clay asset extraction prompt must instruct Gemini to describe characters as matte clay puppets",
+);
+const clayFramePrompt = composeStoryboardFramePrompt(
+  {
+    id: "cf-1",
+    index: 1,
+    segmentId: "cl-1",
+    title: "Tuas Merah",
+    sceneSummary: "Raka meraih tuas",
+    visualPrompt: "Raka reaches toward the red lever",
+    scriptExcerpt: "",
+    dialogue: "",
+    shotSize: "MS",
+    cameraAngle: "Front",
+    assetIds: ["clay-raka"],
+    sameLocationAsPrev: false,
+    approved: false,
+    candidates: [],
+  },
+  { visualStyle: clayPresetPrompt, assets: [clayCharAsset], genre: "pov-series" },
+);
+assert.ok(
+  clayFramePrompt.prompt.includes("STRICT CLAYMATION MEDIUM LOCK"),
+  "Clay storyboard frame prompt must inject STRICT CLAYMATION MEDIUM LOCK",
+);
+assert.equal(
+  clayFramePrompt.prompt.includes("natural body proportions"),
+  false,
+  "Clay storyboard frame prompt must not request realistic human body proportions",
 );
 
 console.log("nmcGen pipeline tests: all passed");

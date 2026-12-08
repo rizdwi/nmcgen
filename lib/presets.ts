@@ -210,9 +210,9 @@ export const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
   {
     id: "stop-motion-wood",
     label: "Stop-Motion Kayu & Claymation (POV Series)",
-    summary: "Tekstur kayu pahat, rajutan wol & tanah liat bergaya Laika / Eliot Room, lampu tungsten dramatis",
+    summary: "Boneka karakter tanah liat claymation, set kayu pahat & wol bergaya Laika / Aardman, lampu tungsten dramatis",
     prompt:
-      "Handcrafted Laika-inspired stop-motion miniature aesthetic, carved matte wood grain, knit wool fabrics, subtle tactile clay textures, miniature tabletop photography, dramatic warm practical tungsten lamp against deep atmospheric shadows, 24fps filmic lens",
+      "Handcrafted claymation and stop-motion puppet animation (Laika / Aardman style), sculpted matte plasticine clay character figurines with handmade clay faces and subtle fingerprint texture, carved matte wood miniature sets, knit wool miniature outfits, dramatic warm practical tungsten lamp against deep atmospheric shadows",
   },
   {
     id: "isometric-miniature",
@@ -232,10 +232,57 @@ export const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
 
 export const DEFAULT_VISUAL_STYLE = VISUAL_STYLE_PRESETS[0].prompt;
 
+export type VisualMediumCategory = "clay-stopmotion" | "miniature-diorama" | "illustrated-2d" | "live-action";
+
+const CLAY_STOPMOTION_STYLE_RE =
+  /\b(clay|claymation|plasticine|tanah\s*liat|stop[- ]?motion|puppet|figurine|laika|aardman)\b/i;
+const ILLUSTRATED_2D_STYLE_RE =
+  /\b(anime|cel[- ]?shad|comic|webtoon|editorial|illustration|watercolor|gouache|2d|lineart|hand[- ]?painted)\b/i;
+const MINIATURE_DIORAMA_STYLE_RE =
+  /\b(diorama|cutaway|miniature|isometric|tilt[- ]?shift)\b/i;
+
+/** Classifies a project's visualStyle into its rendering medium so prompts lock characters strictly in that medium. */
+export function detectVisualMedium(visualStyle?: string): VisualMediumCategory {
+  const text = (visualStyle || "").trim();
+  if (!text) return "live-action";
+  if (CLAY_STOPMOTION_STYLE_RE.test(text)) return "clay-stopmotion";
+  if (ILLUSTRATED_2D_STYLE_RE.test(text)) return "illustrated-2d";
+  if (MINIATURE_DIORAMA_STYLE_RE.test(text)) return "miniature-diorama";
+  return "live-action";
+}
+
+/**
+ * Adapts character descriptions for claymation / stop-motion projects so realistic human skin/actor cues
+ * never hijack Nano Banana or Veo into generating normal live-action human models.
+ */
+export function adaptCharacterDescForMedium(desc: string, visualStyle?: string): string {
+  const cleanDesc = (desc || "").trim();
+  if (!cleanDesc) return "";
+  if (detectVisualMedium(visualStyle) !== "clay-stopmotion") return cleanDesc;
+  const adapted = cleanDesc
+    .replace(
+      /\b(warm\s+indonesian\s+tan|deep\s+warm\s+brown\s+indonesian|fair\s+pale|weathered\s+gaunt\s+aged|natural|realistic)\s+skin\b/gi,
+      "$1 matte sculpted clay surface",
+    )
+    .replace(/\bskin\s+tone\b/gi, "matte clay tone")
+    .replace(/\bskin\b/gi, "matte clay surface")
+    .replace(
+      /\b(young\s+adult|older\s+elderly|adult)\s+(man|woman|person|guy|girl|boy|male|female)\b/gi,
+      "sculpted claymation puppet figurine ($1 $2)",
+    )
+    .replace(/\b(photorealistic|live[- ]?action|real\s+human)\b/gi, "handcrafted matte claymation puppet");
+  if (CLAY_STOPMOTION_STYLE_RE.test(adapted)) return adapted;
+  return `handcrafted matte plasticine clay puppet figurine, ${adapted}`;
+}
+
 export function matchVisualStylePreset(styleText: string): string {
   const clean = styleText.trim();
   const found = VISUAL_STYLE_PRESETS.find((preset) => preset.prompt === clean);
-  return found ? found.id : "custom";
+  if (found) return found.id;
+  if (/^Handcrafted Laika-inspired stop-motion miniature aesthetic/i.test(clean)) {
+    return "stop-motion-wood";
+  }
+  return "custom";
 }
 
 export const defaultProfiles = (): ProviderProfile[] => [
