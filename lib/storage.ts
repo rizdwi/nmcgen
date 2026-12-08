@@ -16,7 +16,8 @@ import {
   isFlowPolicyRejectionError,
   sanitizePromptForFlowPolicy,
 } from "./policyGuard";
-import type { ImageAspect, NmcProject, NmcSettings, ProviderProfile } from "./types";
+import { dataUrlToBlob } from "./audioUtils";
+import type { ImageAspect, NmcProject, NmcSettings, ProviderProfile, TtsProviderKind } from "./types";
 
 const DB_NAME = "nmcgen-db";
 const DB_VERSION = 2;
@@ -71,12 +72,22 @@ export const projectDb = {
 };
 
 const PROJECT_BGM_CLIP_ID = "__project_bgm__";
+const PROJECT_MASTER_VO_CLIP_ID = "__project_master_vo__";
+const VO_SEG_PREFIX = "__vo_seg__:";
+
+function isSpecialMediaKey(clipId: string): boolean {
+  return (
+    clipId === PROJECT_BGM_CLIP_ID ||
+    clipId === PROJECT_MASTER_VO_CLIP_ID ||
+    clipId.startsWith(VO_SEG_PREFIX)
+  );
+}
 
 export const clipVideoDb = {
   key: (projectId: string, clipId: string) => `${projectId}:${clipId}`,
   listByProject: async (projectId: string): Promise<StoredClipVideo[]> => {
     const all = await runTx<StoredClipVideo[]>("readonly", (s) => s.getAll(), CLIP_VIDEO_STORE);
-    return all.filter((item) => item.projectId === projectId && item.clipId !== PROJECT_BGM_CLIP_ID);
+    return all.filter((item) => item.projectId === projectId && !isSpecialMediaKey(item.clipId));
   },
   get: (projectId: string, clipId: string) =>
     runTx<StoredClipVideo | undefined>(
@@ -110,6 +121,63 @@ export const clipVideoDb = {
     ),
   delBgm: (projectId: string) =>
     runTx("readwrite", (s) => s.delete(`${projectId}:${PROJECT_BGM_CLIP_ID}`), CLIP_VIDEO_STORE),
+  getVoAudio: (projectId: string, segmentId: string) =>
+    runTx<StoredClipVideo | undefined>(
+      "readonly",
+      (s) => s.get(`${projectId}:${VO_SEG_PREFIX}${segmentId}`),
+      CLIP_VIDEO_STORE,
+    ),
+  putVoAudio: (projectId: string, segmentId: string, blob: Blob, filename: string) =>
+    runTx(
+      "readwrite",
+      (s) =>
+        s.put({
+          id: `${projectId}:${VO_SEG_PREFIX}${segmentId}`,
+          projectId,
+          clipId: `${VO_SEG_PREFIX}${segmentId}`,
+          blob,
+          filename,
+          source: "flow-upload",
+          updatedAt: Date.now(),
+        } satisfies StoredClipVideo),
+      CLIP_VIDEO_STORE,
+    ),
+  delVoAudio: (projectId: string, segmentId: string) =>
+    runTx("readwrite", (s) => s.delete(`${projectId}:${VO_SEG_PREFIX}${segmentId}`), CLIP_VIDEO_STORE),
+  listVoAudioByProject: async (
+    projectId: string,
+  ): Promise<Array<{ segmentId: string; record: StoredClipVideo }>> => {
+    const all = await runTx<StoredClipVideo[]>("readonly", (s) => s.getAll(), CLIP_VIDEO_STORE);
+    return all
+      .filter((item) => item.projectId === projectId && item.clipId.startsWith(VO_SEG_PREFIX))
+      .map((record) => ({
+        segmentId: record.clipId.slice(VO_SEG_PREFIX.length),
+        record,
+      }));
+  },
+  getMasterVo: (projectId: string) =>
+    runTx<StoredClipVideo | undefined>(
+      "readonly",
+      (s) => s.get(`${projectId}:${PROJECT_MASTER_VO_CLIP_ID}`),
+      CLIP_VIDEO_STORE,
+    ),
+  putMasterVo: (projectId: string, blob: Blob, filename: string) =>
+    runTx(
+      "readwrite",
+      (s) =>
+        s.put({
+          id: `${projectId}:${PROJECT_MASTER_VO_CLIP_ID}`,
+          projectId,
+          clipId: PROJECT_MASTER_VO_CLIP_ID,
+          blob,
+          filename,
+          source: "flow-upload",
+          updatedAt: Date.now(),
+        } satisfies StoredClipVideo),
+      CLIP_VIDEO_STORE,
+    ),
+  delMasterVo: (projectId: string) =>
+    runTx("readwrite", (s) => s.delete(`${projectId}:${PROJECT_MASTER_VO_CLIP_ID}`), CLIP_VIDEO_STORE),
   delByProject: async (projectId: string): Promise<void> => {
     const all = await runTx<StoredClipVideo[]>("readonly", (s) => s.getAll(), CLIP_VIDEO_STORE);
     for (const item of all) {
@@ -249,6 +317,8 @@ export interface AiCallResponse {
   ok: boolean;
   text?: string;
   image?: string;
+  audio?: string;
+  mimeType?: string;
   error?: string;
   code?: string;
   usedModel?: string;
@@ -1040,4 +1110,113 @@ export async function callAi(
     }
   }
   return data;
+}
+
+export interface TtsCallResult {
+  ok: boolean;
+  blob?: Blob;
+  mimeType?: string;
+  usedModel?: string;
+  error?: string;
+}
+
+/**
+ * Generates narrator TTS audio via /api/ai (op: "tts") using either Gemini 2.5 Flash Native TTS
+ * or OpenAI TTS, returning a ready-to-play & IndexedDB-storable Blob.
+ */
+export async function callTts(params: {
+  profiles: ProviderProfile[];
+  provider: TtsProviderKind;
+  text: string;
+  voice: string;
+  styleInstruction?: string;
+  model?: string;
+}): Promise<TtsCallResult> {
+  const targetKind = params.provider === "openai" ? "OpenAI" : "Gemini";
+  const matchedProfile: ProviderProfile =
+    params.profiles.find((p) => p.kind === targetKind) ?? {
+      id: targetKind === "Gemini" ? DEFAULT_GEMINI_ID : "openai-tts",
+      name: targetKind === "Gemini" ? "Gemini API" : "OpenAI API",
+      kind: targetKind,
+      baseUrl:
+        targetKind === "Gemini"
+          ? "https://generativelanguage.googleapis.com"
+          : "https://api.openai.com/v1",
+      textModel: "",
+      imageModel: "",
+      timeoutSecs: 120,
+    };
+  const key = getApiKey(matchedProfile.id);
+  try {
+    const timeoutSignal =
+      typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(120_000) : undefined;
+    const res = await fetch("/api/ai", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      signal: timeoutSignal,
+      body: JSON.stringify({
+        profile: matchedProfile,
+        key: key || undefined,
+        op: "tts",
+        prompt: params.text,
+        ttsVoice: params.voice,
+        ttsStyle: params.styleInstruction ?? "",
+        ttsModel: params.model,
+      }),
+    });
+    const data = (await res.json()) as AiCallResponse;
+    if (!data.ok || !data.audio) {
+      return { ok: false, error: data.error || "Gagal membuat audio TTS." };
+    }
+    const blob = dataUrlToBlob(data.audio);
+    return {
+      ok: true,
+      blob,
+      mimeType: data.mimeType || blob.type || "audio/wav",
+      usedModel: data.usedModel,
+    };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message || "Gagal memanggil layanan TTS." };
+  }
+}
+
+/** Measures exact decoded duration (seconds, rounded to 0.1s) of an audio Blob in browser. */
+export async function measureAudioBlobDuration(blob: Blob): Promise<number | null> {
+  if (typeof window === "undefined") return null;
+  try {
+    if (typeof AudioContext !== "undefined") {
+      const ctx = new AudioContext();
+      try {
+        const arr = await blob.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arr.slice(0));
+        if (Number.isFinite(decoded.duration) && decoded.duration > 0) {
+          return Math.round(decoded.duration * 10) / 10;
+        }
+      } finally {
+        void ctx.close().catch(() => {});
+      }
+    }
+  } catch {
+    // fall back to HTMLAudioElement metadata probing below
+  }
+  return new Promise<number | null>((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const audio = document.createElement("audio");
+    audio.preload = "metadata";
+    let done = false;
+    const finish = (sec: number | null) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      resolve(sec);
+    };
+    const timer = window.setTimeout(() => finish(null), 4000);
+    audio.onloadedmetadata = () => {
+      const d = audio.duration;
+      finish(Number.isFinite(d) && d > 0 ? Math.round(d * 10) / 10 : null);
+    };
+    audio.onerror = () => finish(null);
+    audio.src = url;
+  });
 }

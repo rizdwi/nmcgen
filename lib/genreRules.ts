@@ -1,7 +1,14 @@
 // Genre-specific narrative, VO, asset, and Google Flow Veo directing rulebooks for nmcGen.
 // Pure functions and data (no TS enums) so Node type-stripping tests run natively.
 
-import type { StoryEmotion, StoryGenre } from "./types.ts";
+import type {
+  AspectRatio,
+  EndCardStyle,
+  StoryEmotion,
+  StoryGenre,
+  SubtitleStyle,
+  VoAudioMode,
+} from "./types.ts";
 
 export interface GenreRulebook {
   id: StoryGenre;
@@ -25,6 +32,15 @@ export interface GenreRulebook {
   flowArcRoles: [string, string, string, string, string];
   requireDialogueQuotes: boolean;
   requireEraContext?: boolean;
+  isSecondPersonPov?: boolean;
+  allowCliffhangerEnding?: boolean;
+  recommendedAspectRatio?: AspectRatio;
+  recommendedTargetSegments?: number;
+  recommendedVoAudioMode?: VoAudioMode;
+  recommendedSubtitleStyle?: SubtitleStyle;
+  recommendedEndCardStyle?: EndCardStyle;
+  recommendedBurnSubtitles?: boolean;
+  recommendedBgmDefault?: "none" | "ambient-pad";
 }
 
 export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
@@ -303,23 +319,189 @@ export const STORY_GENRES: Record<StoryGenre, GenreRulebook> = {
     ],
     requireDialogueQuotes: true,
   },
+
+  "pov-explainer": {
+    id: "pov-explainer",
+    label: "POV: Explainer (Tangga Domino)",
+    badge: "POV Explainer",
+    summary:
+      "Narasi orang ke-2 ('Kamu...'), mesin sebab-akibat Tangga Domino (Kalau -> Tapi -> Jadi -> Sekarang), 1 Panggung Diorama Utama bertumbuh progresif, 0% lip-sync & 100% tactile foley SFX, cocok untuk SEMUA disiplin ilmu (teknik, ekonomi, tubuh, sains, sejarah).",
+    recommendedVisualStyleId: "cutaway-diorama",
+    voiceBalance: "narrator-heavy",
+    voiceBalanceLabel: "1 Narator 'Kamu...' (TTS + Veo Foley Only · 0% lip-sync)",
+    defaultSecPerPanel: 4.0,
+    defaultEmotion: "curious",
+    actTitles: [
+      "Hook Premis & Masalah Pertama",
+      "Tangga Domino & Solusi Instan",
+      "Efek Samping & Aha! Dunia Nyata",
+      "Klimaks Sistem Utuh & Bukti Nyata",
+      "Payoff Inversi & Twist Penutup",
+    ],
+    scriptSystemRole:
+      "Kamu adalah kreator POV: Explainer kelas dunia berbahasa Indonesia (DNA Mildly Elsewhere / Kurzgesagt tactile explainer). Kamu menjelaskan SEMUA topik rumit (arsitektur, ekonomi, bisnis, tubuh manusia, fisika, sejarah hidup, teknologi) dari sudut pandang orang ke-2 ('Kamu...') lewat rantai sebab-akibat Tangga Domino ('Kalau kamu... -> Tapi... -> Jadi... -> Sekarang..., tapi...') di atas 1 panggung visual/diorama fisik yang terus bertumbuh lapis demi lapis, santai seperti teman pintar (~150 WPM), TANPA dialog karakter dan TANPA lip-sync!",
+    scriptRules: [
+      "BABAK 1 (Hook Premis & Masalah Pertama): Langsung lemparkan aksi konkret ke penonton memakai kata ganti 'Kamu' ('Kalau kamu mencoba...'), lalu segera hantam dengan masalah fisika/ekonomi/biologi pertama ('Tapi...').",
+      "BABAK 2 (Tangga Domino & Solusi Instan): Jawab masalah sebelumnya dengan solusi fisik konkret ('Jadi kamu...'), yang OTOMATIS melahirkan efek samping baru di segmen berikutnya ('Sekarang..., tapi...'). Setiap segmen wajib jadi batu domino bagi segmen selanjutnya!",
+      "BABAK 3 (Efek Samping & Aha! Dunia Nyata): Eskalasi rantai masalah ke lapisan lebih dalam lalu kaitkan dengan 1 momen 'Aha!' fakta dunia nyata yang bikin penonton spontan paham kenapa dunia/sistem nyata bekerja seperti itu.",
+      "BABAK 4 (Klimaks Sistem Utuh & Bukti Nyata): Perlihatkan seluruh lapisan solusi dan mekanisme dari Segmen 1 hingga sekarang bekerja serempak dalam 1 panggung visual utuh yang memuaskan mata!",
+      "BABAK 5 (Payoff Inversi & Twist Penutup): Balikkan ekspektasi awal lewat 1 punchline inversi cerdas ('Selamat, kamu baru saja menciptakan...' atau 'Itulah kenapa sebenarnya...') yang mengait balik tepat ke premis Segmen 1.",
+      "WAJIB 100% 1 suara `Narator: \"...\"` memakai sudut pandang 'Kamu...' (0% dialog karakter, 0% lip-sync). Setiap segmen wajib punya 1 aksi visual konkret yang bertambah/berubah di atas Panggung Master (Diorama/Penampang) yang SAMA!",
+    ],
+    forbiddenRules: [
+      "DILARANG memakai dialog tokoh atau lip-sync (`Budi: \"...\"`) — seluruh ucapan HANYA lewat `Narator: \"...\"` agar audio TTS super bersih dan visual Veo fokus 100% animasi + tactile foley SFX.",
+      "DILARANG terdengar seperti ceramah kuliah datar atau daftar poin tanpa rantai 'Tapi... -> Jadi... -> Sekarang...' (Tangga Domino).",
+      "DILARANG melompat-lompat antar ruangan/dunia acak; pertahankan 1 Master Stage / Diorama / Penampang Utama yang berevolusi lapis demi lapis!",
+    ],
+    assetRules: [
+      "Fokus pada 1 Aset Panggung Utama / Master Diorama (`location` berupa penampang cutaway/isometrik/macro sistem yang dibahas) + 1-3 elemen/properti mekanisme kunci (`prop`) dan opsional 1 figur miniatur tanpa bicara (`character`) jika perlu menunjukkan skala.",
+    ],
+    storyboardRules: [
+      "Setiap segmen menambahkan atau memodifikasi lapisan baru di atas Panggung Master yang sama dengan komposisi super bersih, terang, dan sangat mudah dibaca tanpa teks layar.",
+      "Prioritaskan `narration` (100% Narator 'Kamu...') dan deskripsikan suara foley fisik taktil yang memuaskan (gali tanah, klik tuas, aliran air, koin berdenting, katup menutup).",
+    ],
+    flowCameraStyle:
+      "smooth steady architectural diorama push-ins, clean cutaway cross-section reveals, and tactile macro close-ups tracking step-by-step physical layers building continuously on the same master stage",
+    flowLightingStyle:
+      "bright clean natural studio daylight with crisp readable material textures, gentle soft shadows, and zero gloomy darkness",
+    flowSoundStyle:
+      "crisp ASMR-grade tactile physical foley SFX ONLY matching each build step (soil digging, wood snapping, water rushing, gears clicking, stone settling, subtle whoosh); ZERO spoken voice and ZERO background music",
+    flowArcRoles: [
+      "2nd-Person Premise Hook & First Problem",
+      "Domino Cause-Effect Solution & Side Effect",
+      "Deeper System Layer & Real-World Aha Moment",
+      "Full Integrated System Climax",
+      "Smart Inversion Payoff & Closing Twist",
+    ],
+    requireDialogueQuotes: false,
+    isSecondPersonPov: true,
+    recommendedAspectRatio: "9:16",
+    recommendedTargetSegments: 12,
+    recommendedVoAudioMode: "tts-external",
+    recommendedSubtitleStyle: "explainer-bold",
+    recommendedEndCardStyle: "overlay",
+    recommendedBurnSubtitles: true,
+    recommendedBgmDefault: "none",
+  },
+
+  "pov-series": {
+    id: "pov-series",
+    label: "POV: Series (Sinematik Berseri)",
+    badge: "POV Series",
+    summary:
+      "Narasi batin orang ke-2 ('Kamu...') gaya fabel sinematik berseri (DNA Eliot Room / Fable 9), 1 Aturan Dunia konsisten, 0% lip-sync & diegetic storytelling, ritme Fast-Cut (1.8-2.6s) dikontras Long Hold 8s, ditutup Smash-Cut Black Title Card Episode!",
+    recommendedVisualStyleId: "stop-motion-wood",
+    voiceBalance: "narrator-heavy",
+    voiceBalanceLabel: "1 Narator Batin 'Kamu...' (TTS + Foley + Dark BGM · 0% lip-sync)",
+    defaultSecPerPanel: 2.6,
+    defaultEmotion: "suspense",
+    actTitles: [
+      "Premis Akrab & Aturan Dunia",
+      "Aksi Taktil & Mini-Klimaks Peringatan",
+      "Hubris & Fase Mainan Eskalasi",
+      "Klimaks Konsekuensi & Bukaan Ruang Ke-2",
+      "Aksi Putus Asa & Twist Cliffhanger",
+    ],
+    scriptSystemRole:
+      "Kamu adalah Showrunner serial fiksi pendek sinematik kelas festival berbahasa Indonesia (DNA Eliot Room / Fable 9 / Black Mirror tactile miniature). Kamu menulis episode berseri sudut pandang orang ke-2 ('Kamu...') dengan 1 Narator tenang-mencekam (~120 WPM berjeda) sebagai suara batin penonton, 0% dialog lip-sync, 1 Aturan Dunia (World Rule) yang saklek dan konsisten lintas genre (Sci-Fi, Horor, Misteri, Survival, Drama Psikologis, Sejarah), 1 Ruang Utama + 1 Ruang Ke-2 yang baru terbuka di puncak konsekuensi, 1 Properti Cacat Ikonik, dan ditutup aksi putus asa menuju SMASH-CUT CLIFFHANGER EPISODE!",
+    scriptRules: [
+      "BABAK 1 (Premis Akrab & Aturan Dunia): Buka di 1 ruang utama yang hangat/akrab bersama 1 Properti Cacat Ikonik dan langsung perkenalkan Aturan Dunia (World Rule) melalui aksi nyata & detail diegetik (layar monitor, catatan kertas, jam dinding, cahaya lampu) dengan sudut pandang 'Kamu...'.",
+      "BABAK 2 (Aksi Taktil & Mini-Klimaks Peringatan): 'Kamu' mulai menguji aturan dunia itu secara skeptis lewat gerakan tangan konkret, lalu hantam dengan 1 Mini-Klimaks Peringatan penuh tensi (tandai 1 segmen dengan `[LONG HOLD 8s]` untuk jeda sunyi mencekam) sebelum penyelamat/penundaan muncul.",
+      "BABAK 3 (Hubris & Fase Mainan Eskalasi): Setelah merasa aman, 'Kamu' jadi serakah/nekat mempermainkan aturan itu berulang kali dengan ritme potongan cepat (`fast-cut` aksi beruntun & detail taktil) sampai melampaui batas wajar.",
+      "BABAK 4 (Klimaks Konsekuensi & Bukaan Ruang Ke-2): Aturan dunia membalas telak! Pintu/dinding/jalur menuju Ruang Ke-2 yang bersebelahan akhirnya terbuka atau terungkap — memperlihatkan skala konsekuensi mengerikan/mengejutkan dari tindakanmu.",
+      "BABAK 5 (Aksi Putus Asa & Twist Cliffhanger): Di segmen terakhir, 'Kamu' melakukan 1 tindakan putus asa/nekat terakhir yang justru memicu twist fatal/aneh di detik puncak — tahan ketegangan tepat sebelum SMASH-CUT HITAM (`JUDUL | EPISODE N`)!",
+      "WAJIB 100% 1 suara `Narator: \"...\"` memakai sudut pandang 'Kamu...' (0% dialog lip-sync tokoh!). Sisipkan 2-3 segmen `[VISUAL ONLY]` hening/foley + minimal 1 segmen bertanda `[LONG HOLD 8s]` untuk kontras tensi ekstrem!",
+    ],
+    forbiddenRules: [
+      "DILARANG menulis dialog lip-sync antar karakter (`Tokoh: \"...\"`) — karakter boleh bereaksi, menoleh, menyentuh, atau membaca objek diegetik, tetapi suara bicara HANYA 1 Narator batin 'Kamu...'.",
+      "DILARANG melanggar Aturan Dunia (World Rule) yang sudah ditetapkan di Babak 1 secara acak.",
+      "DILARANG membuang terlalu banyak lokasi; kunci maksimal 1 Ruang Utama + 1 Ruang Ke-2 bersebelahan agar atmosfer claustrophobic & sinematik tetap pekat.",
+    ],
+    assetRules: [
+      "Ekstrak tepat 1 Protagonis 'Kamu' (ciri kostum & siluet taktil khas, tanpa perlu lip-sync), 1 Ruang Utama (`location` dengan lampu tungsten hangat & bayangan dalam), opsional 1 Ruang Ke-2 bersebelahan (`location`), dan 1-2 Properti Cacat Ikonik / Alat Aturan Dunia (`prop`).",
+    ],
+    storyboardRules: [
+      "Gunakan framing diegetik & taktil: close-up tangan menyentuh objek, tatapan sunyi ke layar/catatan/jam, ruang kosong gelap di latar belakang, dan perubahan cahaya lampu tungsten.",
+      "Kontraskan potongan cepat (`1.8-2.6s`) saat aksi/eskalasi dengan 1-2 shot panjang tenang (`8s` long hold) saat ancaman/aturan dunia bekerja.",
+    ],
+    flowCameraStyle:
+      "cinematic miniature & tabletop thriller camera grammar: tight tactile inserts of hands and imperfect props, uneasy over-the-shoulder reveals, rhythmic rapid cuts contrasted with slow deliberate 8-second suspense push-ins",
+    flowLightingStyle:
+      "moody warm practical tungsten key light carved against deep enveloping atmospheric shadows, subtle dust motes, flickering indicator glow, dramatic high-contrast color separation",
+    flowSoundStyle:
+      "intimate tactile foley SFX ONLY (heavy switch clicks, wooden creaks, clock ticks, cloth rustle, low mechanical hum, heavy breath, distant metallic thud); ZERO spoken voice and ZERO background music inside Veo clips",
+    flowArcRoles: [
+      "Familiar World & World Rule Introduction",
+      "Skeptical Tactile Test & Warning Mini-Climax",
+      "Hubris Escalation & Rapid Toying Phase",
+      "Fatal Consequence & Adjacent Room-2 Reveal Climax",
+      "Desperate Final Action & Smash-Cut Episode Twist",
+    ],
+    requireDialogueQuotes: false,
+    isSecondPersonPov: true,
+    allowCliffhangerEnding: true,
+    recommendedAspectRatio: "16:9",
+    recommendedTargetSegments: 14,
+    recommendedVoAudioMode: "tts-external",
+    recommendedSubtitleStyle: "cinema-serif",
+    recommendedEndCardStyle: "smash-cut",
+    recommendedBurnSubtitles: false,
+    recommendedBgmDefault: "ambient-pad",
+  },
 };
 
 export const STORY_GENRE_LIST: GenreRulebook[] = [
+  STORY_GENRES["pov-explainer"],
+  STORY_GENRES["pov-series"],
+  STORY_GENRES.umum,
   STORY_GENRES.science,
   STORY_GENRES.komedi,
   STORY_GENRES.horror,
   STORY_GENRES.history,
-  STORY_GENRES.umum,
 ];
 
-export const VALID_STORY_GENRES: StoryGenre[] = ["science", "komedi", "horror", "history", "umum"];
+export const VALID_STORY_GENRES: StoryGenre[] = [
+  "pov-explainer",
+  "pov-series",
+  "umum",
+  "science",
+  "komedi",
+  "horror",
+  "history",
+];
 
 export function getGenreRulebook(genre?: StoryGenre | string | null): GenreRulebook {
   if (genre && genre in STORY_GENRES) {
     return STORY_GENRES[genre as StoryGenre];
   }
   return STORY_GENRES.umum;
+}
+
+export function isSecondPersonPovGenre(genre?: StoryGenre | string | null): boolean {
+  return Boolean(getGenreRulebook(genre).isSecondPersonPov);
+}
+
+export function getGenreSmartDefaults(genre?: StoryGenre | string | null): {
+  aspectRatio?: AspectRatio;
+  targetSegments?: number;
+  voAudioMode: VoAudioMode;
+  subtitleStyle: SubtitleStyle;
+  endCardStyle: EndCardStyle;
+  burnSubtitles?: boolean;
+  bgmDefault: "none" | "ambient-pad";
+  recommendedVisualStyleId: string;
+} {
+  const rule = getGenreRulebook(genre);
+  return {
+    aspectRatio: rule.recommendedAspectRatio,
+    targetSegments: rule.recommendedTargetSegments,
+    voAudioMode: rule.recommendedVoAudioMode ?? "veo-native",
+    subtitleStyle: rule.recommendedSubtitleStyle ?? "cinema-serif",
+    endCardStyle: rule.recommendedEndCardStyle ?? "overlay",
+    burnSubtitles: rule.recommendedBurnSubtitles,
+    bgmDefault: rule.recommendedBgmDefault ?? (rule.id === "horror" ? "ambient-pad" : "ambient-pad"),
+    recommendedVisualStyleId: rule.recommendedVisualStyleId,
+  };
 }
 
 export const STORY_EMOTION_OPTIONS: Array<{ value: StoryEmotion; label: string; enCue: string }> = [

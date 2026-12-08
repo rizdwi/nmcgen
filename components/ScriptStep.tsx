@@ -2,7 +2,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { AspectRatio, EditStyle, ProviderProfile, StoryAsset, StoryboardData, StoryGenre, StorySegment } from "@/lib/types";
 import { matchVisualStylePreset, uid, VISUAL_STYLE_PRESETS } from "@/lib/presets";
-import { getGenreRulebook, STORY_GENRE_LIST } from "@/lib/genreRules";
+import { getGenreRulebook, getGenreSmartDefaults, isSecondPersonPovGenre, STORY_GENRE_LIST } from "@/lib/genreRules";
 import {
   applyAnchorAssetToList,
   loadSavedCharacterAnchors,
@@ -165,17 +165,33 @@ export default function ScriptStep({
         genre: activeGenre,
         assets: sb.assets,
         editStyle,
+        seriesWorldRule: sb.seriesWorldRule,
       }),
-    [sb.scriptText, segments, sb.storySpine, sb.frames, activeGenre, sb.assets, editStyle],
+    [sb.scriptText, segments, sb.storySpine, sb.frames, activeGenre, sb.assets, editStyle, sb.seriesWorldRule],
   );
 
   const handleSelectGenre = (nextGenre: StoryGenre) => {
-    const rule = getGenreRulebook(nextGenre);
-    const recPreset = VISUAL_STYLE_PRESETS.find((p) => p.id === rule.recommendedVisualStyleId);
+    const defaults = getGenreSmartDefaults(nextGenre);
+    const recPreset = VISUAL_STYLE_PRESETS.find((p) => p.id === defaults.recommendedVisualStyleId);
     const curIsPreset = selectedPresetId !== "custom";
+    const isPovNext = isSecondPersonPovGenre(nextGenre);
     onPatchSb({
       genre: nextGenre,
+      voAudioMode: defaults.voAudioMode,
+      subtitleStyle: defaults.subtitleStyle,
+      endCardStyle: defaults.endCardStyle,
       ...(curIsPreset && recPreset ? { visualStyle: recPreset.prompt } : {}),
+      ...(isPovNext && defaults.aspectRatio ? { aspectRatio: defaults.aspectRatio } : {}),
+      ...(isPovNext && defaults.targetSegments ? { targetSegments: defaults.targetSegments } : {}),
+      ...(isPovNext && typeof defaults.burnSubtitles === "boolean"
+        ? { burnSubtitles: defaults.burnSubtitles }
+        : {}),
+      ...(nextGenre === "pov-series"
+        ? {
+            episodeNumber: sb.episodeNumber ?? 1,
+            episodeBadge: sb.episodeBadge?.trim() || `EPISODE ${sb.episodeNumber ?? 1}`,
+          }
+        : {}),
     });
   };
 
@@ -267,6 +283,8 @@ export default function ScriptStep({
         lockedCharacters,
         targetSegments,
         editStyle,
+        seriesWorldRule: sb.seriesWorldRule,
+        episodeNumber: sb.episodeNumber,
       });
       const res = await callAi(textProfile, "text", {
         ...built,
@@ -324,7 +342,7 @@ export default function ScriptStep({
       };
     }
 
-    const check = isScriptIncompleteOrTruncated(firstSegs, targetSegments);
+    const check = isScriptIncompleteOrTruncated(firstSegs, targetSegments, activeGenre);
     if (!check.incomplete) {
       return {
         storySpine: first.storySpine,
@@ -357,6 +375,8 @@ export default function ScriptStep({
         lockedCharacters,
         targetSegments,
         editStyle,
+        seriesWorldRule: sb.seriesWorldRule,
+        episodeNumber: sb.episodeNumber,
       });
       const fixRes = await callAi(textProfile, "text", {
         ...fixBuilt,
@@ -367,7 +387,7 @@ export default function ScriptStep({
       if (fixRes.ok && fixRes.text?.trim()) {
         const second = extractStorySpineFromScript(fixRes.text.trim());
         const secondSegs = parseScriptIntoSegments(second.cleanScript, params.existingSegments, 2);
-        const secondCheck = isScriptIncompleteOrTruncated(secondSegs, targetSegments);
+        const secondCheck = isScriptIncompleteOrTruncated(secondSegs, targetSegments, activeGenre);
         const improved =
           (!secondCheck.incomplete && secondSegs.length >= Math.min(4, targetSegments)) ||
           secondSegs.length > firstSegs.length ||
@@ -417,6 +437,8 @@ export default function ScriptStep({
             lockedCharacters,
             targetSegments,
             editStyle,
+            seriesWorldRule: sb.seriesWorldRule,
+            episodeNumber: sb.episodeNumber,
           });
           const bpRes = await callAi(textProfile, "text", {
             ...bpBuilt,
@@ -447,6 +469,8 @@ export default function ScriptStep({
         storyBlueprint: blueprint || undefined,
         targetSegments,
         editStyle,
+        seriesWorldRule: sb.seriesWorldRule,
+        episodeNumber: sb.episodeNumber,
       });
       const res = await callAi(textProfile, "text", {
         ...built,
@@ -470,8 +494,8 @@ export default function ScriptStep({
         return;
       }
       const shapedSegments =
-        isMicrodrama || isHybrid
-          ? inferMicrodramaShotDefaults(finalized.segments, editStyle)
+        isMicrodrama || isHybrid || isSecondPersonPovGenre(activeGenre)
+          ? inferMicrodramaShotDefaults(finalized.segments, editStyle, activeGenre)
           : finalized.segments;
       setLastBlueprint(blueprint);
       onPatchSb({
@@ -484,7 +508,7 @@ export default function ScriptStep({
       });
       if (shapedSegments.length > 0) setEditorMode("segments");
       setNotice(
-        `Naskah ${isHybrid ? "Hybrid Adaptive" : isMicrodrama ? "Fast-Cut" : "Sinematik"} selesai (${shapedSegments.length || 1} ${isMicrodrama ? "shot" : "segmen"} · ~${(shapedSegments.length || 1) * (isHybrid ? 6 : isMicrodrama ? 3 : 8)} dtk${blueprint ? " · Cetak Biru Continuity" : ""}${finalized.autoCompleted ? " · Otomatis dilengkapi" : ""}${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}).`,
+        `Naskah ${genreRule.badge} selesai (${shapedSegments.length || 1} ${isMicrodrama ? "shot" : "segmen"}${blueprint ? " · Cetak Biru Continuity" : ""}${finalized.autoCompleted ? " · Otomatis dilengkapi" : ""}${res.usedModel ? ` · ${res.usedModel.split("/").pop()}` : ""}).`,
       );
     } catch (err) {
       setError(`Gagal generate naskah: ${(err as Error).message}`);
@@ -519,6 +543,8 @@ export default function ScriptStep({
             existingScript: sb.scriptText,
             targetSegments,
             editStyle,
+            seriesWorldRule: sb.seriesWorldRule,
+            episodeNumber: sb.episodeNumber,
           });
           const bpRes = await callAi(textProfile, "text", {
             ...bpBuilt,
@@ -552,6 +578,8 @@ export default function ScriptStep({
         storyBlueprint: blueprint || undefined,
         targetSegments,
         editStyle,
+        seriesWorldRule: sb.seriesWorldRule,
+        episodeNumber: sb.episodeNumber,
       });
       const res = await callAi(textProfile, "text", {
         ...built,
@@ -575,8 +603,8 @@ export default function ScriptStep({
         return;
       }
       const shapedSegments =
-        isMicrodrama || isHybrid
-          ? inferMicrodramaShotDefaults(finalized.segments, editStyle)
+        isMicrodrama || isHybrid || isSecondPersonPovGenre(activeGenre)
+          ? inferMicrodramaShotDefaults(finalized.segments, editStyle, activeGenre)
           : finalized.segments;
       if (blueprint) setLastBlueprint(blueprint);
       onPatchSb({
@@ -691,6 +719,60 @@ export default function ScriptStep({
               <p className="fieldHint" style={{ margin: 0 }}>
                 Peta alur ({targetSegments} segmen): <strong>{targetActPlan.summary}</strong>. {genreRule.summary}
               </p>
+              {activeGenre === "pov-series" ? (
+                <div
+                  className="fieldRow"
+                  style={{
+                    marginTop: 8,
+                    paddingTop: 8,
+                    borderTop: "1px dashed var(--border)",
+                    alignItems: "flex-end",
+                    flexWrap: "wrap",
+                    gap: 8,
+                  }}
+                >
+                  <div className="fieldGroup" style={{ flex: "0 0 110px", margin: 0 }}>
+                    <label className="fieldLabel" htmlFor="sb-episode-num">
+                      Episode #
+                    </label>
+                    <input
+                      id="sb-episode-num"
+                      type="number"
+                      min={1}
+                      max={999}
+                      className="input inputSm mono"
+                      value={sb.episodeNumber ?? 1}
+                      disabled={isBusy}
+                      onChange={(e) => {
+                        const ep = Math.max(1, Math.min(999, Math.round(Number(e.target.value) || 1)));
+                        onPatchSb({
+                          episodeNumber: ep,
+                          episodeBadge: `EPISODE ${ep}`,
+                        });
+                      }}
+                    />
+                  </div>
+                  <div className="fieldGroup" style={{ flex: "1 1 260px", margin: 0 }}>
+                    <label className="fieldLabel" htmlFor="sb-world-rule">
+                      Aturan Dunia (World Rule — Kunci Konsistensi Serial)
+                    </label>
+                    <input
+                      id="sb-world-rule"
+                      className="input inputSm"
+                      value={sb.seriesWorldRule ?? ""}
+                      disabled={isBusy}
+                      onChange={(e) => onPatchSb({ seriesWorldRule: e.target.value })}
+                      placeholder="Mis. Setiap kali tombol merah ditekan, 1 benda di ruangan berubah ukuran 2x lipat..."
+                    />
+                  </div>
+                </div>
+              ) : null}
+              {activeGenre === "pov-explainer" ? (
+                <p className="fieldHint" style={{ margin: "6px 0 0", color: "var(--ok, #4ade80)" }}>
+                  Auto-Preset Aktif: 9:16 Vertikal · 12 Langkah Tangga Domino · TTS Narator (Veo 100% Foley SFX Only) ·
+                  Subtitle Bold 2–4 Kata · Tanpa BGM Default.
+                </p>
+              ) : null}
               <details className="subtleDetails" style={{ marginTop: 4 }}>
                 <summary>Lihat aturan lengkap &amp; larangan tema {genreRule.badge}</summary>
                 <div className="subtleDetailsBody">
@@ -808,7 +890,13 @@ export default function ScriptStep({
               value={sb.idea}
               disabled={isBusy}
               onChange={(e) => onPatchSb({ idea: e.target.value })}
-              placeholder="Tulis premis singkat/bebas Anda — atau klik 'Ide Segar + Twist (AI)' untuk langsung dapat konsep spektakuler & absolut plot twist!"
+              placeholder={
+                activeGenre === "pov-explainer"
+                  ? "Contoh: Kalau kamu membangun rumah di dalam bukit / Kalau kamu mencetak uang 1 triliun sendiri / Kalau kamu menelan baterai kancing..."
+                  : activeGenre === "pov-series"
+                    ? "Contoh: Kamu terbangun di apartemen miniatur kayu dengan kotak surat yang menerima surat dari 10 menit di masa depan..."
+                    : "Tulis premis singkat/bebas Anda — atau klik 'Ide Segar + Twist (AI)' untuk langsung dapat konsep spektakuler & absolut plot twist!"
+              }
             />
           </div>
 
@@ -824,7 +912,7 @@ export default function ScriptStep({
                   onPatchSb({
                     editStyle: "hybrid",
                     targetSegments: targetSegments < 8 || targetSegments > 16 ? 10 : targetSegments,
-                    segments: segments.length > 0 ? inferMicrodramaShotDefaults(segments, "hybrid") : sb.segments,
+                    segments: segments.length > 0 ? inferMicrodramaShotDefaults(segments, "hybrid", activeGenre) : sb.segments,
                   })
                 }
               >
@@ -839,7 +927,7 @@ export default function ScriptStep({
                   onPatchSb({
                     editStyle: "microdrama",
                     targetSegments: targetSegments < 12 ? 16 : targetSegments,
-                    segments: segments.length > 0 ? inferMicrodramaShotDefaults(segments, "microdrama") : sb.segments,
+                    segments: segments.length > 0 ? inferMicrodramaShotDefaults(segments, "microdrama", activeGenre) : sb.segments,
                   })
                 }
               >

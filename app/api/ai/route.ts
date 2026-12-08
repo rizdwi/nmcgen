@@ -1,6 +1,7 @@
 import type { ImageAspect, ProviderKind, ProviderProfile } from "@/lib/types";
 import { getCloudflareAiBinding, type WorkersAiBinding } from "@/lib/cfEnv";
 import { sanitizePromptForFlowPolicy } from "@/lib/policyGuard";
+import { buildWavDataUrlFromPcmBase64, parsePcmRateFromMime } from "@/lib/audioUtils";
 import {
   buildCandidateChain,
   classifyAndRankModels,
@@ -24,13 +25,16 @@ export const maxDuration = 300;
 type Body = {
   profile: ProviderProfile;
   key?: string;
-  op: "test" | "discover" | "text" | "image";
+  op: "test" | "discover" | "text" | "image" | "tts";
   system?: string;
   prompt?: string;
   aspectRatio?: ImageAspect;
   referenceImages?: string[];
   temperature?: number;
   creativeMode?: boolean;
+  ttsVoice?: string;
+  ttsStyle?: string;
+  ttsModel?: string;
 };
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
@@ -702,6 +706,157 @@ async function runImageWithFallback(
   throw new HttpErr(errState.last?.status ?? 502, summary);
 }
 
+async function runTtsOnce(
+  p: ProviderProfile,
+  key: string | undefined,
+  model: string,
+  text: string,
+  voice: string,
+  styleInstruction: string,
+): Promise<{ audio: string; mimeType: string }> {
+  const t = Math.max(p.timeoutSecs || 90, 45);
+  if (p.kind === "Gemini") {
+    if (!key) {
+      throw new HttpErr(
+        401,
+        "Gemini API Key diperlukan untuk generate TTS Narator. Isi Gemini API Key di Pengaturan AI atau upload file audio MP3/WAV langsung.",
+      );
+    }
+    const ttsPrompt = styleInstruction
+      ? `${styleInstruction}\n\nBacakan naskah berikut ini persis kata demi kata tanpa tambahan pembuka/penutup:\n${text}`
+      : text;
+    const { json } = await fetchJson(
+      joinUrl(p.baseUrl, `/v1beta/models/${encodeURIComponent(model)}:generateContent`),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: ttsPrompt }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: voice || "Puck",
+                },
+              },
+            },
+          },
+        }),
+      },
+      t,
+    );
+    const parts = json?.candidates?.[0]?.content?.parts ?? [];
+    const inline = parts.find(
+      (x: { inlineData?: { data?: string; mimeType?: string } }) => x?.inlineData?.data,
+    )?.inlineData as { data: string; mimeType?: string } | undefined;
+    if (!inline?.data) {
+      throw new HttpErr(502, `Model Gemini TTS (${model}) tidak mengembalikan data audio.`);
+    }
+    const rawMime = String(inline.mimeType || "audio/L16;codec=pcm;rate=24000");
+    if (/pcm|L16/i.test(rawMime)) {
+      const rate = parsePcmRateFromMime(rawMime);
+      return {
+        audio: buildWavDataUrlFromPcmBase64(inline.data, rate),
+        mimeType: "audio/wav",
+      };
+    }
+    return {
+      audio: `data:${rawMime};base64,${inline.data}`,
+      mimeType: rawMime,
+    };
+  }
+
+  if (p.kind === "OpenAI" || p.kind === "OpenAICompatible") {
+    if (!key && p.kind === "OpenAI") {
+      throw new HttpErr(
+        401,
+        "OpenAI API Key diperlukan untuk OpenAI TTS. Isi API Key di Pengaturan AI atau pilih Gemini TTS / upload MP3/WAV.",
+      );
+    }
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (key) headers.authorization = `Bearer ${key}`;
+    const payload: Record<string, unknown> = {
+      model,
+      voice: voice || "alloy",
+      input: text,
+      response_format: "mp3",
+    };
+    if (styleInstruction && /gpt-4o-mini-tts/i.test(model)) {
+      payload.instructions = styleInstruction;
+    }
+    const res = await fetch(joinUrl(p.baseUrl, "/audio/speech"), {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(t * 1000),
+    });
+    if (!res.ok) {
+      const raw = await res.text().catch(() => "");
+      throw parseErr(res.status, res.statusText, raw);
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength < 64) {
+      throw new HttpErr(502, `Model TTS (${model}) mengembalikan file audio kosong.`);
+    }
+    return {
+      audio: `data:audio/mpeg;base64,${bytesToBase64(bytes)}`,
+      mimeType: "audio/mpeg",
+    };
+  }
+
+  throw new HttpErr(
+    400,
+    `Provider ${p.kind} tidak mendukung generate TTS. Gunakan Gemini API (gemini-2.5-flash-preview-tts) atau OpenAI TTS.`,
+  );
+}
+
+async function runTtsWithFallback(
+  p: ProviderProfile,
+  key: string | undefined,
+  text: string,
+  voice: string,
+  styleInstruction: string,
+  requestedModel?: string,
+) {
+  const cleanText = text.trim();
+  if (!cleanText) {
+    throw new HttpErr(400, "Teks narasi untuk TTS masih kosong.");
+  }
+  const defaults =
+    p.kind === "Gemini"
+      ? ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]
+      : ["gpt-4o-mini-tts", "tts-1"];
+  const models = Array.from(
+    new Set([requestedModel?.trim(), ...defaults].filter((m): m is string => Boolean(m))),
+  );
+  const fallbackNotes: string[] = [];
+  let lastErr: HttpErr | null = null;
+  for (const model of models) {
+    try {
+      const res = await runTtsOnce(p, key, model, cleanText, voice, styleInstruction);
+      return {
+        audio: res.audio,
+        mimeType: res.mimeType,
+        usedModel: model,
+        fallbackNotes: fallbackNotes.length > 0 ? fallbackNotes : undefined,
+      };
+    } catch (err) {
+      const httpErr = err instanceof HttpErr ? err : new HttpErr(502, (err as Error).message);
+      lastErr = httpErr;
+      if (isAuthFailure(httpErr.status, httpErr.message)) throw httpErr;
+      if (!shouldSwitchModel(httpErr.status, httpErr.message)) throw httpErr;
+      fallbackNotes.push(`${model}: ${shortReason(httpErr)}`);
+    }
+  }
+  throw new HttpErr(
+    lastErr?.status ?? 502,
+    fallbackNotes.length > 0
+      ? `Semua model TTS gagal (${fallbackNotes.join(", ")}).`
+      : lastErr?.message || "Gagal membuat audio TTS.",
+  );
+}
+
 export async function POST(req: Request) {
   let body: Body;
   try {
@@ -752,6 +907,17 @@ export async function POST(req: Request) {
         temperature: body.temperature,
         creativeMode: body.creativeMode,
       });
+      return Response.json({ ok: true, ...out });
+    }
+    if (body.op === "tts") {
+      const out = await runTtsWithFallback(
+        p,
+        key,
+        body.prompt ?? "",
+        body.ttsVoice ?? "",
+        body.ttsStyle ?? "",
+        body.ttsModel,
+      );
       return Response.json({ ok: true, ...out });
     }
     const safeImagePrompt = sanitizePromptForFlowPolicy(body.prompt ?? "", { kind: "image" }).prompt;

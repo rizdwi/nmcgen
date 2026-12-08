@@ -6,7 +6,18 @@ export type ImageAspect = "16:9" | "9:16" | "3:4" | "1:1";
 // Flow-only pipeline: Naskah -> VO -> Aset ACC -> Video Flow Ingredients.
 // "storyboard" is kept ONLY so legacy saved projects still type-check; it is migrated to "animate" at runtime.
 export type StoryboardStep = "script" | "vo" | "assets" | "storyboard" | "animate";
-export type StoryGenre = "umum" | "science" | "komedi" | "horror" | "history";
+export type StoryGenre =
+  | "umum"
+  | "science"
+  | "komedi"
+  | "horror"
+  | "history"
+  | "pov-explainer"
+  | "pov-series";
+export type VoAudioMode = "veo-native" | "tts-external";
+export type SubtitleStyle = "cinema-serif" | "explainer-bold";
+export type EndCardStyle = "overlay" | "smash-cut";
+export type TtsProviderKind = "gemini" | "openai";
 export type StoryEmotion =
   | "neutral"
   | "curious"
@@ -161,6 +172,8 @@ export interface StorySegment {
   lCutTailSec?: number; // audio overhang in seconds carried onto the next shot's reaction face (L-cut)
   transitionOut?: ShotTransition; // how this shot hands off to the next one in the merge
   visualOnly?: boolean; // montage / insert / reaction shot with intentionally zero dialogue
+  ttsDurationSec?: number; // measured exact duration of generated/uploaded TTS audio for audio-first sync
+  suspenseHold?: boolean; // POV: Series intentional 8s long-hold suspense beat contrasting fast cuts
 }
 
 export interface StoryFrameCandidate {
@@ -199,9 +212,13 @@ export interface StoryboardData {
   genre?: StoryGenre;
   editStyle?: EditStyle; // hybrid = 8s dialogue multi-shot + 4s fast inserts; microdrama = 2-4.8s shots; classic = 8s scenes
   targetSegments?: number; // Flexible story length (4-24 segments)
-  burnSubtitles?: boolean; // burn-in bottom-third italic subtitles on merged export
-  episodeBadge?: string; // optional subtle episode stamp (e.g. "EP 01")
-  endCardText?: string; // optional end-card CTA text overlaid on the final hook shot
+  burnSubtitles?: boolean; // burn-in bottom-third subtitles on merged export
+  subtitleStyle?: SubtitleStyle; // cinema-serif (italic Georgia) vs explainer-bold (snappy 2-4 word sans-serif)
+  endCardStyle?: EndCardStyle; // overlay (soft CTA over last shot) vs smash-cut (3s black title card + bell hit)
+  episodeBadge?: string; // optional subtle episode stamp (e.g. "EPISODE 1" or "EP 01")
+  episodeNumber?: number; // POV: Series episode counter (1, 2, 3...)
+  seriesWorldRule?: string; // POV: Series consistent 1-line World Rule governing the episode/season
+  endCardText?: string; // optional end-card CTA/brand text overlaid on final hook or smash-cut card
   idea: string;
   storySpine?: string; // Benang merah 1 kesatuan cerita (Tokoh & Tujuan -> Konflik -> Titik Balik -> Resolusi)
   aspectRatio: AspectRatio;
@@ -214,7 +231,10 @@ export interface StoryboardData {
   frames: StoryFrame[];
   storyFinished?: boolean;
   animationClips?: StoryAnimationClip[];
-  // Step 2 VO: locked voices reused in every Flow Ingredients clip
+  // Step 2 VO: locked voices & audio source mode (Veo Native Speech vs External TTS + Veo Foley Only)
+  voAudioMode?: VoAudioMode;
+  ttsProvider?: TtsProviderKind;
+  ttsVoice?: string;
   narratorVoice?: string;
   voiceCast?: VoiceCastEntry[];
   voApproved?: boolean;

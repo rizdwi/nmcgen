@@ -9,6 +9,7 @@ import type {
   StoryAsset,
   StoryboardData,
   StoryFrame,
+  StoryGenre,
   StorySegment,
 } from "./types.ts";
 import {
@@ -433,10 +434,13 @@ export function isClipRelayEligibleForPlans(
   plan: Pick<OmniClipPlan, "sameLocationAsPrev" | "shotType" | "visualOnly">,
   prevPlan: Pick<OmniClipPlan, "shotType" | "visualOnly"> | null | undefined,
   relayMode: "same-location" | "all-clips" | "off" = "same-location",
+  genre?: StoryGenre,
 ): boolean {
   if (!prevPlan || relayMode === "off") return false;
   if (relayMode === "all-clips") return true;
   if (!plan.sameLocationAsPrev) return false;
+  // POV: Explainer builds progressive layers on the SAME Master Diorama Stage — Estafet Frame Akhir is ideal!
+  if (genre === "pov-explainer") return true;
   if (isFaceFreeShotType(prevPlan.shotType)) return false;
   if (isFaceFreeShotType(plan.shotType)) return false;
   return true;
@@ -467,8 +471,11 @@ export function buildOmniClipPlans(
     const resolvedStyle = resolveEditStyle(sb.editStyle);
     const isMicrodrama = resolvedStyle === "microdrama";
     const isHybrid = resolvedStyle === "hybrid";
+    const isPovGenre = sb.genre === "pov-explainer" || sb.genre === "pov-series";
     const resolvedSegments =
-      isMicrodrama || isHybrid ? inferMicrodramaShotDefaults(segments, resolvedStyle) : segments;
+      isMicrodrama || isHybrid || isPovGenre
+        ? inferMicrodramaShotDefaults(segments, resolvedStyle, sb.genre)
+        : segments;
     const defaultFlowSourceDur = isMicrodrama && options.durationSec === undefined ? 4 : durationSec;
     const safeDuration = clampOmniDuration(defaultFlowSourceDur, "ingredients");
     const timesOfDay = resolveSegmentTimesOfDay(resolvedSegments);
@@ -482,9 +489,9 @@ export function buildOmniClipPlans(
       const segFrames = ordered.filter((f) => f.segmentId === seg.id);
       const shotMeta = seg.shotType && isValidShotType(seg.shotType) ? SHOT_TYPE_CATALOG[seg.shotType] : undefined;
       const faceFreeInsert = Boolean(shotMeta && !shotMeta.faceVisible);
-      // Hybrid Adaptive: each clip picks its OWN native Flow duration (8s multi-shot dialogue vs 4s fast insert/action vs 6s end-hook)!
-      const clipFlowDurationSec = isHybrid
-        ? clampOmniDuration(seg.flowClipSec ?? (seg.visualOnly ? 4 : 8), "ingredients")
+      // Hybrid Adaptive & POV modes: each clip picks its OWN native Flow duration (8s multi-shot/long-hold vs 4s/6s beats)!
+      const clipFlowDurationSec = isHybrid || isPovGenre
+        ? clampOmniDuration(seg.flowClipSec ?? (seg.visualOnly ? 4 : isPovGenre ? 4 : 8), "ingredients")
         : safeDuration;
 
       // For face-free macro/aerial inserts, prioritize Location & Prop assets so Veo doesn't force a face close-up

@@ -200,6 +200,34 @@ export const VISUAL_STYLE_PRESETS: VisualStylePreset[] = [
     prompt:
       "Hand-painted warm watercolor and gouache illustration, gentle organic brushwork, storybook golden-hour color palette",
   },
+  {
+    id: "cutaway-diorama",
+    label: "Diorama Cutaway / Penampang (POV Explainer)",
+    summary: "Penampang arsitektur & mekanisme bersih bergaya Mildly Elsewhere, cahaya studio hangat",
+    prompt:
+      "Clean architectural cutaway diorama visualization, tactile miniature cross-section engineering aesthetic, crisp readable materials (soil, stone, wood, brass, water), soft natural studio daylight, smooth subtle depth of field",
+  },
+  {
+    id: "stop-motion-wood",
+    label: "Stop-Motion Kayu & Claymation (POV Series)",
+    summary: "Tekstur kayu pahat, rajutan wol & tanah liat bergaya Laika / Eliot Room, lampu tungsten dramatis",
+    prompt:
+      "Handcrafted Laika-inspired stop-motion miniature aesthetic, carved matte wood grain, knit wool fabrics, subtle tactile clay textures, miniature tabletop photography, dramatic warm practical tungsten lamp against deep atmospheric shadows, 24fps filmic lens",
+  },
+  {
+    id: "isometric-miniature",
+    label: "Miniatur Isometrik / Tilt-Shift",
+    summary: "Skala kota, ekonomi, bisnis & sejarah dalam sudut miniatur isometrik tajam",
+    prompt:
+      "Crisp isometric tilt-shift miniature world diorama, tactile handcrafted architecture and tiny moving elements, clean daylight key lighting, ultra-readable visual systems storytelling, subtle miniature lens bokeh",
+  },
+  {
+    id: "macro-science",
+    label: "Macro Sains & Penampang Anatomi",
+    summary: "Visual mikroskopis tubuh manusia, kimia & fisika super bersih dan menggugah",
+    prompt:
+      "Ultra-clean macro scientific visualization and anatomical cross-section, luminous translucent organic and physical textures, crisp studio rim lighting, high-readability microscopic and systemic detail",
+  },
 ];
 
 export const DEFAULT_VISUAL_STYLE = VISUAL_STYLE_PRESETS[0].prompt;

@@ -22,6 +22,7 @@ import { buildZip, type ZipEntryInput } from "./zip.ts";
 import {
   getEmotionEnglishCue,
   getGenreRulebook,
+  isSecondPersonPovGenre,
   VALID_STORY_EMOTIONS,
 } from "./genreRules.ts";
 import {
@@ -111,12 +112,23 @@ export function createEmptyStoryboard(options: {
   aspectRatio?: AspectRatio;
   visualStyle?: string;
 } = {}): StoryboardData {
+  const genre = options.genre ?? "umum";
+  const rule = getGenreRulebook(genre);
+  const isPov = Boolean(rule.isSecondPersonPov);
   return {
     step: "script",
-    genre: options.genre ?? "umum",
+    genre,
     editStyle: options.editStyle ?? "hybrid",
+    ...(isPov && rule.recommendedTargetSegments ? { targetSegments: rule.recommendedTargetSegments } : {}),
+    ...(isPov && rule.recommendedVoAudioMode ? { voAudioMode: rule.recommendedVoAudioMode } : {}),
+    ...(isPov && rule.recommendedSubtitleStyle ? { subtitleStyle: rule.recommendedSubtitleStyle } : {}),
+    ...(isPov && rule.recommendedEndCardStyle ? { endCardStyle: rule.recommendedEndCardStyle } : {}),
+    ...(isPov && typeof rule.recommendedBurnSubtitles === "boolean"
+      ? { burnSubtitles: rule.recommendedBurnSubtitles }
+      : {}),
+    ...(genre === "pov-series" ? { episodeNumber: 1, episodeBadge: "EPISODE 1" } : {}),
     idea: options.idea ?? "",
-    aspectRatio: options.aspectRatio ?? "16:9",
+    aspectRatio: options.aspectRatio ?? rule.recommendedAspectRatio ?? "16:9",
     visualStyle: options.visualStyle?.trim() || DEFAULT_VISUAL_STYLE,
     scriptText: "",
     segments: [],
@@ -462,7 +474,10 @@ export interface StoryCoherenceAudit {
 const HOLLOW_ENDING_RE =
   /\b(bersambung|to be continued|entah apa yang terjadi(?:\s+selanjutnya)?|semuanya menjadi gelap|lampu\s+(?:pun\s+)?padam\s*(?:lalu|dan\s+semuanya)?|bus\s+terus\s+melaju\s+(?:menembus|ke\s+dalam)|terdiam\s+menatap\s+(?:kegelapan|bayangan|kekosongan))\b/i;
 
-function inspectLastSegmentEnding(segs: StorySegment[]): { incomplete: boolean; reason: string } {
+function inspectLastSegmentEnding(
+  segs: StorySegment[],
+  opts?: { allowCliffhanger?: boolean },
+): { incomplete: boolean; reason: string } {
   const last = segs[segs.length - 1];
   if (!last) return { incomplete: true, reason: "Belum ada segmen penutup cerita." };
 
@@ -486,7 +501,7 @@ function inspectLastSegmentEnding(segs: StorySegment[]): { incomplete: boolean; 
       reason: `Kalimat akhir di Segmen ${last.index} tampak terpotong sebelum selesai.`,
     };
   }
-  if (HOLLOW_ENDING_RE.test(body)) {
+  if (!opts?.allowCliffhanger && HOLLOW_ENDING_RE.test(body)) {
     return {
       incomplete: true,
       reason: `Ending di Segmen ${last.index} masih terasa menggantung atau klise tanpa klimaks & resolusi tuntas.`,
@@ -502,6 +517,7 @@ function inspectLastSegmentEnding(segs: StorySegment[]): { incomplete: boolean; 
 export function isScriptIncompleteOrTruncated(
   segments: StorySegment[],
   expectedSegments?: number,
+  genre?: StoryGenre,
 ): { incomplete: boolean; reason: string } {
   const target = expectedSegments ? clampTargetSegments(expectedSegments) : 0;
   const minRequired =
@@ -518,7 +534,8 @@ export function isScriptIncompleteOrTruncated(
         : `Naskah baru memiliki ${segments.length} segmen (minimal 4 segmen agar punya klimaks puncak dan ending tuntas).`,
     };
   }
-  return inspectLastSegmentEnding(segments);
+  const allowCliffhanger = Boolean(getGenreRulebook(genre).allowCliffhangerEnding);
+  return inspectLastSegmentEnding(segments, { allowCliffhanger });
 }
 
 /**
@@ -526,7 +543,7 @@ export function isScriptIncompleteOrTruncated(
  */
 export function auditStoryCoherence(
   sb: Pick<StoryboardData, "scriptText" | "segments" | "storySpine" | "frames"> &
-    Partial<Pick<StoryboardData, "genre" | "assets" | "editStyle">>,
+    Partial<Pick<StoryboardData, "genre" | "assets" | "editStyle" | "seriesWorldRule">>,
 ): StoryCoherenceAudit {
   const warnings: string[] = [];
   const tips: string[] = [];
@@ -552,21 +569,21 @@ export function auditStoryCoherence(
 
   // Catch truncated final sentences or hollow/hanging cliffhanger endings
   if (segs.length > 0) {
-    const endingAudit = inspectLastSegmentEnding(segs);
+    const endingAudit = inspectLastSegmentEnding(segs, { allowCliffhanger: Boolean(rule.allowCliffhangerEnding) });
     if (endingAudit.incomplete) {
       warnings.push(`${endingAudit.reason} Klik "Perkuat Benang Merah & Rantai Cerita (AI)" agar cerita tuntas.`);
     }
   }
 
   // Flow continuity check: missing locations or extreme location-hopping destroys benang merah & Estafet!
-  const maxIdealLocations = segs.length >= 10 ? 3 : 2;
+  const maxIdealLocations = sb.genre === "pov-explainer" ? 1 : sb.genre === "pov-series" ? 2 : segs.length >= 10 ? 3 : 2;
   if (segs.length >= 3 && locStats.missingCount >= 2) {
     warnings.push(
       `${locStats.missingCount} segmen belum memiliki label Lokasi/Waktu — isi Lokasi agar Estafet Frame Akhir antar klip bisa menyambung otomatis.`,
     );
   } else if (segs.length >= 5 && locStats.count >= maxIdealLocations + 2) {
     warnings.push(
-      `Terlalu banyak pindah tempat (${locStats.count} lokasi berbeda dalam ${segs.length} klip 8 detik) — video rawan loncat-loncat! Padatkan ke 1–${maxIdealLocations} lokasi utama agar alur & Estafet mulus.`,
+      `Terlalu banyak pindah tempat (${locStats.count} lokasi berbeda dalam ${segs.length} klip) — video rawan loncat-loncat! Padatkan ke 1–${maxIdealLocations} lokasi utama agar alur & Estafet mulus.`,
     );
   } else if (segs.length >= 4 && locStats.count > maxIdealLocations) {
     tips.push(
@@ -582,9 +599,10 @@ export function auditStoryCoherence(
     );
   }
 
-  // Genre-aware voice/dialogue audit: narrator-heavy genres & microdrama visual-only montage shots do not require speech on every shot
+  // Genre-aware voice/dialogue audit
   const quoteMatches = text.match(/["“][^"”\n]{4,}["”]/g) ?? [];
   const narratorHits = text.match(/\b(narator|voice\s*over|\bvo\b)\s*:/gi) ?? [];
+  const isPovGenre = isSecondPersonPovGenre(sb.genre);
   const resolvedEditStyle = resolveEditStyle(sb.editStyle);
   const minDialogueRatio = resolvedEditStyle === "microdrama" ? 0.35 : resolvedEditStyle === "hybrid" ? 0.45 : 0.75;
   if (rule.requireDialogueQuotes && quoteMatches.length < Math.max(2, Math.floor(segs.length * minDialogueRatio))) {
@@ -600,6 +618,45 @@ export function auditStoryCoherence(
     tips.push(
       "Terdeteksi campuran Narator dan dialog tokoh di tengah microdrama — sebaiknya pilih 1 POV suara konsisten agar Veo tidak gonta-ganti suara narator acak antar klip.",
     );
+  }
+
+  // Dedicated 2nd-person POV: Explainer & POV: Series quality guardrails
+  if (isPovGenre) {
+    const secondPersonHits = text.match(/\b(kamu|kau|mu)\b/gi) ?? [];
+    if (secondPersonHits.length < 2) {
+      warnings.push(
+        `Tema ${rule.label} wajib memakai sudut pandang orang ke-2 ("Kamu...") agar penonton langsung merasa berada di dalam pengalaman video.`,
+      );
+    }
+    const nonNarratorDialogue = text.match(/^(?!\s*(?:narator|voice\s*over|vo|benang\s*merah|continuity|segmen|segment|babak)\b)[A-Z][A-Za-z0-9\s]{1,22}:\s*["“]/gm) ?? [];
+    if (nonNarratorDialogue.length >= 2) {
+      tips.push(
+        `Terdeteksi ${nonNarratorDialogue.length} dialog karakter di tema ${rule.label}. Sebaiknya pakai 100% 1 suara Narator ("Narator: ...") tanpa lip-sync karakter agar TTS + Veo Foley bekerja maksimal.`,
+      );
+    }
+    if (sb.genre === "pov-explainer") {
+      const dominoHits = text.match(/\b(kalau|tapi|tetapi|jadi|sekarang|akibatnya|hasilnya|selamat)\b/gi) ?? [];
+      if (dominoHits.length < 3) {
+        tips.push(
+          'Tema POV: Explainer paling memikat memakai penghubung Tangga Domino ("Kalau kamu...", "Tapi...", "Jadi...", "Sekarang...", "Selamat...") agar tiap segmen saling mengunci sebab-akibat.',
+        );
+      }
+    }
+    if (sb.genre === "pov-series") {
+      if (!sb.seriesWorldRule?.trim()) {
+        tips.push(
+          "Isi kolom Aturan Dunia (World Rule) di Tahap 1 agar konsistensi premis episode & seri terkunci sampai Smash-Cut akhir.",
+        );
+      }
+      const hasHold =
+        segs.some((s) => Boolean(s.suspenseHold)) ||
+        /\[(?:long\s*hold(?:\s*8s)?|tahan\s*8\s*(?:dtk|detik|s)|suspense\s*hold)\]/i.test(text);
+      if (!hasHold && segs.length >= 6) {
+        tips.push(
+          'Tambahkan minimal 1 momen jeda tegang [LONG HOLD 8s] di babak tengah agar kontras ritme Fast-Cut vs Long Hold terasa sinematik (otomatis disisipkan saat directing bila belum ditandai).',
+        );
+      }
+    }
   }
 
   if (rule.requireEraContext) {
@@ -854,7 +911,24 @@ function buildFlowContinuousStoryRules(
   segCount: number,
   isNarratorLed: boolean,
   editStyle: EditStyle = "classic",
+  genre?: StoryGenre,
 ): string[] {
+  if (genre === "pov-explainer") {
+    return [
+      `SATU PANGGUNG MASTER / DIORAMA BERTUMBUH (${segCount} SEGMEN): Seluruh ${segCount} segmen WAJIB memakai 1 label lokasi Master Stage / Penampang Utama yang PERSIS IDENTIK agar setiap segmen membangun lapisan baru langsung di atas frame sebelumnya lewat Estafet!`,
+      "MESIN TANGGA DOMINO (WAJIB): Setiap segmen adalah rantai sebab-akibat ketat memakai kata hubung natural: 'Kalau kamu...' -> 'Tapi...' -> 'Jadi kamu...' -> 'Sekarang..., tapi...' -> 'Aha! Di dunia nyata...' -> 'Selamat, kamu baru saja...'. DILARANG menulis daftar poin terpisah!",
+      "100% NARATOR ORANG KE-2 ('Kamu...'): Gunakan HANYA `Narator: \"...\"` sepanjang seluruh segmen (8–15 kata lugas santai per segmen ~150 WPM). DILARANG menulis dialog tokoh/lip-sync agar audio TTS murni + Veo fokus animasi fisik & tactile foley!",
+      "AKSI FISIK TAKTIL DI TIAP SEGMEN: Setiap segmen wajib mendeskripsikan 1 perubahan fisik konkret pada diorama/penampang/objek (lapisan tanah, aliran air, koin, katup, struktur, reaksi mikro) beserta isyarat suara foley nyata.",
+    ];
+  }
+  if (genre === "pov-series") {
+    return [
+      `RUANG UTAMA + BUKAAN RUANG KE-2 (${segCount} SEGMEN): Kunci 1 Ruang Utama yang hangat-claustrophobic untuk Babak 1–3, lalu buka tepat 1 Ruang Ke-2 bersebelahan di Babak 4 sebagai puncak konsekuensi! Tulis header lokasi PERSIS IDENTIK untuk segmen di ruangan yang sama.`,
+      "100% NARATOR BATIN ORANG KE-2 ('Kamu...', 0% LIP-SYNC): Gunakan HANYA `Narator: \"...\"` tenang-mencekam (~120 WPM, 6–13 kata per segmen bernarasi) sebagai suara batin penonton. DILARANG menulis dialog lip-sync karakter — gunakan aksi tangan, ekspresi sunyi, catatan, layar, jam, dan pergeseran cahaya (diegetic storytelling)!",
+      "KONTRAS RITME FAST-CUT vs LONG HOLD 8s: Sisipkan 2–3 segmen `[VISUAL ONLY]` hening/foley dan tandai minimal 1 segmen puncak peringatan di Babak 2/3 dengan `[LONG HOLD 8s]` agar kontras potongan cepat (1.8–2.6s) vs jeda 8 detik terasa seperti serial festival!",
+      "PROPERTI CACAT IKONIK & SMASH-CUT CLIFFHANGER: Pertahankan 1 Properti Cacat Ikonik dari Segmen 1 sampai Segmen akhir, dan tutup segmen terakhir di detik puncak aksi putus asa tepat sebelum SMASH-CUT HITAM (`JUDUL | EPISODE N`)!",
+    ];
+  }
   const isMicrodrama = editStyle === "microdrama";
   const isHybrid = editStyle === "hybrid";
   const secPerSeg = isMicrodrama ? 3 : isHybrid ? 6 : 8;
@@ -884,7 +958,7 @@ function buildFlowContinuousStoryRules(
 }
 
 /**
- * Generates a fresh, high-concept microdrama title + premise with a built-in twist seed.
+ * Generates a fresh, high-concept microdrama / POV Explainer / POV Series title + premise with a built-in twist seed.
  */
 export function buildFreshIdeaSparkPrompt(params: {
   genre?: StoryGenre;
@@ -892,29 +966,52 @@ export function buildFreshIdeaSparkPrompt(params: {
   lockedCharacters?: StoryAsset[];
   targetSegments?: number;
   editStyle?: EditStyle;
+  seriesWorldRule?: string;
+  episodeNumber?: number;
 }): { system: string; prompt: string } {
   const rule = getGenreRulebook(params.genre);
   const segCount = clampTargetSegments(params.targetSegments);
+  const isPovExplainer = params.genre === "pov-explainer";
+  const isPovSeries = params.genre === "pov-series";
   const isMicrodrama = params.editStyle === "microdrama";
   const isHybrid = params.editStyle === "hybrid";
-  const totalSec = segCount * (isMicrodrama ? 3 : isHybrid ? 6 : 8);
+  const totalSec = segCount * (isPovExplainer ? 5 : isPovSeries ? 3 : isMicrodrama ? 3 : isHybrid ? 6 : 8);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const seed = (params.seedTopic ?? "").trim();
   return {
-    system: `${rule.scriptSystemRole} Kamu adalah Showrunner microdrama pemenang festival yang ahli meracik premis SUPER FRESH, terfokus di 1–2 lokasi real-time yang intens, melibatkan konflik 2 arah antar tokoh nyata, 1 benda benang merah kuat, dan ABSOLUT PLOT TWIST atau cliffhanger tajam.`,
+    system: isPovExplainer
+      ? `${rule.scriptSystemRole} Kamu adalah Creative Director viral explainer 2nd-person ('Kamu...') yang ahli mengubah topik apa pun (teknik, ekonomi, tubuh manusia, bisnis, sains, sejarah) menjadi rantai Tangga Domino visual yang bikin penonton melongo.`
+      : isPovSeries
+        ? `${rule.scriptSystemRole} Kamu adalah Showrunner serial fabel/thriller sinematik berseri 2nd-person ('Kamu...') yang ahli menciptakan 1 Aturan Dunia memikat, 1 Properti Cacat Ikonik, dan Smash-Cut Cliffhanger Episode yang bikin penonton wajib nonton Episode berikutnya.`
+        : `${rule.scriptSystemRole} Kamu adalah Showrunner microdrama pemenang festival yang ahli meracik premis SUPER FRESH, terfokus di 1–2 lokasi real-time yang intens, melibatkan konflik 2 arah antar tokoh nyata, 1 benda benang merah kuat, dan ABSOLUT PLOT TWIST atau cliffhanger tajam.`,
     prompt: [
-      `Ciptakan 1 konsep microdrama (~${totalSec} detik · ${segCount} ${isHybrid ? "segmen Hybrid Adaptive (8s dialog multi-shot + 4s insert)" : isMicrodrama ? "shot cepat 2–4,5 dtk" : "klip × 8 dtk"}) yang SEGAR, RUNUT, RAPI, dan BER-PLOT TWIST/HOOK KUAT untuk tema: ${rule.label}.`,
+      isPovExplainer
+        ? `Ciptakan 1 konsep video POV: Explainer (~${totalSec} detik · ${segCount} langkah Tangga Domino) memakai sudut pandang 'Kamu...' dan 1 Panggung Diorama/Penampang Utama yang bertumbuh lapis demi lapis.`
+        : isPovSeries
+          ? `Ciptakan 1 konsep episode POV: Series (~${totalSec} detik · ${segCount} shot · Episode ${params.episodeNumber || 1}) memakai sudut pandang 'Kamu...', 1 Aturan Dunia konsisten, 1 Ruang Utama + Bukaan Ruang Ke-2, 1 Properti Cacat Ikonik, dan Smash-Cut Cliffhanger.`
+          : `Ciptakan 1 konsep microdrama (~${totalSec} detik · ${segCount} ${isHybrid ? "segmen Hybrid Adaptive (8s dialog multi-shot + 4s insert)" : isMicrodrama ? "shot cepat 2–4,5 dtk" : "klip × 8 dtk"}) yang SEGAR, RUNUT, RAPI, dan BER-PLOT TWIST/HOOK KUAT untuk tema: ${rule.label}.`,
       seed ? `Gunakan/kembangkan secara tajam dari kata kunci pengguna ini: "${seed}"` : "",
+      isPovSeries && params.seriesWorldRule?.trim()
+        ? `Aturan Dunia (World Rule) yang WAJIB dipakai: "${params.seriesWorldRule.trim()}"`
+        : "",
       castBlock ? `Wajib libatkan Karakter Tetap (Anchor) berikut:\n${castBlock}` : "",
       "",
       "Syarat WAJIB:",
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r, i) => `${i + 1}. ${r}`),
-      `5. FOKUS ${!isMicrodrama && !isHybrid && segCount >= 10 ? "1–3 LOKASI BERDEKATAN" : "1–2 LOKASI UTAMA"}, 2–3 tokoh inti berkonflik nyata dengan kostum ikonik, dan 1 benda benang merah konkret yang tampil dari SEGMEN 1 sampai SEGMEN ${segCount} agar cerita 100% menyambung tanpa loncat-loncat.`,
+      isPovExplainer
+        ? `5. FOKUS 1 PANGGUNG MASTER (Diorama/Penampang/Miniatur) yang berevolusi terus dari Langkah 1 sampai ${segCount} lewat rantai 'Kalau kamu... -> Tapi... -> Jadi... -> Sekarang...' hingga Payoff Inversi cerdas!`
+        : isPovSeries
+          ? `5. FOKUS 1 ATURAN DUNIA KONKRET + 1 Ruang Utama & 1 Ruang Ke-2 + 1 Properti Cacat Ikonik, 100% narasi batin 'Kamu...' (0% dialog lip-sync), dan aksi putus asa menjelang Smash-Cut Episode!`
+          : `5. FOKUS ${!isMicrodrama && !isHybrid && segCount >= 10 ? "1–3 LOKASI BERDEKATAN" : "1–2 LOKASI UTAMA"}, 2–3 tokoh inti berkonflik nyata dengan kostum ikonik, dan 1 benda benang merah konkret yang tampil dari SEGMEN 1 sampai SEGMEN ${segCount} agar cerita 100% menyambung tanpa loncat-loncat.`,
       ...FLOW_POLICY_SCRIPT_RULES_ID.map((r, i) => `${i + 6}. ${r}`),
       "",
       "Balas HANYA dalam format persis 2 bagian ini tanpa pengantar:",
       "JUDUL: [Judul keren, kuat, 2-4 kata]",
-      "IDE: [2-3 kalimat padat bahasa Indonesia berisi 2-3 tokoh inti berkonflik, 1-2 lokasi utama & waktu/cuaca tunggal, 1 benda benang merah, konflik beruntun real-time, dan inti plot twist/cliffhanger dahsyat di akhir]",
+      isPovExplainer
+        ? "IDE: [2-3 kalimat padat bahasa Indonesia diawali 'Kalau kamu mencoba...' berisi 1 Panggung Diorama Utama, rantai masalah domino sebab-akibat, momen Aha! dunia nyata, dan Payoff Inversi penutup]"
+        : isPovSeries
+          ? "IDE: [2-3 kalimat padat bahasa Indonesia memakai sudut pandang 'Kamu...' berisi 1 Aturan Dunia konkret, 1 Ruang Utama + 1 Properti Cacat Ikonik, eskalasi hubris, bukaan Ruang Ke-2, dan Smash-Cut Cliffhanger Episode]"
+          : "IDE: [2-3 kalimat padat bahasa Indonesia berisi 2-3 tokoh inti berkonflik, 1-2 lokasi utama & waktu/cuaca tunggal, 1 benda benang merah, konflik beruntun real-time, dan inti plot twist/cliffhanger dahsyat di akhir]",
     ]
       .filter(Boolean)
       .join("\n"),
@@ -952,22 +1049,29 @@ export function buildStoryBlueprintPrompt(params: {
   existingScript?: string;
   targetSegments?: number;
   editStyle?: EditStyle;
+  seriesWorldRule?: string;
+  episodeNumber?: number;
 }): { system: string; prompt: string } {
   const rule = getGenreRulebook(params.genre);
   const segCount = clampTargetSegments(params.targetSegments);
   const editStyle: EditStyle = params.editStyle ?? "classic";
+  const isPovExplainer = params.genre === "pov-explainer";
+  const isPovSeries = params.genre === "pov-series";
   const isMicrodrama = editStyle === "microdrama";
   const isHybrid = editStyle === "hybrid";
-  const totalSec = segCount * (isMicrodrama ? 3 : isHybrid ? 6 : 8);
+  const totalSec = segCount * (isPovExplainer ? 5 : isPovSeries ? 3 : isMicrodrama ? 3 : isHybrid ? 6 : 8);
   const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
   const isNarratorLed = rule.voiceBalance === "narrator-heavy";
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
-  const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle);
+  const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle, params.genre);
   return {
-    system: `${rule.scriptSystemRole} Kamu berperan sebagai SHOWRUNNER, CONTINUITY ARCHITECT & MICRODRAMA DIRECTOR. Tugasmu BUKAN menulis naskah dulu, melainkan mengunci LOKASI TERBATAS, TOKOH INTI BERKONFLIK + KOSTUM IKONIK, BENDA BENANG MERAH, RANTAI SEBAB-AKIBAT ${segCount} ${isHybrid ? "SEGMEN HYBRID ADAPTIVE (8s DIALOG MULTI-SHOT + 4s INSERT)" : isMicrodrama ? "SHOT CEPAT (2–4,5 DTK)" : "SEGMEN REAL-TIME"}, dan klimaks/twist visual sebelum penulis skenario bekerja.`,
+    system: `${rule.scriptSystemRole} Kamu berperan sebagai SHOWRUNNER & CONTINUITY ARCHITECT. Tugasmu BUKAN menulis naskah dulu, melainkan mengunci LOKASI/PANGGUNG TERBATAS, ${isPovExplainer ? "RANTAI TANGGA DOMINO PROGRESIF" : isPovSeries ? "ATURAN DUNIA + PROPERTI CACAT + BUKAAN RUANG KE-2 + LONG HOLD 8s" : "TOKOH INTI BERKONFLIK + KOSTUM IKONIK + BENDA BENANG MERAH"}, RANTAI SEBAB-AKIBAT ${segCount} ${isPovExplainer ? "LANGKAH DOMINO" : isPovSeries ? "SHOT SERIAL" : isHybrid ? "SEGMEN HYBRID ADAPTIVE (8s DIALOG MULTI-SHOT + 4s INSERT)" : isMicrodrama ? "SHOT CEPAT (2–4,5 DTK)" : "SEGMEN REAL-TIME"}, dan klimaks/twist visual sebelum penulis skenario bekerja.`,
     prompt: [
-      `Rancang Cetak Biru Benang Merah & Absolut Plot Twist untuk microdrama ~${totalSec} detik (${segCount} ${isHybrid ? "segmen Hybrid Adaptive ≈ 6 dtk/rata-rata" : isMicrodrama ? "shot × ~3 dtk" : "segmen × 8 dtk"}) "${params.projectName}" (Tema: ${rule.label}).`,
+      `Rancang Cetak Biru Benang Merah & Twist untuk "${params.projectName}"${isPovSeries && params.episodeNumber ? ` (Episode ${params.episodeNumber})` : ""} (~${totalSec} detik · ${segCount} ${isPovExplainer ? "langkah Tangga Domino" : isPovSeries ? "shot POV Series" : isHybrid ? "segmen Hybrid Adaptive ≈ 6 dtk/rata-rata" : isMicrodrama ? "shot × ~3 dtk" : "segmen × 8 dtk"} · Tema: ${rule.label}).`,
       `Ide / premis pengguna:\n${params.idea.trim()}`,
+      isPovSeries && params.seriesWorldRule?.trim()
+        ? `Aturan Dunia (World Rule) terkunci:\n${params.seriesWorldRule.trim()}`
+        : "",
       params.existingScript?.trim()
         ? `\nDraf lama yang masih terasa loncat/kurang rapi (ROMBAK TOTAL jadi 1 rantai sebab-akibat ketat ${segCount} segmen!):\n${params.existingScript.trim().slice(0, 1400)}`
         : "",
@@ -975,17 +1079,25 @@ export function buildStoryBlueprintPrompt(params: {
       "",
       "Prinsip Wajib Continuity & Showrunner:",
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r, i) => `${i + 1}. ${r}`),
-      ...continuousRules.slice(0, isMicrodrama || isHybrid ? 5 : 3).map((r, i) => `${i + 5}. ${r}`),
+      ...continuousRules.map((r, i) => `${i + 5}. ${r}`),
       ...FLOW_POLICY_SCRIPT_RULES_ID.map((r) => `- ${r}`),
       `Pembagian ${segCount} segmen tema ${rule.label}: ${actPlan.summary}.`,
       "",
       "Balas RINGKAS & TAJAM (maksimal 280 kata) dengan persis 6 label ini:",
-      "KLISE YANG DIBUANG: [2 arah cerita/twist basi yang langsung kita buang]",
-      `LOKASI & WAKTU TUNGGAL: [Tepat ${!isMicrodrama && !isHybrid && segCount >= 10 ? "1–3 lokasi berdekatan" : "1–2 lokasi bersebelahan"} + 1 waktu/cuaca konsisten, mis. INT. RUANG KELAS - SIANG CERAH & EXT. LAPANGAN BASKET - SIANG CERAH]`,
-      `TOKOH INTI & BENIH PETUNJUK (BENDA BENANG MERAH): [2–3 tokoh inti berkonflik (dengan kostum ikonik 2 warna aksen) + 1 objek fisik kunci yang tampil terus dari S1 sampai S${segCount}]`,
-      `RANTAI ESTAFET ${segCount} SEGMEN: [Tuliskan rantai estafet singkat S1 -> S2 -> ... -> S${segCount}${isHybrid ? " — tandai ~55% segmen DIALOG 2 ARAH (8s multi-shot) dan ~40% segmen [VISUAL ONLY] (insert tangan/benda, aerial, reaksi 2–3 dtk) + End Hook diam" : isMicrodrama ? " termasuk tandai 25–35% shot [VISUAL ONLY] (insert tangan/benda, aerial, reaksi diam)" : ""} di mana setiap segmen memicu langsung segmen berikutnya]`,
-      `KLIMAKS PUNCAK (${actPlan.climaxRange}): [Aksi konfrontasi fisik & emosional paling menggetarkan yang 100% terlihat kamera]`,
-      `ABSOLUT PLOT TWIST VISUAL (${actPlan.endingRange}): [Pembalikan 180 derajat atau cliffhanger tajam yang terlihat jelas lewat gerak & benda S1 + 1 kalimat penutup tajam (tanpa quote motivasi klise)]`,
+      "KLISE YANG DIBUANG: [2 arah cerita/penjelasan basi yang langsung kita buang]",
+      isPovExplainer
+        ? `PANGGUNG DIORAMA & CAHAYA TUNGGAL: [Tepat 1 Master Stage / Penampang Utama + pencahayaan studio cerah konsisten dari S1 sampai S${segCount}]`
+        : isPovSeries
+          ? `RUANG UTAMA, RUANG KE-2 & CAHAYA: [1 Ruang Utama hangat-tungsten + 1 Ruang Ke-2 bersebelahan yang baru terbuka di Babak 4 + Aturan Dunia saklek]`
+          : `LOKASI & WAKTU TUNGGAL: [Tepat ${!isMicrodrama && !isHybrid && segCount >= 10 ? "1–3 lokasi berdekatan" : "1–2 lokasi bersebelahan"} + 1 waktu/cuaca konsisten, mis. INT. RUANG KELAS - SIANG CERAH & EXT. LAPANGAN BASKET - SIANG CERAH]`,
+      isPovExplainer
+        ? `ELEMEN DIORAMA & BENIH PAYOFF: [1 Panggung Utama + 2–3 elemen/lapisan fisik kunci yang bertumbuh dari S1 sampai S${segCount}]`
+        : isPovSeries
+          ? `PROTAGONIS 'KAMU' & PROPERTI CACAT IKONIK: [Siluet & kostum 'Kamu' (0% lip-sync) + 1 Properti Cacat Ikonik + indikator diegetik aturan dunia]`
+          : `TOKOH INTI & BENIH PETUNJUK (BENDA BENANG MERAH): [2–3 tokoh inti berkonflik (dengan kostum ikonik 2 warna aksen) + 1 objek fisik kunci yang tampil terus dari S1 sampai S${segCount}]`,
+      `RANTAI ESTAFET ${segCount} SEGMEN: [Tuliskan rantai singkat S1 -> S2 -> ... -> S${segCount}${isPovExplainer ? " memakai kata kunci domino (Kalau -> Tapi -> Jadi -> Sekarang -> Aha -> Payoff)" : isPovSeries ? " (tandai 1 segmen [LONG HOLD 8s] di Babak 2/3 dan 2–3 segmen [VISUAL ONLY])" : isHybrid ? " — tandai ~55% segmen DIALOG 2 ARAH (8s multi-shot) dan ~40% segmen [VISUAL ONLY] (insert tangan/benda, aerial, reaksi 2–3 dtk) + End Hook diam" : isMicrodrama ? " termasuk tandai 25–35% shot [VISUAL ONLY] (insert tangan/benda, aerial, reaksi diam)" : ""} di mana setiap segmen memicu langsung segmen berikutnya]`,
+      `KLIMAKS PUNCAK (${actPlan.climaxRange}): [${isPovExplainer ? "Momen sistem utuh semua lapisan bekerja serempak & bukti dunia nyata" : isPovSeries ? "Konsekuensi fatal Aturan Dunia & Bukaan Ruang Ke-2 yang mengejutkan" : "Aksi konfrontasi fisik & emosional paling menggetarkan yang 100% terlihat kamera"}]`,
+      `ABSOLUT PLOT TWIST VISUAL (${actPlan.endingRange}): [${isPovExplainer ? "Payoff Inversi cerdas ('Selamat, kamu baru saja...') yang membalik premis S1" : isPovSeries ? "Aksi putus asa terakhir yang memicu Twist Cliffhanger tepat sebelum SMASH-CUT HITAM Episode!" : "Pembalikan 180 derajat atau cliffhanger tajam yang terlihat jelas lewat gerak & benda S1 + 1 kalimat penutup tajam (tanpa quote motivasi klise)"}]`,
     ]
       .filter(Boolean)
       .join("\n"),
@@ -1002,26 +1114,34 @@ export function buildGenerateScriptPrompt(params: {
   storyBlueprint?: string;
   targetSegments?: number;
   editStyle?: EditStyle;
+  seriesWorldRule?: string;
+  episodeNumber?: number;
 }): { system: string; prompt: string } {
   const rule = getGenreRulebook(params.genre);
   const segCount = clampTargetSegments(params.targetSegments);
   const editStyle: EditStyle = params.editStyle ?? "classic";
+  const isPovExplainer = params.genre === "pov-explainer";
+  const isPovSeries = params.genre === "pov-series";
+  const isPovGenre = isPovExplainer || isPovSeries;
   const isMicrodrama = editStyle === "microdrama";
   const isHybrid = editStyle === "hybrid";
-  const totalSec = segCount * (isMicrodrama ? 3 : isHybrid ? 6 : 8);
+  const totalSec = segCount * (isPovExplainer ? 5 : isPovSeries ? 3 : isMicrodrama ? 3 : isHybrid ? 6 : 8);
   const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
   const isNarratorLed = rule.voiceBalance === "narrator-heavy";
-  const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle);
+  const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle, params.genre);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const blueprint = (params.storyBlueprint ?? "").trim();
   return {
-    system: `${rule.scriptSystemRole} Fokus menulis naskah microdrama ~${totalSec} detik (${segCount} ${isHybrid ? "segmen Hybrid Adaptive: 8s dialog multi-shot + 4s insert cepat" : isMicrodrama ? "shot cepat 2–4,5 dtk" : "klip × 8 dtk"}) yang 100% RUNUT, RAPI, punya SATU BENANG MERAH KOKOH dari SEGMEN 1 sampai SEGMEN ${segCount}, berlangsung beruntun real-time agar video Google Flow menyambung mulus tanpa loncat-loncat. DILARANG menulis instruksi kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') di dalam naskah.`,
+    system: `${rule.scriptSystemRole} Fokus menulis naskah ~${totalSec} detik (${segCount} segmen) yang 100% RUNUT, RAPI, punya SATU BENANG MERAH KOKOH dari SEGMEN 1 sampai SEGMEN ${segCount}, berlangsung beruntun agar video Google Flow menyambung mulus tanpa loncat-loncat. DILARANG menulis instruksi kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') di dalam naskah.`,
     prompt: [
-      `Tulis naskah microdrama lengkap berbahasa Indonesia untuk proyek berjudul "${params.projectName}".`,
+      `Tulis naskah lengkap berbahasa Indonesia untuk proyek berjudul "${params.projectName}"${isPovSeries && params.episodeNumber ? ` (Episode ${params.episodeNumber})` : ""}.`,
       `Tema / Genre Video: ${rule.label} (${rule.voiceBalanceLabel})`,
-      `Mode Editing: ${isHybrid ? `HYBRID ADAPTIVE (${segCount} segmen ≈ ${totalSec} dtk · dialog 2 arah = 8s multi-shot 2–3 cut internal, insert/montase/reaksi = [VISUAL ONLY] 4s dipotong 2–3 dtk)` : isMicrodrama ? `MICRODRAMA FAST-CUT (1 segmen = 1 shot tajam 2–4,5 dtk · ${segCount} shot ≈ ${totalSec} dtk, ~30% shot [VISUAL ONLY] montase/insert/reaksi diam)` : `SINEMATIK KLASIK (${segCount} klip × 8 dtk ≈ ${totalSec} dtk)`}`,
+      `Mode Editing: ${isPovExplainer ? `POV: EXPLAINER PROGRESSIVE DIORAMA (${segCount} langkah Tangga Domino ≈ ${totalSec} dtk · 1 Narator 'Kamu...' TTS + Veo Tactile Foley Only)` : isPovSeries ? `POV: SERIES SINEMATIK BERSERI (${segCount} shot ≈ ${totalSec} dtk · Fast-Cut 1.8–2.6s + 1 [LONG HOLD 8s] + 1 Narator Batin 'Kamu...' TTS + Smash-Cut Cliffhanger)` : isHybrid ? `HYBRID ADAPTIVE (${segCount} segmen ≈ ${totalSec} dtk · dialog 2 arah = 8s multi-shot 2–3 cut internal, insert/montase/reaksi = [VISUAL ONLY] 4s dipotong 2–3 dtk)` : isMicrodrama ? `MICRODRAMA FAST-CUT (1 segmen = 1 shot tajam 2–4,5 dtk · ${segCount} shot ≈ ${totalSec} dtk, ~30% shot [VISUAL ONLY] montase/insert/reaksi diam)` : `SINEMATIK KLASIK (${segCount} klip × 8 dtk ≈ ${totalSec} dtk)`}`,
       `Target Panjang: TEPAT ${segCount} SEGMEN (~${totalSec} detik)`,
       `Ide cerita pengguna:\n${params.idea.trim()}`,
+      isPovSeries && params.seriesWorldRule?.trim()
+        ? `Aturan Dunia (World Rule) Episode ${params.episodeNumber || 1}: ${params.seriesWorldRule.trim()}`
+        : "",
       `Gaya visual rencana: ${params.visualStyle}`,
       `Rasio frame: ${params.aspectRatio}`,
       castBlock
@@ -1031,10 +1151,10 @@ export function buildGenerateScriptPrompt(params: {
         ? `\nCETAK BIRU SPEKTAKEL & ABSOLUT PLOT TWIST (WAJIB DIEKSEKUSI PERSIS — JANGAN UBAH LOKASI, TOKOH, ATAU RANTAI ESTAFETNYA):\n${blueprint}`
         : "",
       "",
-      `Aturan WAJIB Microdrama Runut & Anti-Loncat Tema ${rule.label} (${segCount} Segmen Utuh + Estafet Real-Time):`,
+      `Aturan WAJIB Runut & Anti-Loncat Tema ${rule.label} (${segCount} Segmen Utuh + Estafet Real-Time):`,
       `1. DUA BARIS PALING ATAS (sebelum SEGMEN 1) WAJIB ditulis persis dalam format ini:`,
-      `   BENANG MERAH: [Tokoh & Benda Kunci] -> [Pemicu S1] -> [Eskalasi Tengah] -> [Klimaks ${actPlan.climaxRange}] -> [Absolut Plot Twist / End Hook ${actPlan.endingRange}].`,
-      `   CONTINUITY: [1 kalimat Inggris padat mengunci cuaca, arah cahaya, warna ruang, rambut/kostum ikonik exact tiap tokoh utama, dan benda kunci yang sama di seluruh ${segCount} shot].`,
+      `   BENANG MERAH: [${isPovExplainer ? "Premis 'Kamu' & Panggung Diorama" : isPovSeries ? "Aturan Dunia & Properti Cacat" : "Tokoh & Benda Kunci"}] -> [Pemicu S1] -> [Eskalasi Tengah] -> [Klimaks ${actPlan.climaxRange}] -> [${isPovExplainer ? "Payoff Inversi" : isPovSeries ? "Smash-Cut Cliffhanger" : "Absolut Plot Twist / End Hook"} ${actPlan.endingRange}].`,
+      `   CONTINUITY: [1 kalimat Inggris padat mengunci cahaya, warna panggung/ruang, tekstur material/kostum exact, dan benda kunci yang sama di seluruh ${segCount} shot].`,
       `2. Bagi naskah menjadi TEPAT ${segCount} SEGMEN berurutan dengan format header persis:`,
       `   SEGMEN 1 — Judul Singkat | EXT./INT. LOKASI SPESIFIK - WAKTU/ERA`,
       `   Peta 5 Babak ke ${segCount} Segmen: ${actPlan.summary}`,
@@ -1042,19 +1162,25 @@ export function buildGenerateScriptPrompt(params: {
       `3. ATURAN ANTI-LONCAT & ESTAFET REAL-TIME (WAJIB DIPATUHI):`,
       ...continuousRules.map((r) => `   - ${r}`),
       `4. Kaidah Pacing & Aksi Per Segmen:`,
-      isMicrodrama
-        ? `   - 1 SEGMEN = 1 AKSI ATAU 1 REAKSI TUNGGAL (1–2 kalimat tajam, JANGAN menumpuk 3 kejadian dalam 1 segmen!). Pada shot [VISUAL ONLY] (sekitar 30% dari total segmen: insert tangan/benda, aerial jembatan pindah lokasi, atau reaksi wajah diam), tulis label [VISUAL ONLY] tanpa kutipan dialog.`
-        : `   - Tulis isi setiap segmen dalam 2 sampai 3 kalimat PADAT berisi aksi fisik langsung (bukan diam melamun!) yang menyambung dari akhir segmen sebelumnya + ucapan singkat tajam (total ucapan ≤ 12–13 kata bila 2 pembicara, atau ≤ 14 kata bila 1 pembicara, agar kalimat tidak terpotong di Veo!).`,
-      isNarratorLed
-        ? "   - Gunakan format `Narator: \"...\"` secara konsisten, dan `NamaTokoh: \"...\"` hanya bila tokoh benar-benar berucap."
-        : "   - Gunakan format `NamaTokoh: \"...\"` untuk semua dialog tokoh; DILARANG menyelipkan `Narator:` acak di tengah adegan!",
+      isPovExplainer
+        ? `   - 1 SEGMEN = 1 BATU DOMINO VISUAL + 1 KALIMAT NARATOR LUGAS: Tulis 1 kalimat aksi visual konkret perubahan fisik di diorama/penampang + 1 baris \`Narator: "..."\` sepanjang 8–15 kata memakai sudut pandang 'Kamu...' dan penghubung domino ('Kalau kamu...', 'Tapi...', 'Jadi...', 'Sekarang...', 'Selamat...').`
+        : isPovSeries
+          ? `   - 1 SEGMEN = 1 BEAT SINEMATIK TAKTIL: Tulis 1–2 kalimat aksi fisik/diegetik konkret + 1 baris \`Narator: "..."\` tenang-mencekam (6–13 kata, sudut pandang 'Kamu...'), ATAU tandai \`[VISUAL ONLY]\` untuk 2–3 shot hening/foley, serta tandai minimal 1 segmen puncak peringatan dengan \`[LONG HOLD 8s]\`.`
+          : isMicrodrama
+            ? `   - 1 SEGMEN = 1 AKSI ATAU 1 REAKSI TUNGGAL (1–2 kalimat tajam, JANGAN menumpuk 3 kejadian dalam 1 segmen!). Pada shot [VISUAL ONLY] (sekitar 30% dari total segmen: insert tangan/benda, aerial jembatan pindah lokasi, atau reaksi wajah diam), tulis label [VISUAL ONLY] tanpa kutipan dialog.`
+            : `   - Tulis isi setiap segmen dalam 2 sampai 3 kalimat PADAT berisi aksi fisik langsung (bukan diam melamun!) yang menyambung dari akhir segmen sebelumnya + ucapan singkat tajam (total ucapan ≤ 12–13 kata bila 2 pembicara, atau ≤ 14 kata bila 1 pembicara, agar kalimat tidak terpotong di Veo!).`,
+      isPovGenre
+        ? "   - WAJIB 100% `Narator: \"...\"` orang ke-2 ('Kamu...'). DILARANG menulis dialog tokoh lip-sync (`Nama: \"...\"`)!"
+        : isNarratorLed
+          ? "   - Gunakan format `Narator: \"...\"` secara konsisten, dan `NamaTokoh: \"...\"` hanya bila tokoh benar-benar berucap."
+          : "   - Gunakan format `NamaTokoh: \"...\"` untuk semua dialog tokoh; DILARANG menyelipkan `Narator:` acak di tengah adegan!",
       `   - DILARANG menulis istilah kamera teknis ('Wide shot', 'Close-up', 'Kamera fokus') dan DILARANG menulis kalimat puitis abstrak tak terfilmkan!`,
       `5. Standar Orisinalitas & Anti-Klise:`,
       ...ANTI_CLICHE_SPECTACLE_RULES.map((r) => `   - ${r}`),
       `6. Larangan keras untuk tema ${rule.label} & Kebijakan Aman TOS Google Flow / Gemini:`,
       ...rule.forbiddenRules.map((f) => `   - ${f}`),
       ...FLOW_POLICY_SCRIPT_RULES_ID.map((r) => `   - ${r}`),
-      `7. Saat tokoh, lokasi, atau benda kunci pertama kali muncul di SEGMEN 1, selipkan ciri visual konkretnya secara singkat (umur, rambut, kostum ikonik & 2 warna aksen, bentuk benda, waktu/cuaca) lalu JAGA KONSISTEN hingga SEGMEN ${segCount}.`,
+      `7. Saat panggung/tokoh/benda kunci pertama kali muncul di SEGMEN 1, selipkan ciri visual konkretnya secara singkat (tekstur material, warna aksen, bentuk benda, cahaya/waktu) lalu JAGA KONSISTEN hingga SEGMEN ${segCount}.`,
       `8. Balas langsung mulai dari baris BENANG MERAH: dilanjutkan CONTINUITY: lalu SEGMEN 1 sampai SEGMEN ${segCount} lengkap sampai titik terakhir tanpa pengantar.`,
     ]
       .filter(Boolean)
@@ -1073,25 +1199,31 @@ export function buildReviseScriptPrompt(params: {
   storyBlueprint?: string;
   targetSegments?: number;
   editStyle?: EditStyle;
+  seriesWorldRule?: string;
+  episodeNumber?: number;
 }): { system: string; prompt: string } {
   const rule = getGenreRulebook(params.genre);
   const segCount = clampTargetSegments(params.targetSegments);
   const editStyle: EditStyle = params.editStyle ?? "classic";
+  const isPovGenre = isSecondPersonPovGenre(params.genre);
   const isMicrodrama = editStyle === "microdrama";
   const isHybrid = editStyle === "hybrid";
   const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
   const isNarratorLed = rule.voiceBalance === "narrator-heavy";
-  const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle);
+  const continuousRules = buildFlowContinuousStoryRules(segCount, isNarratorLed, editStyle, params.genre);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   const blueprint = (params.storyBlueprint ?? "").trim();
   return {
-    system: `${rule.scriptSystemRole} Kamu bertugas sebagai Story Doctor, Continuity Supervisor & Plot-Twist Specialist yang merombak naskah sesuai instruksi pengguna agar 100% RUNUT dan RAPI dalam TEPAT ${segCount} SEGMEN beruntun real-time (tanpa loncat-loncat), dengan estafet sebab-akibat ketat (Akhir N -> Awal N+1), KLIMAKS PUNCAK di ${actPlan.climaxRange}, dan ABSOLUT PLOT TWIST / END HOOK di ${actPlan.endingRange} sesuai tema ${rule.label}.`,
+    system: `${rule.scriptSystemRole} Kamu bertugas sebagai Story Doctor, Continuity Supervisor & Plot-Twist Specialist yang merombak naskah sesuai instruksi pengguna agar 100% RUNUT dan RAPI dalam TEPAT ${segCount} SEGMEN beruntun real-time (tanpa loncat-loncat), dengan estafet sebab-akibat ketat (Akhir N -> Awal N+1), KLIMAKS PUNCAK di ${actPlan.climaxRange}, dan PENUTUP/TWIST KUAT di ${actPlan.endingRange} sesuai tema ${rule.label}.`,
     prompt: [
-      `Judul proyek: ${params.projectName}`,
+      `Judul proyek: ${params.projectName}${params.genre === "pov-series" && params.episodeNumber ? ` (Episode ${params.episodeNumber})` : ""}`,
       `Tema / Genre: ${rule.label} (${rule.voiceBalanceLabel})`,
-      `Mode Editing: ${isHybrid ? `HYBRID ADAPTIVE (${segCount} segmen ≈ ${segCount * 6} dtk · 8s dialog multi-shot + 4s insert cepat)` : isMicrodrama ? `MICRODRAMA FAST-CUT (${segCount} shot × 2–4,5 dtk ≈ ${segCount * 3} dtk)` : `SINEMATIK KLASIK (${segCount} klip × 8 dtk ≈ ${segCount * 8} dtk)`}`,
+      `Mode Editing: ${isPovGenre ? `${rule.label} (${segCount} segmen · 1 Narator 'Kamu...' TTS + Veo Foley)` : isHybrid ? `HYBRID ADAPTIVE (${segCount} segmen ≈ ${segCount * 6} dtk · 8s dialog multi-shot + 4s insert cepat)` : isMicrodrama ? `MICRODRAMA FAST-CUT (${segCount} shot × 2–4,5 dtk ≈ ${segCount * 3} dtk)` : `SINEMATIK KLASIK (${segCount} klip × 8 dtk ≈ ${segCount * 8} dtk)`}`,
       `Target Panjang: TEPAT ${segCount} SEGMEN`,
       params.idea.trim() ? `Ide awal: ${params.idea.trim()}` : "",
+      params.genre === "pov-series" && params.seriesWorldRule?.trim()
+        ? `Aturan Dunia (World Rule): ${params.seriesWorldRule.trim()}`
+        : "",
       params.storySpine?.trim() ? `Benang merah saat ini: ${params.storySpine.trim()}` : "",
       castBlock ? `Karakter Tetap (Anchor) yang WAJIB dipertahankan:\n${castBlock}` : "",
       blueprint
@@ -1101,8 +1233,8 @@ export function buildReviseScriptPrompt(params: {
       `Naskah saat ini:\n${params.currentScript.trim()}`,
       "",
       `Aturan revisi wajib tema ${rule.label}:`,
-      `1. Awali dengan DUA baris header persis:\n   BENANG MERAH: [Tokoh & Benda Kunci] -> [Pemicu S1] -> [Eskalasi Tengah] -> [Klimaks ${actPlan.climaxRange}] -> [Absolut Plot Twist / End Hook ${actPlan.endingRange}]\n   CONTINUITY: [1 kalimat Inggris padat mengunci cuaca, cahaya, warna ruang, kostum exact tiap tokoh & benda kunci untuk semua ${segCount} shot]`,
-      `2. Gunakan struktur TEPAT ${segCount} SEGMEN (\`SEGMEN 1\` sampai \`SEGMEN ${segCount}\`) mengikuti peta babak: ${actPlan.summary}, dengan header persis \`SEGMEN N — Judul | EXT./INT. LOKASI - WAKTU/ERA\` (${isMicrodrama ? "1–2 kalimat padat, 1 shot = 1 aksi/reaksi, sertakan ~30% shot [VISUAL ONLY]" : "2–3 kalimat padat aksi fisik + ucapan tajam ≤ 15 kata per segmen"}).`,
+      `1. Awali dengan DUA baris header persis:\n   BENANG MERAH: [Premis/Kunci] -> [Pemicu S1] -> [Eskalasi Tengah] -> [Klimaks ${actPlan.climaxRange}] -> [Twist / Penutup ${actPlan.endingRange}]\n   CONTINUITY: [1 kalimat Inggris padat mengunci cahaya, warna panggung/ruang, material/kostum exact & benda kunci untuk semua ${segCount} shot]`,
+      `2. Gunakan struktur TEPAT ${segCount} SEGMEN (\`SEGMEN 1\` sampai \`SEGMEN ${segCount}\`) mengikuti peta babak: ${actPlan.summary}, dengan header persis \`SEGMEN N — Judul | EXT./INT. LOKASI - WAKTU/ERA\` (${isPovGenre ? "aksi fisik konkret + 100% Narator 'Kamu...' 6–15 kata" : isMicrodrama ? "1–2 kalimat padat, 1 shot = 1 aksi/reaksi, sertakan ~30% shot [VISUAL ONLY]" : "2–3 kalimat padat aksi fisik + ucapan tajam ≤ 15 kata per segmen"}).`,
       ...continuousRules.map((r, i) => `${i + 3}. ${r}`),
       "Hapus istilah teknis kamera ('Wide shot', 'Close-up', 'Kamera fokus') dan buang metafora puitis abstrak yang tak bisa difilmkan.",
       ...ANTI_CLICHE_SPECTACLE_RULES.slice(0, 2).map((r) => `- ${r}`),
@@ -1124,6 +1256,8 @@ export function buildCompleteScriptEndingPrompt(params: {
   lockedCharacters?: StoryAsset[];
   targetSegments?: number;
   editStyle?: EditStyle;
+  seriesWorldRule?: string;
+  episodeNumber?: number;
 }): { system: string; prompt: string } {
   const rule = getGenreRulebook(params.genre);
   const segCount = clampTargetSegments(params.targetSegments);
@@ -1132,19 +1266,22 @@ export function buildCompleteScriptEndingPrompt(params: {
   const actPlan = buildDynamicActPlan(segCount, rule.actTitles);
   const castBlock = buildScriptCharacterGuide(params.lockedCharacters ?? []);
   return {
-    system: `${rule.scriptSystemRole} Kamu adalah Story Doctor & Continuity Supervisor yang melengkapi naskah microdrama yang terpotong/menggantung agar menjadi TEPAT ${segCount} SEGMEN beruntun real-time dengan KLIMAKS PUNCAK dan PENUTUP 100% TUNTAS.`,
+    system: `${rule.scriptSystemRole} Kamu adalah Story Doctor & Continuity Supervisor yang melengkapi naskah yang terpotong/menggantung agar menjadi TEPAT ${segCount} SEGMEN beruntun real-time dengan KLIMAKS PUNCAK dan PENUTUP 100% TUNTAS.`,
     prompt: [
-      `Naskah microdrama "${params.projectName}" (Tema: ${rule.label}) berikut ini TERPOTONG, KURANG SEGMEN, atau ENDING-NYA MENGGANTUNG.`,
+      `Naskah "${params.projectName}" (Tema: ${rule.label}) berikut ini TERPOTONG, KURANG SEGMEN, atau ENDING-NYA MENGGANTUNG.`,
       params.idea.trim() ? `Ide awal pengguna:\n${params.idea.trim()}` : "",
+      params.genre === "pov-series" && params.seriesWorldRule?.trim()
+        ? `Aturan Dunia (World Rule) Episode ${params.episodeNumber || 1}: ${params.seriesWorldRule.trim()}`
+        : "",
       params.storySpine?.trim() ? `Benang merah sebelumnya: ${params.storySpine.trim()}` : "",
       castBlock ? `Karakter Tetap (Anchor) yang WAJIB dipertahankan:\n${castBlock}` : "",
       `Draf naskah yang belum tuntas:\n${params.incompleteScript.trim()}`,
       "",
       `Tugasmu SEKARANG:`,
-      `1. Pertahankan tokoh inti, kostum ikonik, lokasi utama, waktu, dan benda kunci terbaik dari draf di atas (dengan header lokasi PERSIS IDENTIK untuk segmen satu tempat).`,
-      `2. Tulis ulang & LENGKAPI menjadi naskah microdrama utuh TEPAT ${segCount} SEGMEN beruntun real-time (${actPlan.summary}):`,
+      `1. Pertahankan tokoh/panggung inti, kostum/material, lokasi utama, waktu, dan benda kunci terbaik dari draf di atas (dengan header lokasi PERSIS IDENTIK untuk segmen satu tempat).`,
+      `2. Tulis ulang & LENGKAPI menjadi naskah utuh TEPAT ${segCount} SEGMEN beruntun real-time (${actPlan.summary}):`,
       ...rule.scriptRules.map((r) => `   - ${r}`),
-      `3. Pastikan akhir Segmen N langsung memicu Segmen N+1, ${actPlan.climaxRange} adalah KLIMAKS PUNCAK, dan ${actPlan.endingRange} adalah PENUTUP / END HOOK TUNTAS${isHybrid ? " (kombinasi segmen dialog 2 arah 8s multi-shot dan ~40% segmen [VISUAL ONLY] insert/reaksi cepat)" : isMicrodrama ? " (termasuk ~30% shot [VISUAL ONLY] insert/reaksi agar ritme 2–4,5 dtk mengalir)" : ""}.`,
+      `3. Pastikan akhir Segmen N langsung memicu Segmen N+1, ${actPlan.climaxRange} adalah KLIMAKS PUNCAK, dan ${actPlan.endingRange} adalah PENUTUP / END HOOK TUNTAS${isHybrid && !isSecondPersonPovGenre(params.genre) ? " (kombinasi segmen dialog 2 arah 8s multi-shot dan ~40% segmen [VISUAL ONLY] insert/reaksi cepat)" : isMicrodrama ? " (termasuk ~30% shot [VISUAL ONLY] insert/reaksi agar ritme 2–4,5 dtk mengalir)" : ""}.`,
       ...FLOW_POLICY_SCRIPT_RULES_ID.map((r) => `- ${r}`),
       `4. Awali dengan baris \`BENANG MERAH:\` dan \`CONTINUITY:\`, lalu \`SEGMEN 1\` sampai \`SEGMEN ${segCount}\`.`,
       `5. Balas langsung mulai dari \`BENANG MERAH:\` sampai akhir \`SEGMEN ${segCount}\` tanpa kata pengantar.`,

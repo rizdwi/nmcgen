@@ -737,9 +737,12 @@ export default function NmcStudio() {
 
         {activeStep === "vo" ? (
           <VoStep
+            projectId={project.id}
             projectName={project.name}
             sb={sb}
             textProfile={textProfile}
+            profiles={settings.profiles}
+            runtime={runtime}
             onPatchSb={patchStoryboard}
             onSyncDiscoveredModels={handleSyncDiscoveredModels}
             onApproveVoAndExtractAssets={handleExtractAssetsFromScript}

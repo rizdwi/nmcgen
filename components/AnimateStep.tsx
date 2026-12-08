@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   EditStyle,
+  EndCardStyle,
   NmcProject,
   OmniAnimationMode,
   OmniResolution,
@@ -12,6 +13,7 @@ import type {
   StoryAnimationClip,
   StoryboardData,
   StorySegment,
+  SubtitleStyle,
 } from "@/lib/types";
 import { getGenreRulebook } from "@/lib/genreRules";
 import {
@@ -51,6 +53,9 @@ import {
   parseFlowDirectorPromptsResponse,
   planMicrodramaMergeTimeline,
   resolveEditStyle,
+  resolveEndCardStyle,
+  resolveSubtitleStyle,
+  resolveVoAudioMode,
   SHOT_TYPE_CATALOG,
   SHOT_TYPE_LIST,
 } from "@/lib/flowContinuity";
@@ -253,7 +258,7 @@ export default function AnimateStep({
   const mode: OmniAnimationMode = "ingredients";
   const [relayMode, setRelayMode] = useState<"same-location" | "all-clips" | "off">("same-location");
   const isClipRelayEligible = (plan: OmniClipPlan, prevPlan: OmniClipPlan | null | undefined) =>
-    isClipRelayEligibleForPlans(plan, prevPlan, relayMode);
+    isClipRelayEligibleForPlans(plan, prevPlan, relayMode, sb.genre);
   const [directingBusy, setDirectingBusy] = useState(false);
   const [clipLastFrames, setClipLastFrames] = useState<Record<string, string>>({});
   const clipLastFramesRef = useRef<Record<string, string>>({});
@@ -263,18 +268,33 @@ export default function AnimateStep({
   );
   const [resolution, setResolution] = useState<OmniResolution>("720p");
 
-  // Pro Cinema Post-Production & Live Preview controls (Single Music Bed + Auto-Ducking + Burn-in Subtitles + L-Cut + Dip-to-Black)
+  // Pro Cinema Post-Production & Live Preview controls (Single Music Bed + Auto-Ducking + TTS Mixing + Subtitles + Smash-Cut)
+  const voAudioMode = resolveVoAudioMode(sb);
+  const useExternalTts = voAudioMode === "tts-external";
+  const subtitleStyle: SubtitleStyle = resolveSubtitleStyle(sb);
+  const endCardStyle: EndCardStyle = resolveEndCardStyle(sb);
   const [bgmMode, setBgmMode] = useState<"ambient-pad" | "upload" | "none">(() =>
-    editStyle === "microdrama" || editStyle === "hybrid" ? "ambient-pad" : "none",
+    sb.genre === "pov-explainer"
+      ? "none"
+      : sb.genre === "pov-series" || editStyle === "microdrama" || editStyle === "hybrid"
+        ? "ambient-pad"
+        : "none",
   );
   const [bgmFileName, setBgmFileName] = useState("");
   const bgmArrayBufferRef = useRef<ArrayBuffer | null>(null);
   const bgmInputRef = useRef<HTMLInputElement | null>(null);
   const [bgmVolume, setBgmVolume] = useState(0.32);
-  const [enableLCut, setEnableLCut] = useState(true);
-  const [enableDipBlack, setEnableDipBlack] = useState(true);
+  const segVoBuffersRef = useRef<Record<string, ArrayBuffer>>({});
+  const [segVoCount, setSegVoCount] = useState(0);
+  const masterVoBufferRef = useRef<ArrayBuffer | null>(null);
+  const [masterVoName, setMasterVoName] = useState("");
+  const masterVoInputRef = useRef<HTMLInputElement | null>(null);
+  const [enableLCut, setEnableLCut] = useState(() => !useExternalTts);
+  const [enableDipBlack, setEnableDipBlack] = useState(() => sb.genre !== "pov-explainer");
   const [exportQuality, setExportQuality] = useState<"auto" | "720p" | "1080p">("auto");
-  const burnSubtitles = sb.burnSubtitles ?? (isMicrodrama || isHybrid);
+  const burnSubtitles =
+    sb.burnSubtitles ??
+    (sb.genre === "pov-series" ? false : sb.genre === "pov-explainer" ? true : isMicrodrama || isHybrid);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewStatus, setPreviewStatus] = useState("");
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -507,6 +527,37 @@ export default function AnimateStep({
         bgmArrayBufferRef.current = buf;
         setBgmFileName(bgmRecord.filename || "bgm-tersimpan.mp3");
         setBgmMode("upload");
+      })
+      .catch(() => {});
+
+    // Hydrate per-segment TTS audio & Master VO audio from IndexedDB for Pro Cinema Merger mixing
+    segVoBuffersRef.current = {};
+    setSegVoCount(0);
+    masterVoBufferRef.current = null;
+    setMasterVoName("");
+    clipVideoDb
+      .listVoAudioByProject(project.id)
+      .then(async (rows) => {
+        if (!active || rows.length === 0) return;
+        const map: Record<string, ArrayBuffer> = {};
+        for (const row of rows) {
+          const arr = await row.record.blob.arrayBuffer();
+          if (!active) return;
+          if (arr.byteLength > 0) map[row.segmentId] = arr;
+        }
+        segVoBuffersRef.current = map;
+        setSegVoCount(Object.keys(map).length);
+      })
+      .catch(() => {});
+
+    clipVideoDb
+      .getMasterVo(project.id)
+      .then(async (rec) => {
+        if (!active || !rec?.blob) return;
+        const arr = await rec.blob.arrayBuffer();
+        if (!active || arr.byteLength === 0) return;
+        masterVoBufferRef.current = arr;
+        setMasterVoName(rec.filename || "master-vo.mp3");
       })
       .catch(() => {});
 
@@ -1353,9 +1404,33 @@ export default function AnimateStep({
   const handleClearBgm = async () => {
     bgmArrayBufferRef.current = null;
     setBgmFileName("");
-    setBgmMode(isMicrodrama || isHybrid ? "ambient-pad" : "none");
+    setBgmMode(sb.genre === "pov-explainer" ? "none" : isMicrodrama || isHybrid || sb.genre === "pov-series" ? "ambient-pad" : "none");
     await clipVideoDb.delBgm(project.id).catch(() => {});
     setGlobalNotice("Musik bed custom dihapus.");
+  };
+
+  const handleUploadMasterVo = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      masterVoBufferRef.current = buf;
+      setMasterVoName(file.name);
+      setGlobalError("");
+      await clipVideoDb.putMasterVo(project.id, file, file.name).catch(() => {});
+      onPatchSb({ voAudioMode: "tts-external" });
+      setGlobalNotice(
+        `Track Master VO Utuh "${file.name}" terpasang & tersimpan lokal. Pro Cinema Merger otomatis mencampurnya dengan foley Veo (auto-ducking).`,
+      );
+    } catch (err) {
+      setGlobalError(`Gagal membaca file Master VO: ${(err as Error).message}`);
+    }
+  };
+
+  const handleClearMasterVo = async () => {
+    masterVoBufferRef.current = null;
+    setMasterVoName("");
+    await clipVideoDb.delMasterVo(project.id).catch(() => {});
+    setGlobalNotice("Track Master VO Utuh dihapus.");
   };
 
   // Unified Cinema Engine powering BOTH Live Cinema Preview (before export) and Pro Cinema Merger:
@@ -1363,7 +1438,8 @@ export default function AnimateStep({
   // - Synchronous user-gesture unlock on BOTH slots before any await so Clip 2..20 never lose iOS playback permission
   // - Double-buffered clean rawVideoCanvas so previous clip's burned-in subtitle can NEVER stay stuck on the next shot
   // - Anti-stall clock watchdog + safeSeekVideo timeout + mobile-safe 720p/1080p + MediaRecorder timeslice (500ms) & clean tail flush
-  // - Real L-cut audio overlap, intentional 0.25s dip-to-black on location switches, auto-ducked BGM, burn-in subtitles, episode badge & end-card!
+  // - External TTS / Master VO audio mixing with automatic Veo foley ducking (45% under speech, 90% in silence)
+  // - Cinema Serif vs Explainer Bold 2-4 word kinetic subtitles + 3s Smash-Cut Black Episode Title Card with synthesized bell/sub-hit!
   const runCinemaSession = async (sessionMode: "preview" | "export") => {
     const isExport = sessionMode === "export";
     if (isExport && readyClips.length < 2) return;
@@ -1459,6 +1535,11 @@ export default function AnimateStep({
     masterComp.release.setValueAtTime(0.12, audioCtx.currentTime);
     masterComp.connect(audioDest ? audioDest : audioCtx.destination);
 
+    // Dedicated crisp narration bus for external TTS / Master VO tracks
+    const narrationGain = audioCtx.createGain();
+    narrationGain.gain.setValueAtTime(1.15, audioCtx.currentTime);
+    narrationGain.connect(masterComp);
+
     type VideoSlot = {
       vid: HTMLVideoElement;
       source: MediaElementAudioSourceNode;
@@ -1531,9 +1612,9 @@ export default function AnimateStep({
         ctx.restore();
       }
 
-      // Optional subtle episode badge in top-left corner
+      // Optional subtle episode badge in top-left corner (skipped when smash-cut handles full-screen episode card cleanly)
       const epText = (sb.episodeBadge ?? "").trim();
-      if (epText) {
+      if (epText && endCardStyle !== "smash-cut") {
         ctx.save();
         const badgeFont = Math.round(mergeW * 0.026);
         ctx.font = `600 ${badgeFont}px ui-sans-serif, system-ui, sans-serif`;
@@ -1546,37 +1627,59 @@ export default function AnimateStep({
         ctx.restore();
       }
 
-      // Crisp bottom-third italic white burn-in subtitles (honoring L-cut carryover & onset offset!)
+      // Burn-in subtitles: Cinema Serif (italic Georgia) OR Explainer Bold (snappy 2-4 word Mildly Elsewhere sans-serif!)
       if (burnSubtitles) {
         const activeSub = subtitles.find((s) => timelineSec >= s.startSec && timelineSec <= s.endSec);
         if (activeSub && activeSub.lines.length > 0) {
           ctx.save();
-          const fontSize = Math.round(mergeW * (sb.aspectRatio === "9:16" ? 0.036 : 0.024));
-          const lineHeight = Math.round(fontSize * 1.32);
-          ctx.font = `italic 600 ${fontSize}px Georgia, "Times New Roman", serif`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillStyle = "#ffffff";
-          ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
-          ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.12));
-          ctx.lineJoin = "round";
-          ctx.shadowColor = "rgba(0, 0, 0, 0.82)";
-          ctx.shadowBlur = 10;
-          ctx.shadowOffsetY = 2;
-          const baseY = Math.round(mergeH * 0.8);
-          const startY = baseY - ((activeSub.lines.length - 1) * lineHeight) / 2;
-          activeSub.lines.forEach((line, li) => {
-            const y = startY + li * lineHeight;
-            ctx.strokeText(line, mergeW / 2, y);
-            ctx.fillText(line, mergeW / 2, y);
-          });
+          if (subtitleStyle === "explainer-bold") {
+            const fontSize = Math.round(mergeW * (sb.aspectRatio === "9:16" ? 0.052 : 0.032));
+            const lineHeight = Math.round(fontSize * 1.24);
+            ctx.font = `800 ${fontSize}px Inter, ui-sans-serif, system-ui, -apple-system, sans-serif`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
+            ctx.lineWidth = Math.max(3, Math.round(fontSize * 0.14));
+            ctx.lineJoin = "round";
+            ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+            ctx.shadowBlur = 14;
+            ctx.shadowOffsetY = 3;
+            const baseY = Math.round(mergeH * 0.78);
+            const startY = baseY - ((activeSub.lines.length - 1) * lineHeight) / 2;
+            activeSub.lines.forEach((line, li) => {
+              const y = startY + li * lineHeight;
+              ctx.strokeText(line, mergeW / 2, y);
+              ctx.fillText(line, mergeW / 2, y);
+            });
+          } else {
+            const fontSize = Math.round(mergeW * (sb.aspectRatio === "9:16" ? 0.036 : 0.024));
+            const lineHeight = Math.round(fontSize * 1.32);
+            ctx.font = `italic 600 ${fontSize}px Georgia, "Times New Roman", serif`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
+            ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.12));
+            ctx.lineJoin = "round";
+            ctx.shadowColor = "rgba(0, 0, 0, 0.82)";
+            ctx.shadowBlur = 10;
+            ctx.shadowOffsetY = 2;
+            const baseY = Math.round(mergeH * 0.8);
+            const startY = baseY - ((activeSub.lines.length - 1) * lineHeight) / 2;
+            activeSub.lines.forEach((line, li) => {
+              const y = startY + li * lineHeight;
+              ctx.strokeText(line, mergeW / 2, y);
+              ctx.fillText(line, mergeW / 2, y);
+            });
+          }
           ctx.restore();
         }
       }
 
-      // Optional subtle end-card CTA overlay on the final reaction shot
+      // Optional subtle end-card CTA overlay on the final reaction shot (only in "overlay" style; "smash-cut" draws full black episode card!)
       const endCard = (sb.endCardText ?? "").trim();
-      if (isLastClip && endCard && clipElapsedSec >= 0.8) {
+      if (endCardStyle !== "smash-cut" && isLastClip && endCard && clipElapsedSec >= 0.8) {
         const alpha = Math.min(0.95, (clipElapsedSec - 0.8) / 0.7);
         ctx.save();
         ctx.globalAlpha = alpha;
@@ -1590,6 +1693,45 @@ export default function AnimateStep({
         ctx.fillText(endCard, mergeW / 2, Math.round(mergeH * 0.52));
         ctx.restore();
       }
+    };
+
+    const drawSmashCutTitleCard = (cardElapsedSec: number, cardTotalSec: number) => {
+      ctx.save();
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, mergeW, mergeH);
+
+      const fadeIn = Math.min(1, cardElapsedSec / 0.22);
+      const fadeOut =
+        cardElapsedSec > cardTotalSec - 0.5
+          ? Math.max(0, (cardTotalSec - cardElapsedSec) / 0.5)
+          : 1;
+      const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut));
+      ctx.globalAlpha = alpha;
+
+      const titleMain = (project.name || "POV SERIES").trim().toUpperCase();
+      const epTag = (sb.episodeBadge?.trim() || `EPISODE ${sb.episodeNumber ?? 1}`).toUpperCase();
+      const combinedTitle = `${titleMain}   |   ${epTag}`;
+
+      // Wide-tracked cinematic uppercase headline
+      const tracked = combinedTitle.split("").join("\u200A");
+      const titleFont = Math.round(mergeW * (sb.aspectRatio === "9:16" ? 0.044 : 0.03));
+      ctx.font = `600 ${titleFont}px Georgia, "Times New Roman", serif`;
+      ctx.fillStyle = "#f4f4f0";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.shadowColor = "rgba(255, 255, 255, 0.16)";
+      ctx.shadowBlur = 18;
+      ctx.fillText(tracked, mergeW / 2, Math.round(mergeH * 0.48), Math.round(mergeW * 0.88));
+
+      const subLine = (sb.endCardText ?? "").trim();
+      if (subLine) {
+        const subFont = Math.round(mergeW * (sb.aspectRatio === "9:16" ? 0.028 : 0.017));
+        ctx.font = `400 ${subFont}px ui-sans-serif, system-ui, sans-serif`;
+        ctx.fillStyle = "rgba(244, 244, 240, 0.68)";
+        ctx.shadowBlur = 0;
+        ctx.fillText(subLine, mergeW / 2, Math.round(mergeH * 0.56), Math.round(mergeW * 0.82));
+      }
+      ctx.restore();
     };
 
     const compositeFrame = (
@@ -1755,10 +1897,42 @@ export default function AnimateStep({
         };
       });
 
+      const hasMasterVoAudio = Boolean(masterVoBufferRef.current);
+      const hasAnySegVoAudio = Object.keys(segVoBuffersRef.current).length > 0;
+      const effectiveExternalTts = useExternalTts || hasMasterVoAudio || hasAnySegVoAudio;
+
       const timeline = planMicrodramaMergeTimeline(mergeInputs, {
         editStyle,
         dipDurationSec: 0.25,
+        subtitleStyle,
+        endCardStyle,
+        smashCutDurationSec: 3.0,
+        useExternalTts: effectiveExternalTts,
       });
+
+      // Decode external TTS per-segment buffers (or single Master VO track) before starting recorder!
+      let decodedMasterVo: AudioBuffer | null = null;
+      const decodedSegVoMap = new Map<string, AudioBuffer>();
+      if (masterVoBufferRef.current) {
+        try {
+          decodedMasterVo = await audioCtx.decodeAudioData(masterVoBufferRef.current.slice(0));
+        } catch {
+          decodedMasterVo = null;
+        }
+      } else if (hasAnySegVoAudio) {
+        for (let i = 0; i < readyClips.length; i++) {
+          const segId = readyClips[i].plan.segmentId;
+          const rawBuf = segId ? segVoBuffersRef.current[segId] : undefined;
+          if (segId && rawBuf) {
+            try {
+              const dec = await audioCtx.decodeAudioData(rawBuf.slice(0));
+              decodedSegVoMap.set(segId, dec);
+            } catch {
+              // ignore unplayable audio buffer
+            }
+          }
+        }
+      }
 
       // Preload Clip 0 into Slot 0 (and Clip 1 into Slot 1 if present) before starting recorder!
       await loadClipIntoSlot(slots[0], readyClips[0].state.blobUrl!, timeline.clips[0]?.trimStartSec ?? 0, 1);
@@ -1778,8 +1952,23 @@ export default function AnimateStep({
       // Paint real first frame before starting recorder (zero initial black frame!)
       compositeFrame(slots[0].vid, 0, timeline.subtitles, 0, timeline.clips.length === 1, 0);
 
-      // 3. Optional continuous background music bed with smooth auto-ducking across the whole timeline
+      // 3. Optional continuous background music bed + Master VO track scheduled cleanly on mergeAudioStart
       const mergeAudioStart = audioCtx.currentTime + 0.05;
+      if (decodedMasterVo) {
+        const masterVoSrc = audioCtx.createBufferSource();
+        masterVoSrc.buffer = decodedMasterVo;
+        masterVoSrc.connect(narrationGain);
+        masterVoSrc.start(mergeAudioStart);
+        bgmStopCallbacks.push(() => {
+          try {
+            masterVoSrc.stop();
+            masterVoSrc.disconnect();
+          } catch {
+            // ignore
+          }
+        });
+      }
+
       if (bgmMode !== "none" && bgmVolume > 0.01) {
         const bgmGain = audioCtx.createGain();
         const baseVol = Math.max(0.01, Math.min(0.85, bgmVolume));
@@ -1820,7 +2009,10 @@ export default function AnimateStep({
           filter.type = "lowpass";
           filter.frequency.setValueAtTime(420, mergeAudioStart);
           filter.connect(bgmGain);
-          const freqs = sb.genre === "horror" ? [110, 155.56] : [130.81, 196.0, 246.94];
+          const freqs =
+            sb.genre === "horror" || sb.genre === "pov-series"
+              ? [110, 155.56]
+              : [130.81, 196.0, 246.94];
           const oscs = freqs.map((hz) => {
             const osc = audioCtx.createOscillator();
             osc.type = "sine";
@@ -1887,7 +2079,7 @@ export default function AnimateStep({
         recorder.start(500);
       }
 
-      // 4. Play clips sequentially through the 2-slot A/B pool with anti-stall watchdog & clean L-cut overlap
+      // 4. Play clips sequentially through the 2-slot A/B pool with TTS mixing, foley auto-ducking & anti-stall watchdog
       const fadeSec = 0.055;
       let lastGlobalTime = 0;
       let lastClipElapsed = 0;
@@ -1900,14 +2092,16 @@ export default function AnimateStep({
         const tClip = timeline.clips[i];
         const prevClip = i > 0 ? timeline.clips[i - 1] : undefined;
         const isLast = i === timeline.clips.length - 1;
+        const clipSegId = readyClips[i].plan.segmentId;
+        const clipTtsBuffer = !decodedMasterVo && clipSegId ? decodedSegVoMap.get(clipSegId) ?? null : null;
 
         if (isExport) {
           setGlobalNotice(
-            `Menggabungkan shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${tClip.lCutAudioOverhangSec > 0 ? " · L-Cut" : ""}${tClip.dipBlackOutSec > 0 ? " · Dip Hitam" : ""})...`,
+            `Menggabungkan shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${clipTtsBuffer ? " · TTS" : ""}${tClip.lCutAudioOverhangSec > 0 ? " · L-Cut" : ""}${tClip.dipBlackOutSec > 0 ? " · Dip Hitam" : ""})...`,
           );
         } else {
           setPreviewStatus(
-            `Preview Shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${tClip.lCutAudioOverhangSec > 0 ? " · L-Cut" : ""})`,
+            `Preview Shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${clipTtsBuffer ? " · TTS" : ""}${tClip.lCutAudioOverhangSec > 0 ? " · L-Cut" : ""})`,
           );
         }
 
@@ -1939,14 +2133,48 @@ export default function AnimateStep({
         hasCleanFrame = false;
         captureVideoToBuffer(video);
 
+        // Compute Veo video clip foley gain (auto-ducked to ~45% under external TTS / Master VO, 90% in silence, 100% Veo-native!)
+        const hasExternalVoiceOnClip = Boolean(clipTtsBuffer) || (Boolean(decodedMasterVo) && tClip.hasDialogue);
+        const foleyBaseGain = hasExternalVoiceOnClip ? 0.45 : decodedMasterVo || decodedSegVoMap.size > 0 ? 0.9 : 1.0;
+
         const now = audioCtx.currentTime;
         gain.gain.cancelScheduledValues(now);
         if (i > 0) {
           gain.gain.setValueAtTime(0.001, now);
-          gain.gain.linearRampToValueAtTime(1, now + fadeSec);
+          gain.gain.linearRampToValueAtTime(foleyBaseGain, now + fadeSec);
         } else {
-          gain.gain.setValueAtTime(1, now);
+          gain.gain.setValueAtTime(foleyBaseGain, now);
         }
+
+        // Optional pre-Smash-Cut sub-bass tension riser in the last 2.2s of the final shot!
+        if (isLast && endCardStyle === "smash-cut" && (timeline.smashCutDurationSec ?? 0) > 0) {
+          const riserDur = Math.min(2.2, Math.max(0.8, tClip.playDurationSec * 0.7));
+          const riserStart = now + Math.max(0, tClip.playDurationSec - riserDur);
+          const riserEnd = now + tClip.playDurationSec;
+          const riserOsc = audioCtx.createOscillator();
+          const riserGain = audioCtx.createGain();
+          riserOsc.type = "sine";
+          riserOsc.frequency.setValueAtTime(52, riserStart);
+          riserOsc.frequency.exponentialRampToValueAtTime(98, riserEnd);
+          riserGain.gain.setValueAtTime(0.001, riserStart);
+          riserGain.gain.linearRampToValueAtTime(0.22, riserEnd - 0.04);
+          riserGain.gain.linearRampToValueAtTime(0.001, riserEnd + 0.02);
+          riserOsc.connect(riserGain);
+          riserGain.connect(masterComp);
+          riserOsc.start(riserStart);
+          riserOsc.stop(riserEnd + 0.05);
+          bgmStopCallbacks.push(() => {
+            try {
+              riserOsc.stop();
+              riserOsc.disconnect();
+              riserGain.disconnect();
+            } catch {
+              // ignore
+            }
+          });
+        }
+
+        let activeClipTtsSrc: AudioBufferSourceNode | null = null;
 
         await new Promise<void>((resolve, reject) => {
           let raf = 0;
@@ -1959,12 +2187,24 @@ export default function AnimateStep({
           const dipInHalf = prevClip && prevClip.dipBlackOutSec > 0 ? prevClip.dipBlackOutSec / 2 : 0;
           const dipOutHalf = tClip.dipBlackOutSec > 0 ? tClip.dipBlackOutSec / 2 : 0;
 
+          const stopClipTts = () => {
+            if (!activeClipTtsSrc) return;
+            try {
+              activeClipTtsSrc.stop();
+              activeClipTtsSrc.disconnect();
+            } catch {
+              // ignore
+            }
+            activeClipTtsSrc = null;
+          };
+
           const finishVisualClip = (keepAudioForLCut: boolean) => {
             if (finished) return;
             finished = true;
             cancelAnimationFrame(raf);
             video.onended = null;
             video.onerror = null;
+            stopClipTts();
 
             if (!aborted && keepAudioForLCut && tClip.lCutAudioOverhangSec > 0.05 && !isLast) {
               // REAL L-CUT: visual cuts immediately to next shot while this clip's dialogue tail smoothly finishes underneath!
@@ -2073,6 +2313,20 @@ export default function AnimateStep({
               if (finished || aborted) return;
               startedPerf = performance.now();
               lastAdvancePerf = startedPerf;
+              // Start this clip's synced TTS audio right as the shot starts + lift Veo foley cleanly once TTS ends!
+              if (clipTtsBuffer) {
+                const ttsSrc = audioCtx.createBufferSource();
+                ttsSrc.buffer = clipTtsBuffer;
+                ttsSrc.connect(narrationGain);
+                const tStart = audioCtx.currentTime;
+                ttsSrc.start(tStart);
+                activeClipTtsSrc = ttsSrc;
+                const liftAt = tStart + Math.min(clipTtsBuffer.duration, tClip.playDurationSec);
+                if (clipTtsBuffer.duration + 0.15 < tClip.playDurationSec) {
+                  gain.gain.setValueAtTime(0.45, liftAt);
+                  gain.gain.linearRampToValueAtTime(0.9, liftAt + 0.22);
+                }
+              }
               compositeFrame(video, tClip.timelineStartSec, timeline.subtitles, dipInHalf > 0 ? 1 : 0, isLast, 0);
               raf = requestAnimationFrame(drawLoop);
             })
@@ -2083,12 +2337,118 @@ export default function AnimateStep({
         });
       }
 
+      // 5. Optional POV: Series SMASH-CUT BLACK EPISODE TITLE CARD (3.0s) with synthesized resonant bell + deep sub-hit!
+      if (!aborted && !recorderErr && endCardStyle === "smash-cut" && (timeline.smashCutDurationSec ?? 0) > 0) {
+        const cardDur = timeline.smashCutDurationSec ?? 3.0;
+        // Silence video slots instantaneously on the smash cut
+        const cutNow = audioCtx.currentTime;
+        for (const sl of slots) {
+          try {
+            sl.gain.gain.cancelScheduledValues(cutNow);
+            sl.gain.gain.setValueAtTime(0.001, cutNow);
+            sl.vid.pause();
+          } catch {
+            // ignore
+          }
+        }
+        // Synthesize iconic low sub-hit + warm resonant bell decaying cleanly over 2.5s
+        try {
+          const subOsc = audioCtx.createOscillator();
+          const subG = audioCtx.createGain();
+          subOsc.type = "sine";
+          subOsc.frequency.setValueAtTime(72, cutNow);
+          subOsc.frequency.exponentialRampToValueAtTime(34, cutNow + 1.25);
+          subG.gain.setValueAtTime(0.42, cutNow);
+          subG.gain.exponentialRampToValueAtTime(0.001, cutNow + 1.45);
+          subOsc.connect(subG);
+          subG.connect(masterComp);
+          subOsc.start(cutNow);
+          subOsc.stop(cutNow + 1.5);
+
+          const bellFreqs = [440, 880, 1318.5];
+          const bellNodes = bellFreqs.map((hz, bi) => {
+            const osc = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(hz, cutNow);
+            const peak = bi === 0 ? 0.16 : bi === 1 ? 0.08 : 0.035;
+            g.gain.setValueAtTime(0.001, cutNow);
+            g.gain.linearRampToValueAtTime(peak, cutNow + 0.015);
+            g.gain.exponentialRampToValueAtTime(0.0008, cutNow + Math.min(cardDur - 0.15, 2.5));
+            osc.connect(g);
+            g.connect(masterComp);
+            osc.start(cutNow);
+            osc.stop(cutNow + cardDur);
+            return { osc, g };
+          });
+          bgmStopCallbacks.push(() => {
+            try {
+              subOsc.stop();
+              subOsc.disconnect();
+              subG.disconnect();
+            } catch {
+              // ignore
+            }
+            bellNodes.forEach(({ osc, g }) => {
+              try {
+                osc.stop();
+                osc.disconnect();
+                g.disconnect();
+              } catch {
+                // ignore
+              }
+            });
+          });
+        } catch {
+          // Non-fatal if WebAudio synth fails
+        }
+
+        if (isExport) {
+          setGlobalNotice(`Merender Smash-Cut Episode Title Card (${cardDur.toFixed(1)}s)...`);
+        } else {
+          setPreviewStatus(`Smash-Cut Episode Card (${cardDur.toFixed(1)}s)`);
+        }
+
+        await new Promise<void>((resolve) => {
+          let cardRaf = 0;
+          let cardDone = false;
+          const cardStartPerf = performance.now();
+          const stopCard = () => {
+            if (cardDone) return;
+            cardDone = true;
+            cancelAnimationFrame(cardRaf);
+            activeAbortClip = null;
+            resolve();
+          };
+          activeAbortClip = stopCard;
+          const tickCard = () => {
+            if (cardDone || aborted || recorderErr) {
+              stopCard();
+              return;
+            }
+            const el = (performance.now() - cardStartPerf) / 1000;
+            drawSmashCutTitleCard(Math.min(el, cardDur), cardDur);
+            if (el >= cardDur) {
+              stopCard();
+              return;
+            }
+            cardRaf = requestAnimationFrame(tickCard);
+          };
+          drawSmashCutTitleCard(0, cardDur);
+          cardRaf = requestAnimationFrame(tickCard);
+        });
+      }
+
       if (recorderErr) throw recorderErr;
 
       if (isExport && recorder && donePromise && !aborted) {
         // Hold & flush final ~180ms so the closing frames + audio samples encode completely
-        const lastSlot = slots[(timeline.clips.length - 1) % 2];
-        compositeFrame(lastSlot.vid, lastGlobalTime, timeline.subtitles, 0, true, lastClipElapsed);
+        if (endCardStyle === "smash-cut" && (timeline.smashCutDurationSec ?? 0) > 0) {
+          drawSmashCutTitleCard(timeline.smashCutDurationSec ?? 3.0, timeline.smashCutDurationSec ?? 3.0);
+        } else {
+          const lastSlot = slots[(timeline.clips.length - 1) % 2];
+          compositeFrame(lastSlot.vid, lastGlobalTime, timeline.subtitles, 0, true, lastClipElapsed);
+        }
         await new Promise<void>((r) => window.setTimeout(r, 180));
         if (recorder.state !== "inactive") {
           try {
@@ -2104,11 +2464,11 @@ export default function AnimateStep({
         }
         const slug =
           (project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen") +
-          `-microdrama-cinema.${isMp4 ? "mp4" : "webm"}`;
+          `-cinema.${isMp4 ? "mp4" : "webm"}`;
         downloadBlob(mergedBlob, slug);
         const missingCount = Math.max(0, plans.length - readyClips.length);
         setGlobalNotice(
-          `Video Pro Cinema ${exportLabel} (${timeline.clips.length}/${plans.length} klip · ${timeline.totalDurationSec.toFixed(1)} dtk · ${isMp4 ? "MP4" : "WebM"}) berhasil diunduh!${missingCount > 0 ? ` (Catatan: ${missingCount} klip belum dirender sehingga tidak ikut tergabung.)` : ""}`,
+          `Video Pro Cinema ${exportLabel} (${timeline.clips.length}/${plans.length} klip · ${timeline.totalDurationSec.toFixed(1)} dtk · ${isMp4 ? "MP4" : "WebM"}${decodedMasterVo ? " · Master VO" : decodedSegVoMap.size > 0 ? ` · ${decodedSegVoMap.size} TTS` : ""}${endCardStyle === "smash-cut" ? " · Smash-Cut Card" : ""}) berhasil diunduh!${missingCount > 0 ? ` (Catatan: ${missingCount} klip belum dirender sehingga tidak ikut tergabung.)` : ""}`,
         );
       }
     } catch (err) {
@@ -2123,6 +2483,11 @@ export default function AnimateStep({
     } finally {
       activeLCutTimers.forEach((t) => window.clearTimeout(t));
       bgmStopCallbacks.forEach((fn) => fn());
+      try {
+        narrationGain.disconnect();
+      } catch {
+        // ignore
+      }
       for (const sl of slots) {
         try {
           sl.vid.pause();
@@ -2582,6 +2947,36 @@ export default function AnimateStep({
                     <span className="fieldLabel">Burn-in Subtitle</span>
                   </label>
 
+                  {burnSubtitles ? (
+                    <label className="inlineControl">
+                      <span className="fieldLabel">Gaya Sub</span>
+                      <select
+                        aria-label="Gaya subtitle"
+                        className="select inputSm"
+                        value={subtitleStyle}
+                        disabled={mergingClips}
+                        onChange={(e) => onPatchSb({ subtitleStyle: e.target.value as SubtitleStyle })}
+                      >
+                        <option value="cinema-serif">Cinema Serif (Miring)</option>
+                        <option value="explainer-bold">Explainer Bold (2–4 Kata)</option>
+                      </select>
+                    </label>
+                  ) : null}
+
+                  <label className="inlineControl">
+                    <span className="fieldLabel">Penutup</span>
+                    <select
+                      aria-label="Gaya penutup episode"
+                      className="select inputSm"
+                      value={endCardStyle}
+                      disabled={mergingClips}
+                      onChange={(e) => onPatchSb({ endCardStyle: e.target.value as EndCardStyle })}
+                    >
+                      <option value="overlay">Overlay Halus</option>
+                      <option value="smash-cut">Smash-Cut Hitam + Bell (3s)</option>
+                    </select>
+                  </label>
+
                   <label className="inlineControl" style={{ cursor: "pointer" }}>
                     <input
                       type="checkbox"
@@ -2603,6 +2998,53 @@ export default function AnimateStep({
                   </label>
                 </div>
 
+                {/* External TTS / Master VO Status & Quick Upload Bar */}
+                <div className="fieldRow" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <input
+                    ref={masterVoInputRef}
+                    type="file"
+                    accept="audio/*"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      void handleUploadMasterVo(e.target.files?.[0] ?? null);
+                      e.target.value = "";
+                    }}
+                  />
+                  <span
+                    className="metaTag mono"
+                    data-tone={masterVoName || segVoCount > 0 ? "ok" : useExternalTts ? "warn" : undefined}
+                  >
+                    {masterVoName
+                      ? `Master VO: ${masterVoName}`
+                      : segVoCount > 0
+                        ? `TTS Narator: ${segVoCount}/${segments.length} segmen siap (Auto-Duck Foley)`
+                        : useExternalTts
+                          ? "Mode TTS Aktif (Generate di Tahap 2 atau Upload VO Utuh)"
+                          : "Audio: Suara Bawaan Veo"}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btnSm"
+                    disabled={mergingClips}
+                    onClick={() => masterVoInputRef.current?.click()}
+                    title="Upload 1 track narasi utuh (.mp3/.wav) untuk dicampur otomatis dengan foley Veo"
+                  >
+                    <UploadIcon size={12} />
+                    <span>{masterVoName ? "Ganti Master VO" : "Upload Master VO"}</span>
+                  </button>
+                  {masterVoName ? (
+                    <button
+                      type="button"
+                      className="btn btnGhost btnSm"
+                      disabled={mergingClips}
+                      onClick={() => void handleClearMasterVo()}
+                    >
+                      <TrashIcon size={12} />
+                      <span>Hapus Master VO</span>
+                    </button>
+                  ) : null}
+                </div>
+
                 <div className="fieldRow" style={{ gap: 8 }}>
                   <input
                     aria-label="Penanda Episode Opsional"
@@ -2611,7 +3053,7 @@ export default function AnimateStep({
                     value={sb.episodeBadge ?? ""}
                     disabled={mergingClips}
                     onChange={(e) => onPatchSb({ episodeBadge: e.target.value })}
-                    placeholder="Stamp Episode (mis. EP 01)"
+                    placeholder={endCardStyle === "smash-cut" ? "EPISODE 1" : "Stamp Episode (mis. EP 01)"}
                   />
                   <input
                     aria-label="Teks End-Card Opsional"
@@ -2620,7 +3062,11 @@ export default function AnimateStep({
                     value={sb.endCardText ?? ""}
                     disabled={mergingClips}
                     onChange={(e) => onPatchSb({ endCardText: e.target.value })}
-                    placeholder="Teks End-Card opsional di shot terakhir (mis. Lanjut Part 2 di profil...)"
+                    placeholder={
+                      endCardStyle === "smash-cut"
+                        ? "Sub-teks di bawah JUDUL | EPISODE N pada layar hitam (opsional, mis. nama channel)"
+                        : "Teks End-Card opsional di shot terakhir (mis. Lanjut Part 2 di profil...)"
+                    }
                   />
                 </div>
               </div>

@@ -511,6 +511,7 @@ export default function ProjectDashboard({
                         ...d,
                         genre: nextGenre,
                         ...(recPreset ? { visualStyle: recPreset.prompt } : {}),
+                        ...(rule.recommendedAspectRatio ? { aspectRatio: rule.recommendedAspectRatio } : {}),
                       }));
                     }}
                   >

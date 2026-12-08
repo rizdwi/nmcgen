@@ -17,6 +17,7 @@ import {
   buildVoAudioDirections,
   buildVoExtractionPrompt,
   countDistinctLocations,
+  chunkKineticSubtitleCues,
   DEFAULT_EDIT_STYLE,
   extractVoForAllSegments,
   inferMicrodramaShotDefaults,
@@ -26,6 +27,9 @@ import {
   planMicrodramaMergeTimeline,
   reconcileVoiceCast,
   resolveEditStyle,
+  resolveEndCardStyle,
+  resolveSubtitleStyle,
+  resolveVoAudioMode,
   SHOT_TYPE_CATALOG,
   SHOT_TYPE_LIST,
   shotProgressionHint,
@@ -33,6 +37,14 @@ import {
   voWordBudget,
   wrapSubtitleLines,
 } from "./flowContinuity.ts";
+import {
+  buildTtsDeliveryInstruction,
+  buildWavDataUrlFromPcmBase64,
+  defaultTtsVoiceForGenre,
+  parsePcmRateFromMime,
+  pcm16ToWavBytes,
+  TTS_VOICE_CATALOG,
+} from "./audioUtils.ts";
 import {
   ANCHOR_ACCESSORY_OPTIONS,
   ANCHOR_BODY_BUILD_OPTIONS,
@@ -50,6 +62,8 @@ import {
 import {
   getEmotionEnglishCue,
   getGenreRulebook,
+  getGenreSmartDefaults,
+  isSecondPersonPovGenre,
   STORY_EMOTION_OPTIONS,
   STORY_GENRE_LIST,
 } from "./genreRules.ts";
@@ -127,6 +141,7 @@ import {
   clampTargetPanels,
   clampTargetSegments,
   composeStoryboardFramePrompt,
+  createEmptyStoryboard,
   createStoryboardProject,
   ensureStoryboard,
   extractStorySpineFromScript,
@@ -158,7 +173,7 @@ import {
   isClipRelayEligibleForPlans,
   matchDownloadedVideoToPlan,
 } from "./omniAnimation.ts";
-import type { NmcProject, SegmentNodeData, StorySegment } from "./types.ts";
+import type { NmcProject, SegmentNodeData, StoryboardData, StorySegment } from "./types.ts";
 
 // Synthetic test fixture built in test code only (no hardcoded sample in app source)
 function makeFixtureProject(): NmcProject {
@@ -1138,8 +1153,8 @@ const anchorRefs = selectFrameReferences(
 assert.equal(anchorRefs[0].label, "Sari", "Locked Character Anchor must occupy reference slot 0");
 assert.ok(anchorRefs[0].roleDesc.includes("locked primary anchor character"));
 
-// 23. Genre Rulebooks (Science, Komedi, Horror, History), Living Character Anchors & Explicit Panel Fields
-assert.equal(STORY_GENRE_LIST.length, 5, "Must expose Science, Komedi, Horror, History, and Umum");
+// 23. Genre Rulebooks (POV Explainer, POV Series, Science, Komedi, Horror, History, Umum), Living Character Anchors & Explicit Panel Fields
+assert.equal(STORY_GENRE_LIST.length, 7, "Must expose POV Explainer, POV Series, Umum, Science, Komedi, Horror, and History");
 assert.ok(STORY_EMOTION_OPTIONS.length >= 8, "Must expose explicit acting/emotion options");
 assert.ok(getEmotionEnglishCue("shock").includes("wide-eyed"));
 
@@ -3558,6 +3573,227 @@ assert.equal(
 assert.ok(
   crowsAssetExt.prompt.includes("SEMUA karakter kunci"),
   "Asset extraction prompt must explicitly require extracting all key speaking characters",
+);
+
+// 44. POV: Explainer, POV: Series, Audio-First TTS Engine, Tactile Presets, Kinetic Subtitles & Smash-Cut Title Card
+// 44a. Genre rulebooks, smart defaults & 4 new tactile/explainer visual style presets
+const povExpRule = getGenreRulebook("pov-explainer");
+const povSerRule = getGenreRulebook("pov-series");
+assert.equal(isSecondPersonPovGenre("pov-explainer"), true);
+assert.equal(isSecondPersonPovGenre("pov-series"), true);
+assert.equal(isSecondPersonPovGenre("umum"), false);
+assert.equal(povExpRule.recommendedVisualStyleId, "cutaway-diorama");
+assert.equal(povSerRule.recommendedVisualStyleId, "stop-motion-wood");
+assert.equal(getGenreSmartDefaults("pov-explainer").aspectRatio, "9:16");
+assert.equal(getGenreSmartDefaults("pov-explainer").voAudioMode, "tts-external");
+assert.equal(getGenreSmartDefaults("pov-explainer").subtitleStyle, "explainer-bold");
+assert.equal(getGenreSmartDefaults("pov-series").aspectRatio, "16:9");
+assert.equal(getGenreSmartDefaults("pov-series").endCardStyle, "smash-cut");
+
+const presetIds = new Set(VISUAL_STYLE_PRESETS.map((p) => p.id));
+assert.ok(presetIds.has("cutaway-diorama"), "Must expose cutaway-diorama preset");
+assert.ok(presetIds.has("stop-motion-wood"), "Must expose stop-motion-wood preset");
+assert.ok(presetIds.has("isometric-miniature"), "Must expose isometric-miniature preset");
+assert.ok(presetIds.has("macro-science"), "Must expose macro-science preset");
+assert.equal(presetIds.has("stylized-3d"), false, "Deprecated stylized-3d id must remain absent");
+
+const povExpProj = createStoryboardProject("Rumah Bukit", { genre: "pov-explainer" });
+assert.equal(povExpProj.storyboard?.aspectRatio, "9:16");
+assert.equal(povExpProj.storyboard?.voAudioMode, "tts-external");
+assert.equal(povExpProj.storyboard?.subtitleStyle, "explainer-bold");
+const povSerProj = createStoryboardProject("Fable 9", { genre: "pov-series" });
+assert.equal(povSerProj.storyboard?.aspectRatio, "16:9");
+assert.equal(povSerProj.storyboard?.endCardStyle, "smash-cut");
+assert.equal(povSerProj.storyboard?.episodeNumber, 1);
+
+// 44b. Pure Web-API PCM16 -> RIFF/WAV encoder & TTS voice catalog
+assert.ok(TTS_VOICE_CATALOG.some((v) => v.provider === "gemini" && v.id === "Puck"));
+assert.ok(TTS_VOICE_CATALOG.some((v) => v.provider === "openai" && v.id === "onyx"));
+assert.equal(defaultTtsVoiceForGenre("pov-explainer", "gemini"), "Puck");
+assert.equal(defaultTtsVoiceForGenre("pov-series", "gemini"), "Charon");
+assert.equal(parsePcmRateFromMime("audio/L16;codec=pcm;rate=24000"), 24000);
+assert.equal(parsePcmRateFromMime("audio/pcm;rate=16000"), 16000);
+assert.ok(buildTtsDeliveryInstruction({ genre: "pov-explainer" }).includes("150 WPM"));
+assert.ok(buildTtsDeliveryInstruction({ genre: "pov-series" }).includes("120 WPM"));
+
+const samplePcm = new Uint8Array([0, 0, 127, 0, 0, 128, 255, 127]);
+const wavBytes = pcm16ToWavBytes(samplePcm, 24000, 1, 16);
+assert.equal(wavBytes.byteLength, 44 + samplePcm.byteLength, "WAV must add exact 44-byte RIFF header");
+const wavHeader = String.fromCharCode(...wavBytes.slice(0, 4)) + String.fromCharCode(...wavBytes.slice(8, 12));
+assert.equal(wavHeader, "RIFFWAVE", "WAV header must contain RIFF and WAVE magic bytes");
+const wavView = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength);
+assert.equal(wavView.getUint32(24, true), 24000, "WAV sample rate must match 24000 Hz");
+assert.equal(wavView.getUint32(40, true), samplePcm.byteLength, "WAV data chunk size must match PCM payload length");
+const wavDataUrl = buildWavDataUrlFromPcmBase64(Buffer.from(samplePcm).toString("base64"), 24000);
+assert.ok(wavDataUrl.startsWith("data:audio/wav;base64,"), "buildWavDataUrlFromPcmBase64 must emit audio/wav data URL");
+
+// 44c. tts-external Veo Foley-Only prompt generation & POV: Series World Rule Continuity Lock
+const povExpSb: StoryboardData = {
+  ...createEmptyStoryboard({ genre: "pov-explainer", visualStyle: VISUAL_STYLE_PRESETS.find((p) => p.id === "cutaway-diorama")!.prompt }),
+  storySpine: "Kamu menggali bukit -> air merembes -> pasang drainase -> lahirlah rumah tanah.",
+  assets: [
+    {
+      id: "loc-hill",
+      name: "Diorama Bukit Cutaway",
+      category: "location",
+      roleInScript: "Master stage penampang bukit",
+      visualDesc: "Architectural cutaway cross-section of a lush green hillside exposing brown soil layers and limestone rock",
+      approved: true,
+      candidates: [],
+    },
+  ],
+};
+const povExpSeg: StorySegment = {
+  id: "pe-1",
+  index: 1,
+  title: "Gali Bukit",
+  locationHint: "EXT. DIORAMA BUKIT - SIANG",
+  scriptContent: 'Narator: "Kalau kamu mencoba membangun rumah di dalam bukit, hujan pertama langsung membuat atapnya runtuh."',
+  targetPanels: 1,
+  voLines: [{ id: "v1", kind: "narration", text: "Kalau kamu mencoba membangun rumah di dalam bukit, hujan pertama langsung meruntuhkan atapnya." }],
+  flowShot: {
+    startPose: "Clean architectural cutaway of a grassy hillside diorama under studio daylight",
+    actionPrompt: "An excavator scoop carves a tidy rectangular cavity into the soil layer while tiny pebbles tumble down and rainwater seeps through the top crust.",
+    endPose: "Damp mud cavity with droplets pooling along the cut ridge",
+    sfx: "crisp soil digging crunch, small pebbles tumbling, gentle water trickle",
+  },
+};
+assert.equal(resolveVoAudioMode(povExpSb), "tts-external");
+assert.equal(resolveSubtitleStyle(povExpSb), "explainer-bold");
+const povExpVeoPrompt = buildFlowIngredientsPrompt({
+  sb: povExpSb,
+  segment: povExpSeg,
+  totalSegments: 12,
+  ingredients: [{ category: "location", name: "Diorama Bukit Cutaway", desc: povExpSb.assets[0].visualDesc }],
+  durationSec: 4,
+});
+assert.ok(povExpVeoPrompt.includes("zero lip-sync"), "tts-external Veo prompt must explicitly enforce zero lip-sync");
+assert.ok(povExpVeoPrompt.includes("tactile foley SFX ONLY"), "tts-external Veo prompt must request tactile foley SFX ONLY");
+assert.ok(povExpVeoPrompt.includes("NO background music or score"), "tts-external Veo prompt must still forbid music");
+assert.ok(!povExpVeoPrompt.includes("Kalau kamu mencoba"), "tts-external Veo prompt must NOT embed spoken narration for Veo to speak");
+assert.ok(povExpVeoPrompt.length < 1600, `POV Explainer Veo prompt must stay lean (<1600 chars), got ${povExpVeoPrompt.length}`);
+
+const povSerSb: StoryboardData = {
+  ...createEmptyStoryboard({ genre: "pov-series", visualStyle: VISUAL_STYLE_PRESETS.find((p) => p.id === "stop-motion-wood")!.prompt }),
+  episodeNumber: 1,
+  seriesWorldRule: "Every time the red lever clicks, the room shrinks by ten percent",
+};
+assert.equal(resolveEndCardStyle(povSerSb), "smash-cut");
+assert.ok(
+  buildContinuityBible(povSerSb).includes("World Rule: Every time the red lever clicks"),
+  "Continuity Bible must lock POV: Series World Rule verbatim",
+);
+
+// 44d. Shot defaults for POV: Explainer (zero dip-black, TTS auto-sync, progressive relay) & POV: Series (8s Long Hold)
+const povExpInferred = inferMicrodramaShotDefaults(
+  [
+    { ...povExpSeg, ttsDurationSec: 3.4 },
+    { ...povExpSeg, id: "pe-2", index: 2, title: "Pasang Drainase", ttsDurationSec: 4.1 },
+  ],
+  "hybrid",
+  "pov-explainer",
+);
+assert.equal(povExpInferred[0].transitionOut, "cut", "POV: Explainer must never insert dip-to-black between progressive layers");
+assert.equal(povExpInferred[0].multiShotBeats, false, "POV: Explainer uses single-take progressive builds");
+assert.ok((povExpInferred[0].durationSec ?? 0) >= 3.5 && (povExpInferred[0].durationSec ?? 0) <= 3.9, "POV: Explainer must auto-sync shot duration to measured TTS length");
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: true, shotType: "insert-macro", visualOnly: false },
+    { shotType: "establishing-aerial", visualOnly: false },
+    "same-location",
+    "pov-explainer",
+  ),
+  true,
+  "POV: Explainer Master Stage layers stay Estafet relay-eligible on same location",
+);
+
+const povSerSegs: StorySegment[] = Array.from({ length: 8 }, (_, idx) => ({
+  id: `ps-${idx + 1}`,
+  index: idx + 1,
+  title: `Shot ${idx + 1}`,
+  locationHint: idx < 5 ? "INT. KAMAR KAYU - MALAM" : "INT. LORONG BELAKANG - MALAM",
+  scriptContent: `Kamu menyentuh tuas kayu di meja. Narator: "Kamu yakin itu hanya suara mesin tua."`,
+  targetPanels: 1,
+  voLines: [{ id: `v-${idx}`, kind: "narration", text: "Kamu yakin itu hanya suara mesin tua." }],
+}));
+const povSerInferred = inferMicrodramaShotDefaults(povSerSegs, "hybrid", "pov-series");
+assert.ok(
+  povSerInferred.some((s) => s.suspenseHold && s.flowClipSec === 8 && (s.durationSec ?? 0) >= 7.0),
+  "POV: Series must auto-schedule at least one 8s Long-Hold suspense beat contrasting fast cuts",
+);
+assert.ok(
+  povSerInferred.some((s) => !s.suspenseHold && s.flowClipSec === 4 && (s.durationSec ?? 0) <= 3.0),
+  "POV: Series non-hold beats must remain snappy fast-cut (~2.1-2.6s)",
+);
+
+// 44e. Kinetic 2-4 word subtitles (explainer-bold) & 3.0s Smash-Cut Black Title Card timeline extension
+const kineticCues = chunkKineticSubtitleCues(
+  "Kalau kamu membangun rumah di dalam bukit, air hujan langsung masuk lewat tanah.",
+  0,
+  4.0,
+  3,
+);
+assert.ok(kineticCues.length >= 4, `Expected >=4 snappy 2-4 word kinetic chunks, got ${kineticCues.length}`);
+assert.ok(
+  kineticCues.every((c) => c.text.split(/\s+/).length <= 4),
+  "Every explainer-bold kinetic chunk must stay <= 4 words",
+);
+const smashTimeline = planMicrodramaMergeTimeline(
+  [
+    { id: "c1", segment: povSerInferred[0], sourceDurationSec: 4 },
+    { id: "c2", segment: povSerInferred[7], sourceDurationSec: 4 },
+  ],
+  { editStyle: "hybrid", subtitleStyle: "explainer-bold", endCardStyle: "smash-cut", smashCutDurationSec: 3.0, useExternalTts: true },
+);
+assert.equal(smashTimeline.smashCutDurationSec, 3.0, "Smash-Cut timeline must append 3.0s episode card");
+assert.ok(
+  Math.abs(smashTimeline.totalDurationSec - ((smashTimeline.smashCutStartSec ?? 0) + 3.0)) < 0.05,
+  "Total timeline duration must include Smash-Cut title card length",
+);
+assert.ok(
+  smashTimeline.subtitles.length >= 4,
+  "explainer-bold subtitle mode inside planMicrodramaMergeTimeline must emit kinetic sub-chunks",
+);
+
+// 44f. POV: Explainer & POV: Series script prompts + coherence audits
+const povSerScriptPrompt = buildGenerateScriptPrompt({
+  projectName: "Fable 9",
+  idea: "Kamu menemukan tombol merah di kamar miniatur kayu.",
+  genre: "pov-series",
+  visualStyle: povSerSb.visualStyle,
+  aspectRatio: "16:9",
+  targetSegments: 12,
+  editStyle: "hybrid",
+  seriesWorldRule: "Setiap tombol ditekan, waktu mundur 60 detik tetapi satu benda hilang selamanya",
+  episodeNumber: 2,
+});
+assert.ok(povSerScriptPrompt.prompt.includes("Episode 2"), "POV: Series script prompt must inject episode number");
+assert.ok(povSerScriptPrompt.prompt.includes("waktu mundur 60 detik"), "POV: Series script prompt must inject seriesWorldRule");
+assert.ok(povSerScriptPrompt.prompt.includes("LONG HOLD 8s"), "POV: Series script prompt must instruct Long-Hold 8s beat");
+
+const povExpBadAudit = auditStoryCoherence({
+  scriptText: 'BENANG MERAH: Rantai rumah.\nSEGMEN 1 — Awal | EXT. BUKIT - SIANG\nBudi membangun rumah dengan sekop.\n\nSEGMEN 2 — Tengah | EXT. BUKIT - SIANG\nBudi memasang kayu.\n\nSEGMEN 3 — Klimaks | EXT. BUKIT - SIANG\nAtap jadi kuat.\n\nSEGMEN 4 — Akhir | EXT. BUKIT - SIANG\nRumah selesai berdiri kokoh.',
+  storySpine: "Rantai rumah.",
+  frames: [],
+  genre: "pov-explainer",
+});
+assert.ok(
+  povExpBadAudit.warnings.some((w) => /orang ke-2/i.test(w)),
+  "POV: Explainer audit must warn when 2nd-person 'Kamu' POV is missing",
+);
+
+const povSerCliffhangerAudit = auditStoryCoherence({
+  scriptText:
+    'BENANG MERAH: Tombol merah.\nSEGMEN 1 — Awal | INT. KAMAR - MALAM\nNarator: "Kamu menekan tombol merah untuk pertama kalinya."\n\nSEGMEN 2 — Uji | INT. KAMAR - MALAM\nNarator: "Kamu mendengar detak jam berhenti mendadak."\n\nSEGMEN 3 — Bukaan | INT. LORONG - MALAM\nNarator: "Pintu di sampingmu terbuka menampakkan lorong gelap."\n\nSEGMEN 4 — Akhir | INT. LORONG - MALAM\nNarator: "Kamu berlari meraih gagang pintu tepat saat lampu padam lalu semuanya menjadi gelap."',
+  storySpine: "Tombol merah.",
+  frames: [],
+  genre: "pov-series",
+  seriesWorldRule: "Setiap tombol ditekan, cahaya hilang 10 detik.",
+});
+assert.equal(
+  povSerCliffhangerAudit.warnings.some((w) => /menggantung/i.test(w)),
+  false,
+  "POV: Series audit must allow intentional Smash-Cut cliffhanger endings",
 );
 
 console.log("nmcGen pipeline tests: all passed");
