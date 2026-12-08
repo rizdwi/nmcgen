@@ -1556,8 +1556,10 @@ export default function AnimateStep({
     previewStopRef.current?.();
     previewStopRef.current = null;
 
-    const isMobileDevice =
-      typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+    const isMobileDevice = /iPhone|iPad|iPod|Android/i.test(ua);
+    const isSafariWebKit = /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox|FxiOS/i.test(ua);
+    const useSingleSlotSafe = isExport && (isMobileDevice || isSafariWebKit);
     const use720pExport = exportQuality === "720p" || (exportQuality === "auto" && isMobileDevice);
     const exportLabel = use720pExport ? "720p Stabil" : "1080p Full HD";
 
@@ -1619,8 +1621,8 @@ export default function AnimateStep({
     }
 
     // 1. SYNCHRONOUSLY inside user click gesture (0ms before any await!):
-    //    Create AudioContext + mount 2 reusable in-viewport <video> slots + gesture-prime BOTH!
-    //    Mounting inside the visible viewport (16x16 @ opacity 0.015) prevents iOS WebKit/Orion from suspending GPU frame decoding!
+    //    Create AudioContext + mount reusable in-viewport <video> slot(s) + gesture-prime!
+    //    On iOS/Safari WebKit exports, use 1 single <video> slot so a background .load() NEVER collides with active MediaRecorder hardware decoding!
     const audioCtx = new AudioContext();
     void audioCtx.resume().catch(() => {});
 
@@ -1642,6 +1644,34 @@ export default function AnimateStep({
     const narrationGain = audioCtx.createGain();
     narrationGain.gain.setValueAtTime(1.15, audioCtx.currentTime);
     narrationGain.connect(masterComp);
+
+    const bgmStopCallbacks: Array<() => void> = [];
+
+    // Microscopic -100dB keep-alive audio clock during export so iOS/WebKit MediaRecorder
+    // NEVER terminates early during silent transitions or clip swaps!
+    if (isExport && audioDest) {
+      try {
+        const keepAliveOsc = audioCtx.createOscillator();
+        const keepAliveGain = audioCtx.createGain();
+        keepAliveOsc.type = "sine";
+        keepAliveOsc.frequency.setValueAtTime(40, audioCtx.currentTime);
+        keepAliveGain.gain.setValueAtTime(0.00001, audioCtx.currentTime);
+        keepAliveOsc.connect(keepAliveGain);
+        keepAliveGain.connect(masterComp);
+        keepAliveOsc.start();
+        bgmStopCallbacks.push(() => {
+          try {
+            keepAliveOsc.stop();
+            keepAliveOsc.disconnect();
+            keepAliveGain.disconnect();
+          } catch {
+            // ignore
+          }
+        });
+      } catch {
+        // non-fatal
+      }
+    }
 
     type VideoSlot = {
       vid: HTMLVideoElement;
@@ -1666,7 +1696,7 @@ export default function AnimateStep({
       return { vid, source, gain };
     };
 
-    const slots: [VideoSlot, VideoSlot] = [createVideoSlot(), createVideoSlot()];
+    const slots: VideoSlot[] = useSingleSlotSafe ? [createVideoSlot()] : [createVideoSlot(), createVideoSlot()];
     const firstClipUrl = readyClips[0].state.blobUrl!;
     for (const sl of slots) {
       sl.vid.muted = true;
@@ -1685,7 +1715,6 @@ export default function AnimateStep({
     }
 
     const activeLCutTimers: number[] = [];
-    const bgmStopCallbacks: Array<() => void> = [];
     let recorder: MediaRecorder | null = null;
     let hasCleanFrame = false;
 
@@ -2041,9 +2070,9 @@ export default function AnimateStep({
       await loadClipIntoSlot(slots[0], readyClips[0].state.blobUrl!, timeline.clips[0]?.trimStartSec ?? 0, 1);
       if (aborted) return;
 
-      const slotTailDone: [Promise<void>, Promise<void>] = [Promise.resolve(), Promise.resolve()];
-      const slotPreloadPromise: [Promise<void> | null, Promise<void> | null] = [null, null];
-      if (timeline.clips.length >= 2) {
+      const slotTailDone: Promise<void>[] = slots.map(() => Promise.resolve());
+      const slotPreloadPromise: Array<Promise<void> | null> = slots.map(() => null);
+      if (slots.length >= 2 && timeline.clips.length >= 2) {
         slotPreloadPromise[1] = loadClipIntoSlot(
           slots[1],
           readyClips[1].state.blobUrl!,
@@ -2149,6 +2178,7 @@ export default function AnimateStep({
       let isMp4 = false;
       let donePromise: Promise<Blob> | null = null;
       let recorderErr: Error | null = null;
+      let stoppingRecorder = false;
       if (isExport && audioDest) {
         const captureFps = use720pExport ? 25 : 30;
         const videoStream = canvas.captureStream(captureFps);
@@ -2166,7 +2196,7 @@ export default function AnimateStep({
         isMp4 = mime.startsWith("video/mp4");
         recorder = new MediaRecorder(combinedStream, {
           mimeType: mime,
-          videoBitsPerSecond: use720pExport ? 4_500_000 : 7_000_000,
+          videoBitsPerSecond: use720pExport ? 2_600_000 : 6_000_000,
         });
         const chunks: BlobPart[] = [];
         recorder.ondataavailable = (ev) => {
@@ -2176,20 +2206,33 @@ export default function AnimateStep({
           recorderErr = new Error("Encoder video browser mengalami gangguan saat merekam. Coba pilih kualitas 720p Stabil.");
         };
         donePromise = new Promise<Blob>((resolve) => {
-          recorder!.onstop = () => resolve(new Blob(chunks, { type: isMp4 ? "video/mp4" : "video/webm" }));
+          recorder!.onstop = () => {
+            if (!stoppingRecorder && !aborted && !recorderErr) {
+              recorderErr = new Error(
+                "Rekaman browser berhenti lebih awal sebelum seluruh klip selesai. Jaga layar & tab tetap aktif lalu coba ulang di mode 720p Stabil.",
+              );
+            }
+            resolve(new Blob(chunks, { type: isMp4 ? "video/mp4" : "video/webm" }));
+          };
         });
-        // Flush encoded chunks every 500ms so mobile Safari/Orion RAM never spikes or drops tail frames
-        recorder.start(500);
+        // Use 1000ms fragments for MP4 (less WebKit AVAssetWriter muxer churn) and 500ms for WebM
+        recorder.start(isMp4 ? 1000 : 500);
       }
 
-      // 4. Play clips sequentially through the 2-slot A/B pool with TTS mixing, foley auto-ducking & anti-stall watchdog
+      // 4. Play clips sequentially through the reusable slot pool with TTS mixing, foley auto-ducking & anti-stall watchdog
       const fadeSec = 0.055;
       let lastGlobalTime = 0;
       let lastClipElapsed = 0;
       for (let i = 0; i < timeline.clips.length; i++) {
         if (aborted || recorderErr) break;
-        const slotIdx = i % 2;
-        const nextSlotIdx = (i + 1) % 2;
+        if (isExport && recorder && recorder.state === "inactive") {
+          recorderErr = new Error(
+            `Rekaman browser berhenti di Shot ${i}/${timeline.clips.length}. Jaga tab tetap di depan lalu ulangi penggabungan.`,
+          );
+          break;
+        }
+        const slotIdx = i % slots.length;
+        const nextSlotIdx = (i + 1) % slots.length;
         const activeSlot = slots[slotIdx];
         const nextSlot = slots[nextSlotIdx];
         const tClip = timeline.clips[i];
@@ -2200,11 +2243,11 @@ export default function AnimateStep({
 
         if (isExport) {
           setGlobalNotice(
-            `Menggabungkan shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${clipTtsBuffer ? " · TTS" : ""}${tClip.lCutAudioOverhangSec > 0 ? " · L-Cut" : ""}${tClip.dipBlackOutSec > 0 ? " · Dip Hitam" : ""})...`,
+            `Menggabungkan shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${clipTtsBuffer ? " · TTS" : ""}${tClip.lCutAudioOverhangSec > 0 && slots.length >= 2 ? " · L-Cut" : ""}${tClip.dipBlackOutSec > 0 ? " · Dip Hitam" : ""})...`,
           );
         } else {
           setPreviewStatus(
-            `Preview Shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${clipTtsBuffer ? " · TTS" : ""}${tClip.lCutAudioOverhangSec > 0 ? " · L-Cut" : ""})`,
+            `Preview Shot ${i + 1}/${timeline.clips.length} (${tClip.playDurationSec.toFixed(1)}s${clipTtsBuffer ? " · TTS" : ""}${tClip.lCutAudioOverhangSec > 0 && slots.length >= 2 ? " · L-Cut" : ""})`,
           );
         }
 
@@ -2216,10 +2259,10 @@ export default function AnimateStep({
           await slotTailDone[slotIdx];
           await loadClipIntoSlot(activeSlot, readyClips[i].state.blobUrl!, tClip.trimStartSec, i + 1);
         }
-        if (aborted) break;
+        if (aborted || recorderErr) break;
 
-        // Kick off background preload of Clip i+1 into the OTHER slot once its L-cut tail completes
-        if (i + 1 < timeline.clips.length && !slotPreloadPromise[nextSlotIdx]) {
+        // Kick off background preload of Clip i+1 into the OTHER slot ONLY in 2-slot mode (never on single-slot WebKit safe export!)
+        if (slots.length >= 2 && i + 1 < timeline.clips.length && !slotPreloadPromise[nextSlotIdx]) {
           const nextIdx = i + 1;
           const nextBlobUrl = readyClips[nextIdx].state.blobUrl!;
           const nextSeek = timeline.clips[nextIdx].trimStartSec;
@@ -2309,7 +2352,7 @@ export default function AnimateStep({
             video.onerror = null;
             stopClipTts();
 
-            if (!aborted && keepAudioForLCut && tClip.lCutAudioOverhangSec > 0.05 && !isLast) {
+            if (!aborted && keepAudioForLCut && slots.length >= 2 && tClip.lCutAudioOverhangSec > 0.05 && !isLast) {
               // REAL L-CUT: visual cuts immediately to next shot while this clip's dialogue tail smoothly finishes underneath!
               const overhang = tClip.lCutAudioOverhangSec;
               const tNow = audioCtx.currentTime;
@@ -2345,6 +2388,7 @@ export default function AnimateStep({
           };
 
           activeAbortClip = () => finishVisualClip(false);
+          let hasAdvancedOnce = false;
 
           const drawLoop = () => {
             if (finished || aborted || recorderErr) {
@@ -2355,15 +2399,19 @@ export default function AnimateStep({
             const mediaElapsed = Number.isFinite(video.currentTime)
               ? Math.max(0, video.currentTime - tClip.trimStartSec)
               : 0;
-            const perfElapsed = (perfNow - startedPerf) / 1000;
 
             if (mediaElapsed > lastMediaElapsed + 0.015) {
+              if (!hasAdvancedOnce) {
+                hasAdvancedOnce = true;
+                startedPerf = perfNow - mediaElapsed * 1000;
+              }
               lastMediaElapsed = mediaElapsed;
               lastAdvancePerf = perfNow;
             } else if (perfNow - lastAdvancePerf > 450 && stallKickCount < 2 && !video.ended) {
               stallKickCount += 1;
               void video.play().catch(() => {});
             }
+            const perfElapsed = (perfNow - startedPerf) / 1000;
 
             // Anti-stall watchdog: lock to media clock when advancing smoothly, fall back to wall clock if WebKit stalls a frame
             const stalledMs = perfNow - lastAdvancePerf;
@@ -2394,8 +2442,8 @@ export default function AnimateStep({
 
             compositeFrame(video, globalTime, timeline.subtitles, dipAlpha, isLast, elapsed);
 
-            if (elapsed >= tClip.playDurationSec || perfElapsed >= tClip.playDurationSec + 1.5 || video.ended) {
-              finishVisualClip(!video.ended && tClip.lCutAudioOverhangSec > 0.05);
+            if (elapsed >= tClip.playDurationSec || perfElapsed >= tClip.playDurationSec + 2.5 || video.ended) {
+              finishVisualClip(!video.ended && slots.length >= 2 && tClip.lCutAudioOverhangSec > 0.05);
               return;
             }
             raf = requestAnimationFrame(drawLoop);
@@ -2549,10 +2597,11 @@ export default function AnimateStep({
         if (endCardStyle === "smash-cut" && (timeline.smashCutDurationSec ?? 0) > 0) {
           drawSmashCutTitleCard(timeline.smashCutDurationSec ?? 3.0, timeline.smashCutDurationSec ?? 3.0);
         } else {
-          const lastSlot = slots[(timeline.clips.length - 1) % 2];
+          const lastSlot = slots[(timeline.clips.length - 1) % slots.length];
           compositeFrame(lastSlot.vid, lastGlobalTime, timeline.subtitles, 0, true, lastClipElapsed);
         }
         await new Promise<void>((r) => window.setTimeout(r, 180));
+        stoppingRecorder = true;
         if (recorder.state !== "inactive") {
           try {
             recorder.requestData();
@@ -2562,17 +2611,39 @@ export default function AnimateStep({
           recorder.stop();
         }
         const mergedBlob = await donePromise;
+        if (recorderErr) throw recorderErr;
         if (!mergedBlob || mergedBlob.size < 1024) {
           throw new Error("Berkas video hasil penggabungan kosong. Coba ulangi dengan kualitas 720p Stabil.");
         }
+
+        // Verify actual recorded duration so mobile WebKit truncations never go unnoticed!
+        let verifiedDurSec = 0;
+        try {
+          const verifyUrl = URL.createObjectURL(mergedBlob);
+          verifiedDurSec = await probeVideoDuration(verifyUrl, 0);
+          URL.revokeObjectURL(verifyUrl);
+        } catch {
+          verifiedDurSec = 0;
+        }
+
         const slug =
           (project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "nmcgen") +
           `-cinema.${isMp4 ? "mp4" : "webm"}`;
         downloadBlob(mergedBlob, slug);
         const missingCount = Math.max(0, plans.length - readyClips.length);
-        setGlobalNotice(
-          `Video Pro Cinema ${exportLabel} (${timeline.clips.length}/${plans.length} klip · ${timeline.totalDurationSec.toFixed(1)} dtk · ${isMp4 ? "MP4" : "WebM"}${decodedMasterVo ? " · Master VO" : decodedSegVoMap.size > 0 ? ` · ${decodedSegVoMap.size} TTS` : ""}${endCardStyle === "smash-cut" ? " · Smash-Cut Card" : ""}) berhasil diunduh!${missingCount > 0 ? ` (Catatan: ${missingCount} klip belum dirender sehingga tidak ikut tergabung.)` : ""}`,
-        );
+        const isTruncated =
+          verifiedDurSec > 0 && timeline.totalDurationSec >= 6 && verifiedDurSec < timeline.totalDurationSec * 0.82;
+        if (isTruncated) {
+          setGlobalError(
+            `Peringatan: Browser memotong rekaman di ${verifiedDurSec.toFixed(1)} dtk dari target ${timeline.totalDurationSec.toFixed(1)} dtk (${timeline.clips.length} klip). Jaga layar & tab tetap aktif di depan, pilih 720p Stabil, lalu tekan Gabung ulang.`,
+          );
+          setGlobalNotice("");
+        } else {
+          const durShown = verifiedDurSec > 0 ? verifiedDurSec : timeline.totalDurationSec;
+          setGlobalNotice(
+            `Video Pro Cinema ${exportLabel} (${timeline.clips.length}/${plans.length} klip · ${durShown.toFixed(1)} dtk · ${isMp4 ? "MP4" : "WebM"}${decodedMasterVo ? " · Master VO" : decodedSegVoMap.size > 0 ? ` · ${decodedSegVoMap.size} TTS` : ""}${endCardStyle === "smash-cut" ? " · Smash-Cut Card" : ""}) berhasil diunduh!${missingCount > 0 ? ` (Catatan: ${missingCount} klip belum dirender sehingga tidak ikut tergabung.)` : ""}`,
+          );
+        }
       }
     } catch (err) {
       if (recorder && recorder.state !== "inactive") {

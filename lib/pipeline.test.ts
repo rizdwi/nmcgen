@@ -4319,4 +4319,92 @@ assert.equal(
   "Clay storyboard frame prompt must not request realistic human body proportions",
 );
 
+// =========================================================================
+// 47. HORROR-CINEMA EVALUATION FIXES: POST-INSERT SPATIAL CONTINUITY, CLEAR TWIST LOGIC & WEBKIT SAFE MERGER
+// =========================================================================
+
+// 47a. Post-insert Ingredients clip in the SAME ROOM must carry exact spatial posture/prop continuity bridge (ZERO teleporting)
+const postInsertPrevSeg: StorySegment = {
+  id: "hi-2",
+  index: 2,
+  title: "Tanda di Tengkuk",
+  locationHint: "INT. PANGKAS RAMBUT KAYU TUA - TENGAH MALAM",
+  scriptContent: "[VISUAL ONLY] Tangan Mahesa melipat syal mustard Genta.",
+  targetPanels: 1,
+  shotType: "insert-macro",
+  visualOnly: true,
+  flowShot: {
+    startPose: "Macro close-up of clay hands folding mustard scarf down",
+    actionPrompt: "Clay fingers pull back the scarf revealing the crescent nape mark beside the open drawer sketch.",
+    endPose: "Clay hand frozen over the ivory razor beside the crescent mark and open wanted drawer",
+    sfx: "wool rustle, wood creak",
+  },
+};
+const postInsertNextSeg: StorySegment = {
+  id: "hi-3",
+  index: 3,
+  title: "Pisau di Atas Meja",
+  locationHint: "INT. PANGKAS RAMBUT KAYU TUA - TENGAH MALAM",
+  scriptContent: 'Mahesa: "Tanda di lehermu persis sama dengan buronan kota!"',
+  targetPanels: 1,
+  shotType: "dialogue-ots",
+  multiShotBeats: true,
+  voLines: [{ id: "hv1", kind: "dialogue", speaker: "Mahesa", text: "Tanda di lehermu persis sama dengan buronan kota!" }],
+  flowShot: {
+    startPose: "Genta clay puppet still seated in the maroon barber chair grabbing Mahesa wrist",
+    actionPrompt: "Genta twists in the barber chair seizing Mahesa wrist as the ivory razor clatters onto the wooden counter.",
+    endPose: "Mahesa locking Genta wrists near the open drawer",
+    sfx: "razor clatter, tense breathing",
+  },
+};
+const postInsertPrompt = buildFlowIngredientsPrompt({
+  sb: claySb,
+  segment: postInsertNextSeg,
+  prevSegment: postInsertPrevSeg,
+  totalSegments: 5,
+  ingredients: [{ category: "character", name: "Raka", desc: clayCharAsset.visualDesc }],
+  durationSec: 8,
+  deliveryMode: "ingredients",
+});
+assert.ok(
+  postInsertPrompt.includes("Same-room continuous cut from previous shot") &&
+    postInsertPrompt.includes("ZERO teleporting"),
+  `Post-insert same-room Ingredients prompt must include spatial continuity bridge to prevent teleporting, got: ${postInsertPrompt}`,
+);
+assert.ok(
+  clayDirBuilt.prompt.includes("SAME LOCATION AFTER/INTO INSERT") &&
+    clayDirBuilt.prompt.includes("NEVER teleport a seated character"),
+  "Director Rule 6 must enforce exact seated/standing posture preservation on post-insert clips",
+);
+
+// 47b. Short 5-segment hybrid script prompt must enforce consistent character roles & clear resolved ending (anti-ambiguity)
+const shortHybridScript = buildGenerateScriptPrompt({
+  projectName: "Pangkas Tengah Malam",
+  idea: "Seorang tamu datang mencukur tengah malam dan ternyata salah satu dari mereka buronan.",
+  genre: "umum",
+  visualStyle: clayPresetPrompt,
+  aspectRatio: "9:16",
+  targetSegments: 5,
+  editStyle: "hybrid",
+});
+assert.ok(
+  shortHybridScript.prompt.includes("LOGIKA PERAN & TWIST 100% KONSISTEN"),
+  "Script prompt must enforce strict character-role consistency between BENANG MERAH and all segments",
+);
+assert.ok(
+  shortHybridScript.prompt.includes("PENUTUP JELAS & TUNTAS (ANTI-AMBIGU)"),
+  "Short 4-6 segment hybrid script prompt must require a clear resolved twist instead of an ambiguous silent cut",
+);
+
+// 47c. AnimateStep Pro Cinema Merger must keep WebKit single-slot safe mode, keep-alive audio clock, premature-stop detection & duration verification
+const animateStepSrc = readFileSync(new URL("../components/AnimateStep.tsx", import.meta.url), "utf8");
+assert.ok(
+  animateStepSrc.includes("useSingleSlotSafe") && animateStepSrc.includes("keepAliveOsc"),
+  "AnimateStep merger must preserve single-slot WebKit safe export and silent keep-alive audio clock",
+);
+assert.ok(
+  animateStepSrc.includes("stoppingRecorder") && animateStepSrc.includes("verifiedDurSec"),
+  "AnimateStep merger must preserve premature-stop detection and post-export duration verification",
+);
+
 console.log("nmcGen pipeline tests: all passed");

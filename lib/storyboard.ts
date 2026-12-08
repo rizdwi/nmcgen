@@ -903,7 +903,8 @@ export function reindexStoryboardFrames(frames: StoryFrame[], segments: StorySeg
 const ANTI_CLICHE_SPECTACLE_RULES = [
   "ANTI-KLISE WAJIB: DILARANG memakai twist basi pasaran AI ('ternyata semua cuma mimpi', 'terbangun di rumah sakit', 'ternyata tokoh utamanya sudah mati / nama di nisan', 'lampu padam lalu gelap', 'bersambung', atau monolog motivasi klise seperti 'musuh terbesarku adalah diriku sendiri') KECUALI diminta eksplisit oleh pengguna.",
   "NAMA SEGAR: Jika tidak ada Karakter Anchor atau nama pilihan pengguna, hindari nama klise AI (Aris, Bima, Raka, Nadia, Sari) — gunakan nama Indonesia yang segar & berkarakter (mis. Damar, Kirana, Genta, Laras, Mahesa, Sekar, Tala, Cakra, Wening, Jaka, Runa, Naufal).",
-  "CHEKHOV'S GUN / BENDA BENANG MERAH (WAJIB): Tanam 1 benda fisik/detail konkret yang tampak biasa di SEGMEN 1, terus dipakai/berpindah tangan di segmen tengah, lalu meledak maknanya menjadi ABSOLUT PLOT TWIST 180 derajat di babak akhir!",
+  "CHEKHOV'S GUN / BENDA BENANG MERAH (WAJIB): Tanam 1 benda fisik/detail konkret yang tampak biasa di SEGMEN 1, terus dipakai/berpindah tangan di segmen tengah, lalu meledak maknanya menjadi PLOT TWIST 180 derajat yang masuk akal dan 100% terjawab jelas di babak akhir!",
+  "LOGIKA PERAN & TWIST 100% KONSISTEN (ANTI-TUKAR / ANTI-AMBIGU): Kunci identitas asli SETIAP tokoh (siapa korban, siapa pelaku/buronan, siapa penyidik/jebakan) PERSIS SAMA dari baris `BENANG MERAH` sampai SEGMEN terakhir — DILARANG menukar peran tokoh di tengah naskah, DILARANG menulis 2 tokoh berkontradiksi dengan `BENANG MERAH`, dan DILARANG membiarkan inti twist menggantung ambigu tanpa penjelasan yang langsung dipahami penonton dalam 1x tonton!",
   "MICRODRAMA KONKRET (SHOW, DON'T TELL): Setiap segmen WAJIB penuh aksi fisik nyata, ekspresi, dan interaksi 2 arah antar tokoh atau lingkungan; DILARANG menulis kalimat puitis abstrak yang tidak bisa difilmkan kamera (seperti 'keraguan meremas dadanya' atau 'jiwanya bergejolak').",
 ];
 
@@ -939,7 +940,7 @@ function buildFlowContinuousStoryRules(
   const rules = [
     `KESATUAN LOKASI & WAKTU (WAJIB UNTUK MICRODRAMA FLOW): Seluruh ${segCount} segmen (~${totalSec} detik) WAJIB berlangsung di ${maxLocs} dengan 1 waktu & pencahayaan seragam (tahan beberapa segmen beruntun di ruangan yang sama sebelum berpindah). DILARANG loncat acak ke banyak tempat/hari berbeda!`,
     "HEADER LOKASI PERSIS IDENTIK: Untuk segmen yang masih berada di ruangan/tempat sama, WAJIB tulis teks `EXT./INT. LOKASI - WAKTU` PERSIS SAMA huruf-per-huruf agar transisi & Estafet menyambung mulus tanpa reset wajah atau baju!",
-    `ESTAFET SEBAB-AKIBAT (AKHIR N -> AWAL N+1): Kalimat pertama SEGMEN 2 sampai SEGMEN ${segCount} WAJIB melanjutkan LANGSUNG secara fisik atau emosional dari segmen sebelumnya (aksi -> reaksi wajah pendengar -> counter-aksi) — DILARANG time-skip acak!`,
+    `ESTAFET SEBAB-AKIBAT (AKHIR N -> AWAL N+1): Kalimat pertama SEGMEN 2 sampai SEGMEN ${segCount} WAJIB melanjutkan LANGSUNG secara fisik atau emosional dari segmen sebelumnya (termasuk posisi duduk/berdiri dan benda yang sedang dipegang) — DILARANG time-skip atau teleportasi posisi acak!`,
     `TOKOH INTI TETAP & KOSTUM IKONIK (2–3 TOKOH MAKS): Pertahankan 2–3 tokoh inti dengan 1 kostum ikonik ber-2 warna aksen kuat (mis. kemeja putih + dasi/vest marun, atau jaket zaitun + syal kuning) agar identitas selalu terbaca sepanjang SEGMEN 1 sampai SEGMEN ${segCount}.`,
     isNarratorLed
       ? `SATU POV SUARA KONSISTEN: Gunakan 1 suara Narator (\`Narator: "..."\`) secara konsisten sepanjang cerita (total ucapan maksimal ${isMicrodrama ? "8–12" : "12–16"} kata per segmen berdialog).`
@@ -947,13 +948,17 @@ function buildFlowContinuousStoryRules(
   ];
   if (isHybrid) {
     rules.push(
-      "MODE HYBRID ADAPTIVE (8s DIALOG MULTI-SHOT + 4s INSERT FAST-CUT): Selang-selingkan ~50–60% segmen percakapan 2 arah (12–16 kata dialog tektokan tanya-jawab untuk klip 8 dtk multi-shot Veo sehingga wajah & suara 100% terkunci) dengan ~35–45% segmen bertanda `[VISUAL ONLY]` (insert tangan/benda tanpa wajah, aerial jembatan pindah lokasi, tracking aksi, atau reaksi diam 2–3 dtk)!",
-      "PENUTUP END HOOK: Pada segmen sebelum terakhir, lontarkan 1 pertanyaan/kalimat pemancing singkat; tutup segmen terakhir dengan `[VISUAL ONLY]` reaksi wajah diam ~4,5 detik yang menggantung emosi!",
+      "MODE HYBRID ADAPTIVE (8s DIALOG MULTI-SHOT + 4s INSERT FAST-CUT): Selang-selingkan ~60% segmen percakapan 2 arah (12–16 kata dialog tektokan tanya-jawab untuk klip 8 dtk multi-shot Veo sehingga wajah & suara 100% terkunci) dengan ~30–40% segmen bertanda `[VISUAL ONLY]` (insert tangan/benda tanpa wajah, aerial jembatan pindah lokasi, atau reaksi 2–3 dtk)!",
+      segCount <= 6
+        ? "PENUTUP JELAS & TUNTAS (ANTI-AMBIGU): Karena cerita ringkas (4–6 segmen), SEGMEN terakhir WAJIB menuntaskan dan mengungkapkan inti twist secara gamblang lewat dialog/aksi bukti fisik yang 100% selaras dengan `BENANG MERAH` (JANGAN menutup dengan tatapan diam ambigu yang bikin penonton bingung siapa pelaku/korban!)."
+        : "PENUTUP END HOOK JELAS: Pada segmen sebelum terakhir, ungkapkan inti twist secara gamblang & masuk akal selaras `BENANG MERAH`; baru tutup segmen terakhir dengan `[VISUAL ONLY]` reaksi emosi/bukti final ~4,5 detik yang langsung dipahami penonton!",
     );
   } else if (isMicrodrama) {
     rules.push(
       "RITME FAST-CUT MICRODRAMA (1 SEGMEN = 1 SHOT 2–4,5 DTK): Sertakan ~25–35% segmen bertanda `[VISUAL ONLY]` (montase aksi, insert tangan/benda/langkah kaki tanpa wajah, aerial jembatan pindah lokasi, atau reaksi wajah diam) tanpa dialog paksaan agar cerita bernapas dan tidak terasa sesak!",
-      "SHOT-REVERSE-SHOT, L-CUT & END HOOK: Pecah dialog panjang menjadi shot pembicara -> shot reaksi wajah pendengar. Di 2 segmen terakhir, lempar 1 pertanyaan/kalimat pemancing singkat, lalu tutup segmen terakhir dengan `[VISUAL ONLY]` reaksi wajah diam 4,5 detik yang menggantung emosi!",
+      segCount <= 6
+        ? "PENUTUP JELAS & TUNTAS (ANTI-AMBIGU): Pada cerita ringkas 4–6 segmen, ungkapkan inti twist secara gamblang di 1–2 segmen akhir selaras `BENANG MERAH` sehingga penonton langsung paham 100% tanpa bingung!"
+        : "SHOT-REVERSE-SHOT, L-CUT & END HOOK: Pecah dialog panjang menjadi shot pembicara -> shot reaksi wajah pendengar. Di 2 segmen terakhir, ungkapkan inti twist secara jelas, lalu tutup segmen terakhir dengan `[VISUAL ONLY]` reaksi final 4,5 detik yang kuat!",
     );
   }
   return rules;

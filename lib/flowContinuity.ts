@@ -1482,6 +1482,11 @@ export function buildFlowIngredientsPrompt(params: {
       lines.push(
         `Continuity from previous clip: identical faces, outfits, and art style entering ${location || segment.title}.`,
       );
+    } else if (prevSegment && deliveryMode !== "relay-frame" && isSameLocation(prevSegment, segment)) {
+      const prevState = prevSegment.flowShot?.endPose ? clipClean(prevSegment.flowShot.endPose, 95) : "";
+      lines.push(
+        `Same-room continuous cut from previous shot${prevState ? ` (${prevState})` : ""}: keep exact seated/standing positions, open props, room layout & lighting (ZERO teleporting).`,
+      );
     }
     const startPart =
       deliveryMode !== "relay-frame" && clean(shot.startPose)
@@ -1768,7 +1773,7 @@ export function buildFlowDirectorPromptsPrompt(params: {
       isHybrid && !isPovGenre
         ? `5. CAMERA GRAMMAR: Match ${genreRule.label} Camera Grammar above. Keep 180-degree spatial consistency on every internal cut in 8s dialogue scenes, and zero internal cuts on 4s insert/reaction clips.`
         : `5. ONE UNBROKEN SINGLE CAMERA TAKE per clip. NEVER write cuts, flashbacks, montages, or "cut to" inside one clip. Use one smooth, motivated camera movement matching the ${genreRule.label} Camera Grammar above.`,
-      "6. STRICT PHYSICAL BATON-PASS & 180-DEGREE BLOCKING (END FRAME N-1 -> START FRAME N): For EVERY clip tagged `DIRECT ESTAFET FROM CLIP N-1'S FINAL FRAME`, `startPose` MUST visually match Clip N-1's exact `endPose` (identical camera framing, built diorama layers/props, lighting, spatial orientation, and wardrobe) and glide smoothly from that exact frame into the new action — NEVER jump-cut or reset the scene!",
+      "6. STRICT PHYSICAL BATON-PASS & 180-DEGREE BLOCKING (END FRAME N-1 -> START FRAME N): For EVERY clip tagged `DIRECT ESTAFET FROM CLIP N-1'S FINAL FRAME`, `startPose` MUST visually match Clip N-1's exact `endPose` (identical camera framing, built diorama layers/props, lighting, spatial orientation, and wardrobe) and glide smoothly from that exact frame into the new action — NEVER jump-cut or reset the scene! And for EVERY clip tagged `SAME LOCATION AFTER/INTO INSERT`, `startPose` MUST preserve the exact seated/standing posture, chair/prop positions, open drawers/doors, and room blocking from the previous clip — NEVER teleport a seated character to standing/walking across the room!",
       "7. SHOW, DON'T TELL (ZERO ABSTRACT PROSE OR TINY TEXT): Never write unfilmable metaphors ('doubt squeezes his chest', 'his soul erupts') or microscopic text. Convert EVERY emotion, domino step, and twist into concrete physical motion, prop interaction, and lighting shifts.",
       params.sb.genre === "history"
         ? "8. STRICT HISTORICAL ANTI-ANACHRONISM: Every garment, tool, light source, and background detail MUST belong strictly to the script's historical era (zero modern clothes, phones, cars, asphalt, or LED lights)."
