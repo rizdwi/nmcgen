@@ -418,6 +418,30 @@ function buildSinglePanelPrompt(params: {
   return sanitizePromptForFlowPolicy(parts.join(" "), { kind: "video" }).prompt;
 }
 
+export function isFaceFreeShotType(shotType?: ShotType): boolean {
+  return Boolean(shotType && isValidShotType(shotType) && !SHOT_TYPE_CATALOG[shotType].faceVisible);
+}
+
+/**
+ * Determines whether Clip N should use Frames-to-Video Estafet from Clip N-1's end frame.
+ * Critical character-consistency guard: NEVER relay from a face-free insert (e.g. hands/prop/aerial
+ * with no faces or costumes) into a character-visible dialogue/reaction shot in "same-location" mode —
+ * switching back to Ingredients re-locks exact character faces & signature outfits!
+ * Likewise, a face-free insert itself stays on Location/Prop Ingredients unless user explicitly chooses "all-clips".
+ */
+export function isClipRelayEligibleForPlans(
+  plan: Pick<OmniClipPlan, "sameLocationAsPrev" | "shotType" | "visualOnly">,
+  prevPlan: Pick<OmniClipPlan, "shotType" | "visualOnly"> | null | undefined,
+  relayMode: "same-location" | "all-clips" | "off" = "same-location",
+): boolean {
+  if (!prevPlan || relayMode === "off") return false;
+  if (relayMode === "all-clips") return true;
+  if (!plan.sameLocationAsPrev) return false;
+  if (isFaceFreeShotType(prevPlan.shotType)) return false;
+  if (isFaceFreeShotType(plan.shotType)) return false;
+  return true;
+}
+
 /**
  * Builds an ordered list of Google Flow / Veo 3.1 animation clip plans from the project's
  * approved Ingredients assets (0 storyboard panel images required) or storyboard panels.

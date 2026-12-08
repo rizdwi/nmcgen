@@ -14,6 +14,7 @@ import {
   buildFlowDirectorPromptsPrompt,
   buildFlowIngredientsPrompt,
   buildFlowSegmentsSrt,
+  buildVoAudioDirections,
   buildVoExtractionPrompt,
   countDistinctLocations,
   DEFAULT_EDIT_STYLE,
@@ -154,6 +155,7 @@ import {
   buildOmniClipPlans,
   clampOmniDuration,
   extractVideoIndexFromFilename,
+  isClipRelayEligibleForPlans,
   matchDownloadedVideoToPlan,
 } from "./omniAnimation.ts";
 import type { NmcProject, SegmentNodeData, StorySegment } from "./types.ts";
@@ -2745,8 +2747,8 @@ const flowSrt = buildFlowSegmentsSrt([
     voLines: [{ id: "hv2", kind: "dialogue", speaker: "Nadia", text: "Kita tidak akan mundur hari ini!" }],
   },
 ], 8);
-assert.ok(flowSrt.includes("00:00:00,250 --> 00:00:07,750"), "SRT clip 1 timestamp must cover padded 0-8s window");
-assert.ok(flowSrt.includes("00:00:08,250 --> 00:00:15,750"), "SRT clip 2 timestamp must cover padded 8-16s window");
+assert.ok(flowSrt.includes("00:00:00,650 --> 00:00:07,900"), "SRT clip 1 timestamp must cover speech-onset-padded 0-8s window");
+assert.ok(flowSrt.includes("00:00:08,450 --> 00:00:15,900"), "SRT clip 2 timestamp must cover speech-onset-padded 8-16s window");
 assert.ok(flowSrt.includes("Nadia: Kita tidak akan mundur hari ini!"), "Dialogue SRT cue must prefix speaker name");
 
 // 38. Flexible 4-20 Segment Microdrama Engine, Character Wardrobe Lock, Single Voice POV, No-BGM, 3-Beat Motion & Batch Director
@@ -3395,6 +3397,167 @@ const offsetSrt = buildFlowSegmentsSrt(offsetSegs, 8);
 assert.ok(
   offsetSrt.includes("00:00:01,400 -->"),
   `Exported SRT must shift start timestamp by subtitleOffsetSec=1.4s, got:\n${offsetSrt}`,
+);
+
+// 43. Real-Video Telemetry Fixes: Post-Insert Character Re-Lock, Anti-Speaker-Swap, Multi-Turn VO Budget & Complete Arc
+// 43a. Never Estafet from a face-free insert (hands/prop/aerial) into a character dialogue shot -> re-locks Character Ingredients!
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: true, shotType: "insert-macro", visualOnly: true },
+    { shotType: "two-shot", visualOnly: false },
+    "same-location",
+  ),
+  false,
+  "Face-free insert-macro should use Prop/Location Ingredients instead of portrait Estafet",
+);
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: true, shotType: "two-shot", visualOnly: false },
+    { shotType: "insert-macro", visualOnly: true },
+    "same-location",
+  ),
+  false,
+  "Character shot right after face-free insert MUST fall back to Ingredients to re-lock exact faces & outfits",
+);
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: true, shotType: "reaction-cu", visualOnly: false },
+    { shotType: "two-shot", visualOnly: false },
+    "same-location",
+  ),
+  true,
+  "Character-to-character same-location cut must preserve seamless Estafet",
+);
+assert.equal(
+  isClipRelayEligibleForPlans(
+    { sameLocationAsPrev: true, shotType: "two-shot", visualOnly: false },
+    { shotType: "insert-macro", visualOnly: true },
+    "all-clips",
+  ),
+  true,
+  "Explicit all-clips mode still forces Estafet when user requests it",
+);
+
+// 43b. Multi-speaker 8s clips emit strict turn-ordered speaker locks & preserve full iconic wardrobe descriptions
+const twoSpeakerLines = [
+  { id: "ts-1", kind: "dialogue" as const, speaker: "Damar", delivery: "terkejut", text: "Ini akta bebas utang namaku?" },
+  { id: "ts-2", kind: "dialogue" as const, speaker: "Ibu", delivery: "tenang", text: "Ibu yang melunasi semuanya diam-diam." },
+];
+const twoTurnDirs = buildVoAudioDirections(
+  twoSpeakerLines,
+  [
+    { name: "Damar", voice: "young adult male Indonesian voice, tense" },
+    { name: "Ibu", voice: "elderly female Indonesian voice, warm, trembling" },
+  ],
+  undefined,
+  8,
+);
+assert.equal(twoTurnDirs.length, 2);
+assert.ok(twoTurnDirs[0].includes("Turn 1 [0-4s, on Damar]: ONLY Damar"), `Got: ${twoTurnDirs[0]}`);
+assert.ok(twoTurnDirs[1].includes("Turn 2 [4-8s, on Ibu]: ONLY Ibu"), `Got: ${twoTurnDirs[1]}`);
+
+const ibuWardrobePrompt = buildFlowIngredientsPrompt({
+  sb: { ...v2Proj.storyboard!, editStyle: "hybrid", genre: "umum", assets: [livingHostAsset] },
+  segment: {
+    id: "ibu-seg-3",
+    index: 3,
+    title: "Akta Lunas",
+    locationHint: "EXT. GANG SEMPIT - MALAM HUJAN",
+    scriptContent: `Damar: "Ini akta bebas utang namaku?" Ibu: "Ibu yang melunasi semuanya diam-diam."`,
+    voLines: twoSpeakerLines,
+    targetPanels: 1,
+    shotType: "two-shot",
+    flowClipSec: 8,
+    multiShotBeats: true,
+  },
+  totalSegments: 8,
+  durationSec: 8,
+  ingredients: [
+    {
+      name: "Damar",
+      category: "character",
+      desc: "28-year-old Indonesian man wearing black leather jacket, grey knit scarf, dark jeans",
+    },
+    {
+      name: "Ibu",
+      category: "character",
+      desc: "58-year-old Indonesian woman wearing mustard yellow shawl over dark kebaya",
+    },
+  ],
+});
+assert.ok(
+  ibuWardrobePrompt.includes("black leather jacket") && ibuWardrobePrompt.includes("grey knit scarf"),
+  `Character lock must preserve full signature outfit (jacket + scarf), got: ${ibuWardrobePrompt}`,
+);
+assert.ok(
+  ibuWardrobePrompt.includes("NEVER swap speakers"),
+  "Multi-speaker Flow prompt must enforce anti-speaker-swap audio lock",
+);
+
+// 43c. Two-speaker turn-switch overhead catches overlong 15-word exchanges that get cut mid-sentence
+const overlongTwoTurn = voBudgetStatus(
+  [
+    { id: "ol-1", kind: "dialogue", speaker: "Damar", text: "Ini akta bebas utang atas namaku?" },
+    { id: "ol-2", kind: "dialogue", speaker: "Ibu", text: "Kamu pikir siapa yang menebus semua utangmu selama ini?" },
+  ],
+  7.6,
+);
+assert.equal(overlongTwoTurn.over, true, `15-word 2-speaker exchange in 7.6s must flag as over-budget: ${JSON.stringify(overlongTwoTurn)}`);
+const tightTwoTurn = voBudgetStatus(twoSpeakerLines, 7.6);
+assert.equal(tightTwoTurn.over, false, `10-word 2-speaker exchange in 7.6s must fit comfortably: ${JSON.stringify(tightTwoTurn)}`);
+
+// 43d. Default subtitle onset avoids empty-alley early flash (0.65s on Clip 1) & separates 2 speakers by >=0.2s gap
+const defaultOnsetTimeline = planMicrodramaMergeTimeline(
+  [
+    {
+      id: "onset-1",
+      segment: {
+        id: "onset-seg-1",
+        index: 1,
+        title: "Konfrontasi Gang",
+        locationHint: "EXT. GANG - MALAM",
+        scriptContent: "",
+        voLines: twoSpeakerLines,
+        targetPanels: 1,
+        shotType: "two-shot",
+        flowClipSec: 8,
+        multiShotBeats: true,
+        durationSec: 7.6,
+        transitionOut: "cut",
+      },
+      sourceDurationSec: 8,
+      isLocationChangeAfter: false,
+    },
+  ],
+  { editStyle: "hybrid" },
+);
+assert.equal(defaultOnsetTimeline.subtitles.length, 2);
+assert.ok(
+  defaultOnsetTimeline.subtitles[0].startSec >= 0.6,
+  `Clip 1 default subtitle onset must wait >=0.6s for character entry, got ${defaultOnsetTimeline.subtitles[0].startSec}`,
+);
+assert.ok(
+  defaultOnsetTimeline.subtitles[1].startSec - defaultOnsetTimeline.subtitles[0].endSec >= 0.2,
+  "Two-speaker subtitles must have >=0.2s breathing gap between turns",
+);
+
+// 43e. Script completeness threshold catches 8/10 truncation & asset extraction asks for all key characters
+const eightOfTen = Array.from({ length: 8 }, (_, i) => ({
+  id: `tr-${i + 1}`,
+  index: i + 1,
+  title: `Segmen ${i + 1}`,
+  locationHint: "INT. RUMAH - MALAM",
+  scriptContent: `Aksi lengkap segmen ${i + 1} berakhir tuntas.`,
+  targetPanels: 1,
+}));
+assert.equal(
+  isScriptIncompleteOrTruncated(eightOfTen, 10).incomplete,
+  true,
+  "8 segments out of target 10 must be flagged incomplete so auto-completion finishes the arc",
+);
+assert.ok(
+  crowsAssetExt.prompt.includes("SEMUA karakter kunci"),
+  "Asset extraction prompt must explicitly require extracting all key speaking characters",
 );
 
 console.log("nmcGen pipeline tests: all passed");

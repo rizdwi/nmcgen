@@ -431,23 +431,26 @@ export function planMicrodramaMergeTimeline(
       });
     }
 
-    // Burn-in subtitle cues (with real L-cut carryover + optional per-clip speech onset offset!)
+    // Burn-in subtitle cues (with real L-cut carryover + smart speech onset & speaker turn gap!)
     if (spokenLines.length > 0) {
       const rawOffset = Number(seg.subtitleOffsetSec);
+      const defaultOnset = playDurationSec >= 5 ? (i === 0 ? 0.65 : 0.45) : 0.3;
       const onsetOffset = Number.isFinite(rawOffset) && rawOffset >= 0
         ? Math.min(Math.max(0, playDurationSec - 0.5), rawOffset)
-        : 0.12;
+        : Math.min(Math.max(0, playDurationSec - 0.5), defaultOnset);
       const subStart = Math.round((startSec + onsetOffset) * 100) / 100;
       const subEnd = Math.round((endSec + lCutAudioOverhangSec - (lCutAudioOverhangSec > 0 ? 0.05 : 0.1)) * 100) / 100;
       const totalWords = spokenLines.reduce((acc, l) => acc + Math.max(1, countWords(l.text)), 0);
-      const span = Math.max(0.45, subEnd - subStart);
+      const turnGap = spokenLines.length >= 2 ? 0.22 : 0.04;
+      const totalGap = turnGap * Math.max(0, spokenLines.length - 1);
+      const span = Math.max(0.45, subEnd - subStart - totalGap);
       let sCursor = subStart;
       spokenLines.forEach((ln, li) => {
         const share = Math.max(1, countWords(ln.text)) / Math.max(1, totalWords);
         const cueEnd =
           li === spokenLines.length - 1
             ? subEnd
-            : Math.round((sCursor + Math.max(0.5, span * share)) * 100) / 100;
+            : Math.round((sCursor + Math.max(0.55, span * share)) * 100) / 100;
         const cleanText = clean(ln.text);
         subtitles.push({
           clipId: item.id,
@@ -458,7 +461,7 @@ export function planMicrodramaMergeTimeline(
           speaker: ln.kind === "dialogue" ? ln.speaker : undefined,
           carriesOverCut: li === spokenLines.length - 1 && lCutAudioOverhangSec > 0.05,
         });
-        sCursor = cueEnd + 0.04;
+        sCursor = cueEnd + turnGap;
       });
     }
 
@@ -498,9 +501,10 @@ export function countWords(text: string): number {
   return t ? t.split(" ").length : 0;
 }
 
-/** Maximum spoken words that comfortably fit in one clip of `durationSec`. */
-export function voWordBudget(durationSec: number): number {
-  const usable = Math.max(1, (Number(durationSec) || 8) - VO_SILENCE_MARGIN_SEC);
+/** Maximum spoken words that comfortably fit in one clip of `durationSec` (accounting for speaker turn switches). */
+export function voWordBudget(durationSec: number, extraSpeakerTurns = 0): number {
+  const turnOverhead = Math.max(0, extraSpeakerTurns) * 0.85;
+  const usable = Math.max(1, (Number(durationSec) || 8) - VO_SILENCE_MARGIN_SEC - turnOverhead);
   return Math.max(4, Math.floor(usable * VO_WORDS_PER_SECOND));
 }
 
@@ -508,13 +512,15 @@ export function voBudgetStatus(
   lines: SegmentVoLine[] | undefined,
   durationSec: number,
 ): { words: number; budget: number; over: boolean; estSeconds: number } {
-  const words = (lines ?? []).reduce((sum, l) => sum + countWords(l.text), 0);
-  const budget = voWordBudget(durationSec);
+  const validLines = (lines ?? []).filter((l) => clean(l.text));
+  const words = validLines.reduce((sum, l) => sum + countWords(l.text), 0);
+  const extraTurns = Math.max(0, validLines.length - 1);
+  const budget = voWordBudget(durationSec, extraTurns);
   return {
     words,
     budget,
     over: words > budget,
-    estSeconds: Math.round((words / VO_WORDS_PER_SECOND) * 10) / 10,
+    estSeconds: Math.round((words / VO_WORDS_PER_SECOND + extraTurns * 0.7) * 10) / 10,
   };
 }
 
@@ -672,7 +678,7 @@ export function buildVoExtractionPrompt(params: {
       "",
       "ATURAN KETAT RANTAI CERITA & VO:",
       isHybrid
-        ? "1. MODE HYBRID ADAPTIVE: Untuk segmen `[8s MULTI-SHOT DIALOG]`, boleh berisi 1–2 baris dialog tektokan 2 arah (total maks 15–17 kata) agar percakapan alami & bernapas. Untuk segmen 4 detik / reaksi singkat, maks 8 kata."
+        ? "1. MODE HYBRID ADAPTIVE: Untuk segmen `[8s MULTI-SHOT DIALOG]`, boleh berisi 1–2 baris dialog tektokan 2 arah (TOTAL MAKS 11–13 kata — sekitar 5–6 kata per tokoh — agar kedua kalimat selesai 100% utuh sebelum klip berakhir dan TIDAK terpotong di tengah kalimat!). Untuk segmen 4 detik / reaksi singkat, maks 7 kata."
         : `1. Setiap segmen = 1 klip ${params.durationSec ?? (isMicrodrama ? 4 : 8)} detik. TOTAL kata yang diucapkan per segmen berdialog MAKSIMAL ${isMicrodrama ? Math.min(12, Math.max(8, budget)) : budget} kata agar tidak terpotong oleh Veo.`,
       `2. RANTAI SEBAB-AKIBAT (${totalSegs} SEGMEN): Ucapan di Segmen N+1 wajib merespons/melanjutkan langsung Segmen N hingga klimaks dan payoff/hook di Segmen ${totalSegs}!`,
       isMicrodrama || isHybrid
@@ -970,15 +976,15 @@ export function buildContinuityCast(assets: StoryAsset[]): ContinuityCastMember[
   return [...pool]
     .sort((a, b) => Number(Boolean(b.isAnchor)) - Number(Boolean(a.isAnchor)))
     .slice(0, 4)
-    .map((a) => ({ name: a.name.trim(), look: clipClean(a.visualDesc || a.roleInScript || "", 60) }));
+    .map((a) => ({ name: a.name.trim(), look: clipClean(a.visualDesc || a.roleInScript || "", 55) }));
 }
 
 const ILLUSTRATED_STYLE_RE =
   /\b(anime|cel[- ]?shad|comic|webtoon|editorial|illustration|watercolor|gouache|2d|lineart|hand[- ]?painted)\b/i;
 
 /** Compact global film bible repeated verbatim across clips without crowding out scene action. */
-export function buildContinuityBible(sb: StoryboardData): string {
-  const cast = buildContinuityCast(sb.assets ?? []);
+export function buildContinuityBible(sb: StoryboardData, opts?: { omitCast?: boolean }): string {
+  const cast = opts?.omitCast ? [] : buildContinuityCast(sb.assets ?? []);
   const castText = cast.length
     ? cast.map((c) => `${c.name}${c.look ? ` (${c.look})` : ""}`).join("; ")
     : "";
@@ -1001,23 +1007,34 @@ function voiceFor(name: string | undefined, cast: VoiceCastEntry[]): string | un
   return cast.find((v) => v.name.trim().toLowerCase() === name.trim().toLowerCase())?.voice;
 }
 
-/** Converts VO lines into Veo-native audio directions (Indonesian speech, locked voices). */
+/** Converts VO lines into Veo-native audio directions (Indonesian speech, locked turn-by-turn speaker voices). */
 export function buildVoAudioDirections(
   lines: SegmentVoLine[],
   cast: VoiceCastEntry[] = [],
   narratorVoice?: string,
+  durationSec?: number,
 ): string[] {
-  return lines
-    .filter((l) => clean(l.text))
-    .map((l) => {
-      const delivery = clean(l.delivery);
-      if (l.kind === "narration") {
-        return `Narrator VO (${clipClean(clean(narratorVoice) || DEFAULT_NARRATOR_VOICE, 65)}) says in Indonesian${delivery ? `, ${delivery}` : ""}: "${clean(l.text)}".`;
-      }
-      const voice = voiceFor(l.speaker, cast);
-      const who = l.speaker ? `${l.speaker}${voice ? ` (${clipClean(voice, 65)})` : ""}` : "Character";
-      return `${who} says in Indonesian with natural lip-sync${delivery ? `, ${delivery}` : ""}: "${clean(l.text)}".`;
-    });
+  const valid = lines.filter((l) => clean(l.text));
+  const dialogueCount = valid.filter((l) => l.kind === "dialogue").length;
+  const multiTurn = dialogueCount >= 2;
+  const totalDur = Math.max(4, Number(durationSec) || 8);
+  const turnSpan = Math.round((totalDur / Math.max(1, valid.length)) * 10) / 10;
+
+  return valid.map((l, idx) => {
+    const delivery = clean(l.delivery);
+    if (l.kind === "narration") {
+      return `Narrator VO (${clipClean(clean(narratorVoice) || DEFAULT_NARRATOR_VOICE, 65)}) says in Indonesian${delivery ? `, ${delivery}` : ""}: "${clean(l.text)}".`;
+    }
+    const voice = voiceFor(l.speaker, cast);
+    const speakerName = l.speaker?.trim() || "Character";
+    const who = `${speakerName}${voice ? ` (${clipClean(voice, 60)})` : ""}`;
+    if (multiTurn) {
+      const t0 = Math.round(idx * turnSpan * 10) / 10;
+      const t1 = idx === valid.length - 1 ? totalDur : Math.round((idx + 1) * turnSpan * 10) / 10;
+      return `Turn ${idx + 1} [${t0}-${t1}s, on ${speakerName}]: ONLY ${who} says in Indonesian${delivery ? `, ${delivery}` : ""}: "${clean(l.text)}".`;
+    }
+    return `${who} says in Indonesian with natural lip-sync${delivery ? `, ${delivery}` : ""}: "${clean(l.text)}".`;
+  });
 }
 
 export function arcRoleForSegment(index: number, total: number, genre?: StoryGenre): string {
@@ -1102,10 +1119,10 @@ export function buildFlowIngredientsPrompt(params: {
     ? ""
     : (
         charIngredients.length > 0
-          ? charIngredients.slice(0, 2).map((c) => ({ name: c.name, look: clipClean(c.desc, 42) }))
+          ? charIngredients.slice(0, 2).map((c) => ({ name: c.name, look: clipClean(c.desc, 74) }))
           : buildContinuityCast(sb.assets ?? [])
               .slice(0, 2)
-              .map((c) => ({ name: c.name, look: clipClean(c.look, 42) }))
+              .map((c) => ({ name: c.name, look: clipClean(c.look, 74) }))
       )
         .filter((c) => c.name && c.look)
         .map((c) => `${c.name} (${c.look})`)
@@ -1114,7 +1131,7 @@ export function buildFlowIngredientsPrompt(params: {
   const isMultiShot = Boolean(segment.multiShotBeats && durationSec >= 6);
   const shotFramingPrefix = shotMeta
     ? isMultiShot
-      ? `Multi-shot mini-scene (${durationSec}s, 2-3 smooth internal shot-reverse-shot cuts, identical faces & lighting across cuts): `
+      ? `Multi-shot mini-scene (${durationSec}s, 2 clean speaker-locked shot-reverse-shot cuts, identical faces, outfits & lighting across cuts): `
       : `Shot grammar (${shotMeta.id}): ${shotMeta.cameraDirective}. `
     : "";
 
@@ -1191,14 +1208,14 @@ export function buildFlowIngredientsPrompt(params: {
   const voLines = segment.visualOnly ? [] : (segment.voLines ?? []);
   let directions: string[] = [];
   if (voLines.length > 0) {
-    directions = buildVoAudioDirections(voLines, sb.voiceCast ?? [], sb.narratorVoice);
+    directions = buildVoAudioDirections(voLines, sb.voiceCast ?? [], sb.narratorVoice, durationSec);
   } else if (!segment.visualOnly && params.legacyBeats?.some((b) => clean(b.dialogue))) {
     directions = params.legacyBeats
       .filter((b) => clean(b.dialogue))
       .map((b) => `Spoken Indonesian dialogue with natural lip-sync: "${clean(b.dialogue)}".`);
   } else if (!segment.visualOnly) {
     const fallback = extractVoLinesFromSegment(segment, sb.assets ?? []);
-    directions = buildVoAudioDirections(fallback, sb.voiceCast ?? [], sb.narratorVoice);
+    directions = buildVoAudioDirections(fallback, sb.voiceCast ?? [], sb.narratorVoice, durationSec);
   }
   lines.push(...directions);
 
@@ -1206,7 +1223,9 @@ export function buildFlowIngredientsPrompt(params: {
   const sfxCue = clean(shot?.sfx);
   lines.push(
     directions.length > 0
-      ? `Audio: speak only above Indonesian lines with clear lip-sync${sfxCue ? `; SFX: ${sfxCue}` : `; ${clipClean(genreRule.flowSoundStyle, 95)}`}; NO background music or score.`
+      ? directions.length >= 2
+        ? `Audio: match voice to speaker on screen (NEVER swap speakers)${sfxCue ? `; SFX: ${sfxCue}` : `; ${clipClean(genreRule.flowSoundStyle, 60)}`}; NO background music or score.`
+        : `Audio: speak only above Indonesian line with clear lip-sync${sfxCue ? `; SFX: ${sfxCue}` : `; ${clipClean(genreRule.flowSoundStyle, 95)}`}; NO background music or score.`
       : `Audio: no spoken dialogue; ${sfxCue ? `SFX: ${sfxCue}` : clipClean(genreRule.flowSoundStyle, 105)}; NO background music or score.`,
   );
 
@@ -1265,6 +1284,13 @@ export function buildFlowDirectorPromptsPrompt(params: {
         Boolean(params.previousBatchEndPose) &&
         Boolean(params.previousBatchLocationHint) &&
         isSameLocationHint(params.previousBatchLocationHint, s.locationHint);
+      const prevInBatch = idx > 0 ? params.segments[idx - 1] : undefined;
+      const prevWasFaceFree = Boolean(
+        prevInBatch?.shotType && isValidShotType(prevInBatch.shotType) && !SHOT_TYPE_CATALOG[prevInBatch.shotType].faceVisible,
+      );
+      const curIsFaceFree = Boolean(
+        s.shotType && isValidShotType(s.shotType) && !SHOT_TYPE_CATALOG[s.shotType].faceVisible,
+      );
       const relayTag =
         idx === 0
           ? sameAsPrevBatch
@@ -1273,7 +1299,9 @@ export function buildFlowDirectorPromptsPrompt(params: {
               ? "OPENING (Ingredients)"
               : "LOCATION TRANSITION (Ingredients)"
           : isSameLocation(params.segments[idx - 1], s)
-            ? `SAME LOCATION, DIRECT ESTAFET FROM CLIP ${params.segments[idx - 1].index}'S FINAL FRAME`
+            ? prevWasFaceFree || curIsFaceFree
+              ? "SAME LOCATION AFTER/INTO INSERT (Ingredients — Re-Lock Exact Character Faces & Outfits)"
+              : `SAME LOCATION, DIRECT ESTAFET FROM CLIP ${params.segments[idx - 1].index}'S FINAL FRAME`
             : "LOCATION TRANSITION (Ingredients)";
       const arcRole = arcRoleForSegment(s.index, totalSegs, params.sb.genre);
       const framingTarget = shotProgressionHint(s.index, totalSegs);
@@ -1288,7 +1316,7 @@ export function buildFlowDirectorPromptsPrompt(params: {
   const isHybrid = resolvedStyle === "hybrid";
   const hybridCatalogHint = [
     "HYBRID ADAPTIVE SHOT GRAMMAR (PICK `flowClipSec`, `multiShotBeats`, `shotType`, `durationSec`, `transitionOut`, `visualOnly` PER SEGMENT):",
-    '- DIALOGUE / CONFRONTATION MINI-SCENES (`flowClipSec: 8`, `multiShotBeats: true`, `durationSec: 7.4-8.0`, `shotType: "dialogue-ots" | "two-shot"`): Write a cohesive 2-3 internal cut timestamped sequence INSIDE ONE native 8s Veo pass, e.g. `[0-3s] OTS Speaker A delivers line -> [3-5.5s] clean cut to Listener B reaction close-up while Speaker A finishes (natural L-cut) -> [5.5-8s] cut to Two-Shot / OTS counter-reply`. Faces, outfits, room, lighting & voices stay 100% locked across all internal cuts!',
+    '- DIALOGUE / CONFRONTATION MINI-SCENES (`flowClipSec: 8`, `multiShotBeats: true`, `durationSec: 7.4-8.0`, `shotType: "dialogue-ots" | "two-shot"`): For 2 speakers in one 8s clip, use EXACTLY 2 speaker-locked cuts (`[0-4s] OTS/Medium on Speaker A delivering complete line 1 -> [4-8s] clean cut to OTS/Close-up on Speaker B delivering complete line 2` — NEVER cut back to Speaker A while Speaker B is still talking!). For 1 speaker + silent reaction, you may use `[0-3s] -> [3-5.5s] -> [5.5-8s]`. Faces, outfits, room, lighting & voices stay 100% locked across all cuts!',
     "- VISUAL-ONLY INSERTS / AERIALS / ACTION (`flowClipSec: 4`, `multiShotBeats: false`, `durationSec: 1.8-2.8`, `visualOnly: true`): Use `insert-macro` (hands/prop ONLY, NO face), `establishing-aerial` (wide/top-down location bridge), or `tracking-action` (fast motion blur) as ONE unbroken single-take!",
     '- SILENT REACTION / BREATHING BEAT (`flowClipSec: 4`, `multiShotBeats: false`, `durationSec: 2.2-3.2`, `shotType: "reaction-cu"`): ONE unbroken intimate reaction close-up.',
     '- FINAL END HOOK (`flowClipSec: 6`, `multiShotBeats: false`, `durationSec: 4.5`, `shotType: "end-hook"`): ONE lingering close-up reaction push-in holding cliffhanger tension.',
@@ -1529,27 +1557,28 @@ export function buildFlowSegmentsSrt(segments: StorySegment[], durationSecPerCli
     if (lines.length === 0) return;
 
     const rawOffset = Number(seg.subtitleOffsetSec);
+    const defaultPad = clipDur >= 5 ? (idx === 0 ? 0.65 : 0.45) : 0.3;
     const pad =
       Number.isFinite(rawOffset) && rawOffset >= 0
         ? Math.min(Math.max(0, clipDur - 0.5), rawOffset)
-        : clipDur >= 4
-          ? 0.25
-          : 0.12;
-    const endLimit = startBase + clipDur + lCutExtra - (lCutExtra > 0 ? 0.05 : Math.min(0.25, pad));
-    const usable = Math.max(0.45, endLimit - (startBase + pad));
+        : Math.min(Math.max(0, clipDur - 0.5), defaultPad);
+    const endLimit = startBase + clipDur + lCutExtra - (lCutExtra > 0 ? 0.05 : 0.1);
+    const turnGap = lines.length >= 2 ? 0.22 : 0.05;
+    const totalGap = turnGap * Math.max(0, lines.length - 1);
+    const usable = Math.max(0.45, endLimit - (startBase + pad) - totalGap);
     const totalWords = lines.reduce((sum, l) => sum + Math.max(1, countWords(l.text)), 0);
     let cursor = startBase + pad;
 
     lines.forEach((line, li) => {
       const share = Math.max(1, countWords(line.text)) / Math.max(1, totalWords);
-      const dur = li === lines.length - 1 ? endLimit - cursor : Math.max(0.6, usable * share);
+      const dur = li === lines.length - 1 ? endLimit - cursor : Math.max(0.55, usable * share);
       const end = Math.min(endLimit, cursor + Math.max(0.45, dur));
       const prefix = line.kind === "dialogue" && line.speaker?.trim() ? `${line.speaker.trim()}: ` : "";
       blocks.push(
         `${cueIndex}\n${formatSrtTimestamp(cursor)} --> ${formatSrtTimestamp(end)}\n${prefix}${clean(line.text)}`,
       );
       cueIndex += 1;
-      cursor = end + 0.05;
+      cursor = end + turnGap;
     });
   });
 

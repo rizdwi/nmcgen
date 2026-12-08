@@ -504,7 +504,12 @@ export function isScriptIncompleteOrTruncated(
   expectedSegments?: number,
 ): { incomplete: boolean; reason: string } {
   const target = expectedSegments ? clampTargetSegments(expectedSegments) : 0;
-  const minRequired = target > 0 ? Math.max(4, Math.min(target, Math.ceil(target * 0.75))) : 4;
+  const minRequired =
+    target >= 6
+      ? target - 1
+      : target > 0
+        ? Math.max(4, Math.min(target, Math.ceil(target * 0.75)))
+        : 4;
   if (segments.length < minRequired) {
     return {
       incomplete: true,
@@ -1039,7 +1044,7 @@ export function buildGenerateScriptPrompt(params: {
       `4. Kaidah Pacing & Aksi Per Segmen:`,
       isMicrodrama
         ? `   - 1 SEGMEN = 1 AKSI ATAU 1 REAKSI TUNGGAL (1–2 kalimat tajam, JANGAN menumpuk 3 kejadian dalam 1 segmen!). Pada shot [VISUAL ONLY] (sekitar 30% dari total segmen: insert tangan/benda, aerial jembatan pindah lokasi, atau reaksi wajah diam), tulis label [VISUAL ONLY] tanpa kutipan dialog.`
-        : `   - Tulis isi setiap segmen dalam 2 sampai 3 kalimat PADAT berisi aksi fisik langsung (bukan diam melamun!) yang menyambung dari akhir segmen sebelumnya + ucapan singkat tajam (total ucapan ≤ 15 kata per segmen).`,
+        : `   - Tulis isi setiap segmen dalam 2 sampai 3 kalimat PADAT berisi aksi fisik langsung (bukan diam melamun!) yang menyambung dari akhir segmen sebelumnya + ucapan singkat tajam (total ucapan ≤ 12–13 kata bila 2 pembicara, atau ≤ 14 kata bila 1 pembicara, agar kalimat tidak terpotong di Veo!).`,
       isNarratorLed
         ? "   - Gunakan format `Narator: \"...\"` secara konsisten, dan `NamaTokoh: \"...\"` hanya bila tokoh benar-benar berucap."
         : "   - Gunakan format `NamaTokoh: \"...\"` untuk semua dialog tokoh; DILARANG menyelipkan `Narator:` acak di tengah adegan!",
@@ -1166,21 +1171,21 @@ export function buildExtractAssetsFromScriptPrompt(params: {
     .map((a) => `${a.name} (${a.visualDesc.slice(0, 100)})`);
   return {
     system:
-      "Kamu adalah Art Director & Google Flow Continuity Supervisor. Karena Google Flow Ingredients hanya menerima MAKSIMAL 3 GAMBAR REFERENSI per klip, tugasmu mengekstrak HANYA 2–4 ASET INTI paling krusial langsung dari naskah (1–2 tokoh utama + 1 lokasi utama + opsional 1 benda benang merah atau lokasi ke-2 saja) agar seluruh film tampil 100% konsisten tanpa gonta-ganti aset. Balas HANYA JSON array valid tanpa markdown.",
+      "Kamu adalah Art Director & Google Flow Continuity Supervisor. Tugasmu mengekstrak SEMUA aset inti yang penting langsung dari naskah secara KOMPLIT (2–3 tokoh inti yang berdialog/muncul + 1–2 lokasi utama + 1 benda benang merah kunci — total 4–6 aset; nantinya tiap klip Flow otomatis memilih 3 aset paling relevan untuk adegan itu) agar seluruh karakter dan cerita tampil 100% konsisten tanpa ada tokoh yang terlewat. Balas HANYA JSON array valid tanpa markdown.",
     prompt: [
-      `Baca keseluruhan naskah "${params.projectName}" (Tema: ${rule.label}) secara teliti, lalu ekstrak ASET INTI untuk Mode Hemat Google Flow Ingredients (maks 3 gambar per klip).`,
+      `Baca keseluruhan naskah "${params.projectName}" (Tema: ${rule.label}) secara teliti, lalu ekstrak SEMUA ASET INTI secara komplit untuk Google Flow Ingredients.`,
       "",
       'Format JSON array wajib: [{"name":"Nama Jelas","category":"character|location|prop","roleInScript":"Penjelasan singkat bahasa Indonesia + muncul di segmen mana","visualDesc":"Concise pure English visual description strictly matching every physical/clothing/architectural/era/time-of-day detail stated in the script"}]',
       "",
-      "Aturan KETAT Mode Hemat Flow & Anti-Loncat:",
-      "1. HANYA ekstrak karakter, lokasi, dan properti kunci yang FISIKNYA MUNCUL di naskah. DILARANG menambah karakter, lokasi, atau properti baru maupun figuran sekilas.",
+      "Aturan KETAT Kelengkapan Karakter & Anti-Loncat:",
+      "1. WAJIB ekstrak SEMUA karakter kunci yang berbicara atau tampil penting di naskah (JANGAN pernah melewatkan tokoh utama atau lawan mainnya!), plus lokasi utama dan properti benang merah yang fisik/wujudnya muncul di naskah. DILARANG menambah karakter, lokasi, atau properti baru maupun figuran sekilas.",
       ...rule.assetRules.map((r, idx) => `${idx + 2}. Aturan tema ${rule.label}: ${r}`),
       lockedNames.length > 0
         ? `3. KARAKTER ANCHOR SUDAH TERKUNCI DI PROYEK (${lockedNames.join("; ")}): tetap cantumkan namanya bila muncul di naskah dengan roleInScript terbaru, tetapi JANGAN ubah pakaian, rambut, atau identitas fisiknya!`
-        : "3. Tempatkan TOKOH UTAMA (Protagonis) di urutan PERTAMA array JSON dengan ciri wajah, rambut, dan kostum super spesifik agar otomatis menjadi Karakter Anchor Slot 1 di semua klip.",
+        : "3. Tempatkan TOKOH UTAMA (Protagonis) di urutan PERTAMA array JSON dengan ciri wajah, rambut, dan kostum super spesifik (termasuk warna jaket/selendang/baju ikonik!) agar otomatis menjadi Karakter Anchor Slot 1 di semua klip.",
       "4. KHUSUS ASET LOKASI (`location`): JANGAN memecah 1 tempat menjadi beberapa kartu lokasi (mis. jangan buat kartu terpisah untuk 'Meja Gudang' dan 'Gudang Tua' — gabung jadi 1 lokasi utuh!). Wajib sertakan waktu hari, cuaca, dan pencahayaan persis sesuai naskah, tanpa manusia.",
-      "5. Field visualDesc WAJIB bahasa Inggris murni (25-50 kata), tanpa nama gaya seni, tanpa sudut kamera, tanpa dialog, tanpa simbol @.",
-      "6. JUMLAH ASET IDEAL FLOW: 3 sampai 4 aset inti saja (1–2 karakter utama + 1 lokasi utama + opsional 1 lokasi ke-2 atau 1 properti benang merah jika benar-benar krusial). Jangan mengekstrak lebih dari 5 aset!",
+      "5. Field visualDesc WAJIB bahasa Inggris murni (25-50 kata) yang mengunci warna & detail kostum ikonik, tanpa nama gaya seni, tanpa sudut kamera, tanpa dialog, tanpa simbol @.",
+      "6. JUMLAH ASET IDEAL FLOW: 4 sampai 6 aset inti komplit (SEMUA 2–3 karakter kunci + 1–2 lokasi utama + 1 properti benang merah). Jangan lewatkan karakter penting mana pun, dan jangan mengekstrak lebih dari 7 aset!",
       ...FLOW_POLICY_ASSET_RULES_ID.map((r, i) => `${7 + i}. ${r}`),
       "",
       `Gaya visual proyek (untuk konteks saja): ${params.visualStyle}`,
